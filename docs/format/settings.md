@@ -179,8 +179,8 @@ Kinds `photoBook` and `photoCard`.
 
 - A field's `changedAt` is seconds since 1970 as a number, with a fraction (an ISO date is also read). `value: null`
   means cleared. For the same key the newer `changedAt` wins. At the same moment, the larger `changedBy` wins; then,
-  if the values differ, the value that names more photo references; then the value whose sorted, compact JSON text
-  is larger. Every Mac so picks the same one.
+  if the values differ, the value that names more photo references; then the value whose JSON text
+  is larger (keys sorted, no whitespace, `/` written `\/`, compared as Unicode text). Every Mac so picks the same one.
 - A photo inside `fields` is named `entry:<entry id>`, as a value, a list item, an object key, or after the last `.` of
   a field key (`sourceCrop.entry:<id>`).
 - Book entries' state keys: `included` (bool), `caption` (string), `group` (a group ID or `none`), `featured` (bool),
@@ -216,7 +216,6 @@ Each chip has a `type` and an optional display `name`, plus a value by type: `fa
 treat the search as read-only.
 
 ## Print orders and print files
-
 
 ### `orders/<uuid>.json`
 

@@ -74,7 +74,7 @@ written for 90 days. See [devices](devices.md#removing-a-mac). A helper never wr
 A tool of your own should write only files that are yours, and leave the rest as they are.
 
 The Mac writes to `.photoflock` only while its **Library Data** setting is on (the default). With it off, the Mac
-leaves `.photoflock` untouched and keeps its records, snapshots and orders in its own storage, in the same layout.
+leaves `.photoflock` untouched and keeps its snapshots, print files and print orders in its own storage, in the same layout.
 
 ## Kinds of file
 

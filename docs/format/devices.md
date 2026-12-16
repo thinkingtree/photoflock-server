@@ -135,8 +135,8 @@ size and, where both sides know it, its SHA-256. A cloud placeholder that hasn't
 2. the ID of every other **active** Mac whose `folders.archive` description leads to this Mac's Archive folder.
 
 For step 2 the samples alone aren't enough. The Mac first locates the described folder by place: on a network share by
-its `server` (same host and share, case-insensitive) or `volumeName`, in a cloud folder by its `provider`, then by
-`path` inside it. The folder found must be this Mac's own Archive folder, and its samples must then match. A `local`
+its `server` (same host and share, case-insensitive) or `volumeName`, on an external drive by `volumeName` among the
+mounted volumes other than the startup disk, in a cloud folder by its `provider`, then by `path` inside it. The folder found must be this Mac's own Archive folder, and its samples must then match. A `local`
 folder never matches another Mac's.
 
 The candidate with the lowest `(since, device ID, Archive ID)`, compared in that order, wins: the oldest ID, then the
@@ -230,7 +230,7 @@ refuses to write over a device file at its ID that has no `helper` key. The desi
 
 ### Removing a Mac
 
-Device files are written only by their own device, with two exceptions on the Mac:
+A device changes only its own files, with two exceptions on the Mac:
 
 - **Removing a Mac.** A person can remove another Mac from the library on any Mac. That Mac's device file moves to
   the trash, its `facts/<id>/` folder is deleted, and, if it is inactive, its `batches/<id>.json` is deleted too. If

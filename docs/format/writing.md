@@ -25,8 +25,8 @@ Two operations are not write-then-rename:
 - **Create exclusively** (leases): created only where no file is, in one small write.
 - **Write exclusively** (print orders): written to a temporary file, then renamed into place only if nothing is
   there (on macOS, `renamex_np` with `RENAME_EXCL`, falling back to `link` where the file system lacks it).
-- **Numbered packs**: under the folder's lock, the Mac checks that no file has the number (taking the next one if a
-  file has), then renames the pack into place.
+- **Numbered packs**: renamed into place with an exclusive rename, taking the next number if one is taken. Where the
+  file system has no exclusive rename, the folder's lock covers a check followed by a rename.
 
 ## Manifested folders
 

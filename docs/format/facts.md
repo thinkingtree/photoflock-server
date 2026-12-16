@@ -104,8 +104,8 @@ write packs.
   first so newer records win, into new full packs, numbered after all existing ones, and retires the old ones.
 - A merge also drops records whose SHA-256 is in no counting device's digest list (no photo anyone has). If any of
   those lists is incomplete, or a device has packs but no list yet, it drops nothing.
-- A second kind of merge rewrites every pack. The Mac runs it when the library stops sharing named faces, and then
-  drops every `faces` record, and when many results are no longer wanted.
+- A second kind of merge rewrites every pack. The Mac runs it only after the library stops sharing named faces, if it
+  had published faces. It drops every `faces` record and, like the first kind, records no counting digest list holds.
 
 ### A pack is an SQLite database
 
