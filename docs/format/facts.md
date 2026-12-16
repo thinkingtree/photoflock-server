@@ -28,8 +28,12 @@ A reader lists the folders in `facts/` (skipping hidden names) and leaves out:
 
 A digest list says, for each photo under one root, its path, size, modification time, SHA-256 and (where known)
 Dropbox content hash. A Mac uses another device's list to learn a photo's SHA-256 without reading the photo, and so to
-find shared results for it. It treats what it adopts as unchecked, and never republishes it: a list holds only hashes
-its device computed itself from the bytes (or, for the helper, that Dropbox reported for the same bytes).
+find shared results for it. What it takes from another Mac's list stays unchecked: it uses it only to find shared
+results, and never republishes it. What it takes from a helper's list (a device whose file in `devices/` has `helper`)
+by path, size and modified second, for a root it reaches over the network, it takes as its own SHA-256 (and Dropbox
+hash), the same trust it gives its own hash of a network file whose size and time haven't changed: the helper read the
+same bytes where they live. A Mac then never reads that photo to fingerprint it, and lists the hash as its own. A
+match by Dropbox hash, or on a root on the Mac's own disks, stays unchecked.
 
 ### Lists and shards
 
@@ -45,7 +49,8 @@ its device computed itself from the bytes (or, for the helper, that Dropbox repo
 
 ### Which photos are listed
 
-Every photo, RAW and video under the root that is in its place and available, and whose SHA-256 the device computed.
+Every photo, RAW and video under the root that is in its place and available, and whose SHA-256 the device computed
+(for a Mac, also one it took from a helper's list as its own, above).
 Paths are relative to the root.
 
 ### Shard layout (`PFDL`, version 1)
@@ -88,7 +93,8 @@ wrote.
 
 A Mac matches one of its photos to a record by path, size and modified second, or by Dropbox hash and size. Paths
 compare as Unicode-equivalent: a precomposed (NFC) and a decomposed (NFD) spelling of a path are the same path. It
-looks at devices in ascending device ID order and takes the first match.
+looks at devices in ascending device ID order and takes the first match, except that on a root it reaches over the
+network a helper's match by path is taken first.
 
 ## Scan result packs
 
