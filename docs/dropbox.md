@@ -127,7 +127,7 @@ leaves them waiting. Changes seen after the listing started still get their pass
 
 **Downloads.** The passes over the Inbox between two full passes share one `PHOTOFLOCK_DROPBOX_READ_GB` budget, which
 each full pass refills. So in an interval the helper downloads at most twice that budget (the full pass's and the
-Inbox's), however often photos arrive; an Inbox with a backlog is still worked through at the full pass's pace.
+Inbox's), however often photos arrive; an Inbox with a backlog is worked through at most twice the full pass's pace.
 
 **Timing.** The helper runs one pass at a time. A change during a full pass is passed over when that pass ends (if the
 full pass's own listing didn't already cover it), and a pass over the Inbox that's downloading a lot can delay the

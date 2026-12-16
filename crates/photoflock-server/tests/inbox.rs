@@ -47,6 +47,11 @@ impl Drop for Setup {
 }
 
 fn setup(name: &str, watch: bool) -> Setup {
+    setup_with(name, watch, 1 << 30)
+}
+
+/// As `setup`, with passes downloading up to `read_bytes`.
+fn setup_with(name: &str, watch: bool, read_bytes: u64) -> Setup {
     let temp = Temp(std::env::temp_dir().join(format!("photoflock-inbox-{name}-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&temp.0);
     for folder in ["photos", "data"] {
@@ -75,6 +80,7 @@ fn setup(name: &str, watch: bool) -> Setup {
     config.bonjour = false;
     config.thumbnails = false;
     config.watch_inbox = watch;
+    config.dropbox_read_bytes = read_bytes;
     let mut helper = Helper::open(config).unwrap();
     if watch {
         let timing = Timing { debounce: DEBOUNCE, longest: Duration::from_secs(5), poll: Duration::from_secs(30) };
@@ -107,6 +113,11 @@ impl Setup {
             assert!(Instant::now() < until, "{what}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// When the watch last saw a change, as the status page says.
+    fn changed_at(&self) -> Option<i64> {
+        self.helper.status.snapshot(0).get("inbox").and_then(|i| i.get("changedAt")).and_then(Json::as_i64)
     }
 
     fn inbox_line(&self) -> String {
@@ -155,8 +166,7 @@ fn a_full_pass_covers_the_changes_seen_before_it() {
     let mut setup = setup("covered", true);
     setup.eventually("the Inbox is long polled", |s| !s.longpolls().is_empty());
     setup.dropbox.state.lock().unwrap().put(&format!("{INBOX}/new.jpg"), &photo());
-    setup.eventually("the change is seen", |s| s.calls("2/files/list_folder/continue") >= 1);
-    std::thread::sleep(Duration::from_millis(100));
+    setup.eventually("the change is seen", |s| s.changed_at().is_some());
     let report = setup.helper.pass().unwrap();
     assert_eq!(report.folders[0].listed, 2, "{:?}", report.folders);
     assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
@@ -222,4 +232,24 @@ fn disconnecting_dropbox_ends_the_watch() {
     assert_eq!(setup.longpolls().len(), polls);
     setup.dropbox.state.lock().unwrap().put(&format!("{INBOX}/new.jpg"), &photo());
     assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
+}
+
+/// Passes over the Inbox share one download budget until a full pass refills it. With a budget of one byte, each budget
+/// lets one photo through (nothing spent yet), so: one, then none, then the full pass's own, then one again.
+#[test]
+fn passes_over_the_inbox_share_a_budget_a_full_pass_refills() {
+    let mut setup = setup_with("budget", false, 1);
+    for n in 0..3u8 {
+        let mut photo = photo();
+        photo.extend_from_slice(&[n; 8]);
+        setup.dropbox.state.lock().unwrap().put(&format!("{INBOX}/new-{n}.jpg"), &photo);
+    }
+    let downloaded = |report: photoflock_server::Report| report.folders[0].downloaded.as_ref().map_or(0, |d| d.read);
+    let inbox = [INBOX.to_string()];
+    assert_eq!(downloaded(setup.helper.pass_folders(&inbox)), 1);
+    assert_eq!(downloaded(setup.helper.pass_folders(&inbox)), 0, "the budget is spent");
+    let full = setup.helper.pass().unwrap();
+    assert_eq!(full.folders[0].downloaded.as_ref().map_or(0, |d| d.read), 1, "the full pass's own budget");
+    assert_eq!(downloaded(setup.helper.pass_folders(&inbox)), 1, "refilled by the full pass");
+    assert_eq!(setup.helper.pass_folders(&inbox).folders[0].indexed, 4);
 }

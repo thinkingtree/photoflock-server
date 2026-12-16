@@ -264,6 +264,8 @@ impl InboxWatch {
                 for folder in new {
                     let worker = Arc::new(AtomicBool::new(false));
                     workers.insert(folder.clone(), worker.clone());
+                    // A new watch starts with no problem: the one it replaces said its own.
+                    self.with(|s| s.watching.insert(folder.clone(), None));
                     log(&format!("the Inbox {folder}: watched in Dropbox for changes"));
                     let (watch, client, folder) = (self.clone(), client.clone(), folder.clone());
                     std::thread::spawn(move || {
@@ -384,6 +386,38 @@ mod tests {
         std::thread::sleep(Duration::from_millis(250));
         assert_eq!(watch.due(2), None);
         assert!(watch.targets(2).is_empty());
+    }
+
+    #[test]
+    fn a_superseded_watchs_reports_are_ignored_and_its_successors_count() {
+        let watch = Arc::new(InboxWatch::new(Timing::default(), Arc::new(|| NOW)));
+        watch.with(|s| s.watching.insert("/Camera Uploads".into(), None));
+        let old = Arc::new(AtomicBool::new(false));
+        watch.watching("/Camera Uploads", Some("down".into()), &old);
+        // Replaced: the old watch is stopped, and what it says after counts for nothing.
+        old.store(true, Ordering::SeqCst);
+        watch.with(|s| s.watching.insert("/Camera Uploads".into(), None));
+        watch.changed_unless("/Camera Uploads", &old);
+        watch.watching("/Camera Uploads", Some("stale".into()), &old);
+        assert!(watch.with(|s| s.pending.is_empty() && s.changed_at.is_none() && s.watching["/Camera Uploads"].is_none()));
+        let new = AtomicBool::new(false);
+        watch.changed_unless("/Camera Uploads", &new);
+        assert!(watch.with(|s| s.pending.contains_key("/Camera Uploads") && s.changed_at == Some(NOW)));
+    }
+
+    #[test]
+    fn another_librarys_targets_are_ignored() {
+        let timing = Timing { debounce: Duration::from_millis(10), longest: Duration::from_secs(1), poll: Duration::from_secs(30) };
+        let watch = InboxWatch::new(timing, Arc::new(|| NOW));
+        watch.set_targets(Targets { folders: vec!["/Camera Uploads".into()], note: None }, 7);
+        assert_eq!(watch.targets(7), vec!["/Camera Uploads"]);
+        assert!(watch.targets(8).is_empty(), "read in another library");
+        watch.changed("/Camera Uploads");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(watch.due(8), None, "dropped: the timed pass reads the new library");
+        watch.changed("/Camera Uploads");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(watch.due(7), Some(vec!["/Camera Uploads".to_string()]));
     }
 
     #[test]

@@ -97,8 +97,11 @@ pub fn watch_folder(client: &Client, folder: &str, poll: Duration, stop: &Atomic
                 changed();
                 pause(stop, backoff.max(SHORTEST_POLL.saturating_sub(asked.elapsed())));
             }
-            // Gone: looked for afresh.
-            Err(Error::NotFound) => cursor = None,
+            // Gone: looked for afresh, and counts as changed (its photos went with it).
+            Err(Error::NotFound) => {
+                cursor = None;
+                changed();
+            }
             Err(e) => fail(&mut failures, backoff, e.to_string()),
         }
     }
