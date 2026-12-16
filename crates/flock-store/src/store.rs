@@ -146,7 +146,7 @@ impl LocalStore {
     }
 
     /// A hidden temporary file at the store's top level: `.tmp-<UUID>.photoflock-tmp`. The `.tmp-` prefix is the Mac's,
-    /// so its `pruneTemporaryFiles` removes one a crash left. The extension is the helper's own, so a sync client
+    /// so the Mac's sweep of leftover temporary files removes one a crash left. The extension is the helper's own, so a sync client
     /// mirroring the folder (Synology Cloud Sync) can be told to skip these by extension and never upload one caught
     /// before its rename. Removed when dropped unless renamed away.
     fn temporary(&self, kind: &str) -> Temporary {
@@ -237,7 +237,7 @@ impl Store for LocalStore {
 
     fn retire(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let source = self.resolve(path)?;
-        // Named like a temporary write, so a crash before the unlink is cleaned up by the Mac's `pruneTemporaryFiles`.
+        // Named like a temporary write, so a crash before the unlink is cleaned up by the Mac's sweep of leftover temporary files.
         let retired = self.temporary("retired-");
         match fs::rename(&source, &retired.0) {
             Ok(()) => Ok(Some(fs::read(&retired.0)?)),
