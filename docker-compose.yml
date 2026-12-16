@@ -2,7 +2,7 @@
 # Fill in the paths and the user below; see README.md for how to find them.
 services:
   photoflock-server:
-    image: ghcr.io/thinkingtree/photoflock-server:0.6.0
+    image: ghcr.io/thinkingtree/photoflock-server:0.6.1
     container_name: photoflock-server
     restart: unless-stopped
     # The DSM user that owns the shared folders (`id <user>` over SSH, or 1026:100 for the first user DSM made).

@@ -70,7 +70,7 @@ struct Guess {
     last: i64,
 }
 
-/// Wrong guesses at one kind of code, by address (`sender`; None: an address not known).
+/// Wrong guesses at one kind of code, by address (`guesser`; None: an address not known).
 #[derive(Default)]
 struct Guesses(HashMap<Option<IpAddr>, Guess>);
 
@@ -104,7 +104,7 @@ impl Guesses {
 }
 
 /// Whom wrong guesses are counted against: the address itself, an IPv4 one written as IPv6 read as IPv4.
-fn sender(address: IpAddr) -> IpAddr {
+fn guesser(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
         v4 => v4,
@@ -216,7 +216,7 @@ impl Owner {
     pub fn code_sign_in(&self, code: &str, from: Option<Peer>) -> Result<String, Refused> {
         let now = (self.clock)();
         let sender = match from {
-            Some(Peer::Ip(address)) => Some(sender(address)),
+            Some(Peer::Ip(address)) => Some(guesser(address)),
             Some(Peer::Key(_)) | None => None,
         };
         let given = normalize(code);

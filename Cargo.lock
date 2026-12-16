@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "flock-dropbox"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-format",
  "flock-store",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "flock-format"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "flock-media"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-format",
  "imagesize",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "flock-protocol"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-format",
  "sha2",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "flock-remote"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-protocol",
  "iroh",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "flock-store"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-format",
  "libc",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "photoflock-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flock-dropbox",
  "flock-format",
