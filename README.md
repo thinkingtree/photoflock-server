@@ -10,6 +10,9 @@ isn't tied to a NAS: the same binary is meant to run natively on a Mac or Window
 Version 0.6.1. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
 are in [`docs/`](docs/README.md).
 
+The `.photoflock` library format is documented in full in [`docs/format/`](docs/format/README.md): every file the
+PhotoFlock apps write, byte for byte, free for anyone to read, write and implement.
+
 ## What a pass does
 
 Each pass (hourly by default) it:
@@ -83,7 +86,7 @@ file system. Prebuilt images are published as `ghcr.io/thinkingtree/photoflock-s
 This repository is the canonical home of the fixtures that pin the helper's output to the PhotoFlock apps'. The app
 repository syncs them from a tagged release of this one.
 
-- **`conformance/format/`**: the on-disk format of `.photoflock`.
+- **`conformance/format/`**: the on-disk format of `.photoflock` ([specification](docs/format/README.md)).
   - `inputs/`: the values each golden is made from.
   - `golden/`: the files the PhotoFlock Swift app writes from those inputs. Swift is the reference: `flock-format`
     and `flock-media` must read them and write the same bytes.

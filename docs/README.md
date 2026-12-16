@@ -13,3 +13,6 @@ setting it up and for every setting; these notes explain the reasoning, the trad
   with Dropbox's listing as the truth.
 - [Remote access](remote-access.md): the API over iroh for apps away from home, relays (PhotoFlock's or your own), and
   how strangers are kept from crowding out devices.
+
+The `.photoflock` library format itself, every file the PhotoFlock apps write there, is specified in
+[`format/`](format/README.md), so anyone can read or write a library without the apps.
