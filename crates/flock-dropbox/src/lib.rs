@@ -5,12 +5,14 @@
 //!   poll), with the access token refreshed as it runs out and retries when Dropbox asks for them (429, 5xx).
 //! - [`oauth`]: connecting an account on a machine with no browser: the code flow with PKCE and no redirect, where the
 //!   person pastes the code Dropbox shows them. The app's key is public; there's no app secret.
+//! - [`watch`]: watching one folder for changes through a cursor and a long poll, with Dropbox's backoff and reset.
 //! - [`store`]: `DropboxStore`, a `flock_store::Store` over a folder in Dropbox, so the helper's writers (manifested
 //!   folders, leases, its device file) work on it unchanged.
 
 pub mod client;
 pub mod oauth;
 pub mod store;
+pub mod watch;
 
 pub use client::{Client, Endpoints, Metadata, Poll, WriteMode};
 pub use oauth::Pkce;

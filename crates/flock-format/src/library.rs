@@ -119,14 +119,14 @@ impl RecordedPlace {
         })
     }
 
-    /// The folder's path from the top of the Dropbox account (`/Camera Uploads`), when it's a Dropbox folder; nil for
-    /// anywhere else, or a path with `.` or `..` in it.
+    /// The folder's path from the top of the Dropbox account (`/Camera Uploads`), when it's a Dropbox folder below its
+    /// top; nil for anywhere else, the account's top, or a path with `.` or `..` in it.
     pub fn dropbox_path(&self) -> Option<String> {
         if self.kind != "cloud" || self.provider.as_deref() != Some("Dropbox") {
             return None;
         }
         let components: Vec<&str> = self.path.split('/').filter(|c| !c.is_empty()).collect();
-        if components.iter().any(|c| *c == "." || *c == ".." || c.contains('\0')) {
+        if components.is_empty() || components.iter().any(|c| *c == "." || *c == ".." || c.contains('\0')) {
             return None;
         }
         Some(crate::browse_index::normal_folder(&components.join("/")))
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(RecordedPlace::from_device(&device("{}"), INBOX_ROLE), None);
 
         let place = |provider: &str, path: &str| RecordedPlace { kind: "cloud".into(), provider: Some(provider.into()), path: path.into() };
-        assert_eq!(place("Dropbox", "").dropbox_path().as_deref(), Some("/"));
+        assert_eq!(place("Dropbox", "").dropbox_path(), None, "the account's top");
         assert_eq!(place("Dropbox", "Family/Inbox/").dropbox_path().as_deref(), Some("/Family/Inbox"));
         assert_eq!(place("iCloud Drive", "Inbox").dropbox_path(), None);
         assert_eq!(place("Dropbox", "a/../b").dropbox_path(), None);

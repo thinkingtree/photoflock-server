@@ -214,6 +214,8 @@ pub struct Helper {
     /// what to watch, and it tells [`Helper::wait`] when a pass over the Inbox is due. Started by
     /// [`Helper::watch_inbox`].
     pub inbox: Option<Arc<inbox::InboxWatch>>,
+    /// What passes over the Inbox may still download until the next full pass refills it.
+    inbox_budget: Budget,
     /// The library's generation the last pass started with (`library_changed`).
     library_used: u64,
 }
@@ -290,6 +292,7 @@ impl Helper {
             library,
             link,
             inbox,
+            inbox_budget: Budget::new(0),
             library_used,
         })
     }
@@ -352,10 +355,8 @@ impl Helper {
         if let Some(link) = &self.link {
             link.retry();
         }
-        // This pass reads the Inbox too: the changes seen so far need no pass of their own.
-        if let Some(inbox) = &self.inbox {
-            inbox.forget_changes();
-        }
+        // Passes over the Inbox until the next full pass share one budget, refilled here.
+        self.inbox_budget = Budget::new(self.config.dropbox_read_bytes);
         self.library_used = self.library.generation();
         self.on_pinned(|helper, writing| helper.pass_on(writing))
     }
@@ -372,9 +373,10 @@ impl Helper {
         result
     }
 
-    /// A pass over only `folders` (the Inbox, which Dropbox said changed): each is listed, what's new downloaded
-    /// while a pass's budget lasts, and its base layer published, as a full pass does with it. The Archive, the
-    /// library's photos and thumbnails wait for the timed pass. The report has only `folders` and `problems`.
+    /// A pass over only `folders` (the Inbox, which Dropbox said changed): each is listed, what's still unread
+    /// downloaded while the budget passes over the Inbox share until the next full pass lasts, and its base layer
+    /// published, as a full pass does with it. The Archive, the library's photos and thumbnails wait for the timed
+    /// pass. The report has only `folders` and `problems`.
     pub fn pass_folders(&mut self, folders: &[String]) -> Report {
         if let Some(link) = &self.link {
             link.retry();
@@ -382,8 +384,9 @@ impl Helper {
         self.status.begin_inbox_pass(self.now());
         let mut report = Report::default();
         self.on_pinned(|helper, writing| {
-            let mut budget = Budget::new(helper.config.dropbox_read_bytes);
+            let mut budget = helper.inbox_budget;
             helper.index_folders(folders, writing, &mut budget, &mut report);
+            helper.inbox_budget = budget;
         });
         report
     }
@@ -398,7 +401,7 @@ impl Helper {
             if self.library_changed() || Instant::now() >= until {
                 return Next::Pass;
             }
-            if let Some(folders) = self.inbox.as_ref().and_then(|inbox| inbox.due()) {
+            if let Some(folders) = self.inbox.as_ref().and_then(|inbox| inbox.due(self.library.generation())) {
                 return Next::Folders(folders);
             }
             std::thread::sleep(until.saturating_duration_since(Instant::now()).min(std::time::Duration::from_millis(100)));
@@ -430,7 +433,7 @@ impl Helper {
             if let Ok(others) = devices::others(self.store.as_ref(), &self.id) {
                 self.status.devices(self.seen(&others, None, clock()));
                 if let Some(inbox) = &self.inbox {
-                    inbox.set_targets(inbox::targets(&others, &self.config.other_folders, clock()));
+                    inbox.set_targets(inbox::targets(&others, &self.config.other_folders, clock()), self.library_used);
                 }
             }
         }
@@ -729,8 +732,13 @@ impl Helper {
             if !writing {
                 return Err(NOT_CONNECTED.into());
             }
+            let listed_at = Instant::now();
             let listing = self.store.cloud_files(CloudFolder::Other(folder)).map_err(|e| format!("its listing: {e}"))?;
             let Some(listing) = listing else { return Err("not in the library's cloud storage".into()) };
+            // The Inbox's changes seen before this listing are in it.
+            if let Some(inbox) = &self.inbox {
+                inbox.covered(folder, listed_at);
+            }
             let (rules, zone_name) = self.rules(clock())?;
             self.status.begin_folder(folder);
             let (paired, downloaded) = self.pair_and_download(Some(&listing), &[], &rules, CloudFolder::Other(folder), folder, budget);

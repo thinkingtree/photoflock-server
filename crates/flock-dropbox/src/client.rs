@@ -633,7 +633,8 @@ impl Client {
     /// Waits until something changes past `cursor` or `timeout` passes (Dropbox takes 30 to 480 seconds, and may
     /// answer up to 90 seconds later than asked): whether something changed, and how long Dropbox asks to wait before
     /// the next poll. Sent to `notify.dropboxapi.com` without the access token, as Dropbox asks. [`Error::Reset`] when
-    /// the cursor is no longer valid.
+    /// the cursor is no longer valid. Tried once: a failure is the caller's to wait out ([`crate::watch`]), so one call
+    /// never takes much longer than `timeout`.
     pub fn longpoll(&self, cursor: &str, timeout: Duration) -> Result<Poll> {
         let seconds = timeout.as_secs().clamp(LONGPOLL_SHORTEST, LONGPOLL_LONGEST);
         let body = ObjectBuilder::new().set("cursor", cursor).set("timeout", seconds as i64).build().to_compact();
@@ -645,7 +646,7 @@ impl Client {
             sink: None,
             timeout: Some(Duration::from_secs(seconds) + LONGPOLL_JITTER),
         };
-        let answer = Self::send(&self.agent, self.retry, &call, None)?;
+        let answer = Self::send(&self.agent, Retry { attempts: 1, ..self.retry }, &call, None)?;
         if answer.status != 200 {
             return Err(answer.error());
         }

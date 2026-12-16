@@ -42,9 +42,10 @@ Each pass (hourly by default) it:
 Between passes, with the library in Dropbox, it watches the Inbox (the folder new photos arrive in; the apps also call
 it Unsorted) for changes, through Dropbox's long poll. A Mac records where its Inbox is in its device file; the helper
 watches those in Dropbox that it indexes anyway (`PHOTOFLOCK_OTHER_FOLDERS`, Camera Uploads by default). When photos
-arrive there, a pass over that folder alone starts a few seconds after the uploads settle: it lists the folder,
-downloads what's new (step 4's budget and cache) and publishes its base layer. The Archive, the library's photos and
-thumbnails wait for the timed pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the Mac's own
+arrive there, a pass over that folder alone starts a few seconds after the uploads settle (or when a full pass under
+way ends): it lists the folder, downloads what's unread (step 4's cache, with one budget shared by such passes until
+the next full pass) and publishes its base layer. The Archive, the library's photos and thumbnails wait for the timed
+pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the Mac's own
 disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status page says what's watched
 ([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
 
@@ -140,7 +141,7 @@ the helper only records itself and logs that it's waiting.
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
-| | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there (one of the other folders) starts a pass over it within seconds |
+| | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there (one of the other folders) starts a pass over it within seconds of the uploads settling |
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | | `/data` |

@@ -7,21 +7,20 @@
 //! (`PHOTOFLOCK_OTHER_FOLDERS`): watching one it doesn't read would start passes that read nothing new. A pass works
 //! them out from the device files it reads ([`targets`]); the watch follows.
 //!
-//! **Watching.** One thread per folder takes a cursor for the folder as it is (`list_folder/get_latest_cursor`), then
-//! long polls (`notify.dropboxapi.com`, no token) until Dropbox says something changed, reads what (`list_folder/
-//! continue`, which moves the cursor on), and, unless only hidden files changed, marks the folder changed. Dropbox's
-//! `backoff` is waited out before the next poll; a cursor Dropbox resets is taken afresh, and the folder counts as
-//! changed (what changed meanwhile isn't known). Failures wait 5 seconds, then twice as long each time, up to 5
-//! minutes. A supervising thread starts and stops the watches as the folders, the connection, or the library change:
-//! with Dropbox disconnected or refused, nothing is watched.
+//! **Watching.** One thread per folder runs `flock_dropbox::watch::watch_folder` (a cursor, Dropbox's long poll, its
+//! backoff and reset, failures waited out). A supervising thread starts and stops those as the folders, the connection
+//! or the library change: with Dropbox disconnected or refused, nothing is watched. A watch that was stopped can still
+//! be waiting on Dropbox; what it says after that is ignored.
 //!
 //! **Debounce.** A burst of uploads becomes one pass: the pass waits until the folder has been quiet for a few seconds
-//! ([`Timing::debounce`]), or a minute after the first change while uploads keep coming ([`Timing::longest`]).
+//! ([`Timing::debounce`]), or a minute after the first change while uploads keep coming ([`Timing::longest`]). A
+//! listing of the folder (by any pass) covers the changes seen before it started ([`InboxWatch::covered`]); a pass
+//! that never lists it (Dropbox down, say) leaves them waiting.
 
 use crate::dropbox::Link;
 use crate::library::Library;
 use crate::status::Status;
-use flock_dropbox::{Client, Error};
+use flock_dropbox::watch::{pause, watch_folder, Watcher};
 use flock_format::envelope::Envelope;
 use flock_format::library::{is_active, seen_at, RecordedPlace, INBOX_ROLE};
 use flock_store::Clock;
@@ -47,14 +46,6 @@ impl Default for Timing {
     }
 }
 
-/// The first wait after a failure, doubled each time up to the longest.
-const RETRY_FIRST: Duration = Duration::from_secs(5);
-const RETRY_LONGEST: Duration = Duration::from_secs(300);
-/// A folder Dropbox doesn't have is looked for again after this long.
-const MISSING_WAIT: Duration = Duration::from_secs(60);
-/// A poll that says nothing changed sooner than this waits out the rest before the next, so a server answering at once
-/// can't make the watch spin.
-const SHORTEST_POLL: Duration = Duration::from_secs(1);
 /// How often the supervisor looks at the folders and the connection.
 const SUPERVISE_EVERY: Duration = Duration::from_millis(500);
 
@@ -95,18 +86,19 @@ pub fn targets(others: &[Envelope], indexed: &[String], now: i64) -> Targets {
     Targets { folders, note }
 }
 
-/// Changes seen and not passed over yet.
+/// Changes seen in a folder and not covered by a listing yet: when the first and the last were seen.
+#[derive(Clone, Copy)]
 struct Pending {
     first: Instant,
     last: Instant,
-    folders: BTreeSet<String>,
 }
 
 #[derive(Default)]
 struct State {
-    /// What the last pass that read the device files found; nil before one did.
-    targets: Option<Targets>,
-    pending: Option<Pending>,
+    /// What the last pass that read the device files found, with the library's generation it read them in; nil
+    /// before one did. Another library's targets count as none.
+    targets: Option<(u64, Targets)>,
+    pending: BTreeMap<String, Pending>,
     /// The folders watched now, with what's wrong with each watch (nil: nothing).
     watching: BTreeMap<String, Option<String>>,
     /// Whether Dropbox is connected with the library in place, as the supervisor last saw.
@@ -131,55 +123,66 @@ impl InboxWatch {
         body(&mut crate::db::lock(&self.state))
     }
 
-    /// What a pass found to watch.
-    pub fn set_targets(&self, targets: Targets) {
-        self.with(|s| s.targets = Some(targets));
+    /// What a pass found to watch, in the library of `generation` (`Library::generation`).
+    pub fn set_targets(&self, targets: Targets, generation: u64) {
+        self.with(|s| s.targets = Some((generation, targets)));
     }
 
-    pub fn targets(&self) -> Vec<String> {
-        self.with(|s| s.targets.as_ref().map(|t| t.folders.clone()).unwrap_or_default())
+    /// The folders to watch in the library of `generation`: none when the last targets were another library's.
+    pub fn targets(&self, generation: u64) -> Vec<String> {
+        self.with(|s| targets_in(s, generation))
+    }
+
+    /// Dropbox said `folder` changed, unless `stop` (the watch that saw it was stopped meanwhile).
+    fn changed_unless(&self, folder: &str, stop: &AtomicBool) {
+        let now = Instant::now();
+        let at = (self.clock)();
+        self.with(|s| {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            s.changed_at = Some(at);
+            let pending = s.pending.entry(folder.to_string()).or_insert(Pending { first: now, last: now });
+            pending.last = now;
+        });
     }
 
     /// Dropbox said `folder` changed.
     pub fn changed(&self, folder: &str) {
-        let now = Instant::now();
-        let at = (self.clock)();
+        self.changed_unless(folder, &AtomicBool::new(false));
+    }
+
+    /// A listing of `folder` that started at `listed_at` was read: the changes seen before then are in it.
+    pub fn covered(&self, folder: &str, listed_at: Instant) {
         self.with(|s| {
-            s.changed_at = Some(at);
-            let pending = s.pending.get_or_insert_with(|| Pending { first: now, last: now, folders: BTreeSet::new() });
-            pending.last = now;
-            pending.folders.insert(folder.to_string());
+            if s.pending.get(folder).is_some_and(|p| p.last < listed_at) {
+                s.pending.remove(folder);
+            }
         });
     }
 
-    /// A full pass starts: it reads every folder, so the changes seen so far are covered.
-    pub fn forget_changes(&self) {
-        self.with(|s| s.pending = None);
-    }
-
-    /// Whether changes are waiting for a pass.
-    pub fn has_changes(&self) -> bool {
-        self.with(|s| s.pending.is_some())
-    }
-
-    /// The folders that changed, once the changes have settled ([`Timing`]); they're taken, for the pass that follows.
-    pub fn due(&self) -> Option<Vec<String>> {
+    /// The folders that changed in the library of `generation`, once their changes have settled ([`Timing`]); they're
+    /// taken, for the pass that follows. Changes in folders no longer watched are dropped: the timed pass reads them.
+    pub fn due(&self, generation: u64) -> Option<Vec<String>> {
         let now = Instant::now();
         self.with(|s| {
-            let pending = s.pending.as_ref()?;
-            if now.duration_since(pending.last) < self.timing.debounce && now.duration_since(pending.first) < self.timing.longest {
+            let first = s.pending.values().map(|p| p.first).min()?;
+            let last = s.pending.values().map(|p| p.last).max()?;
+            if now.duration_since(last) < self.timing.debounce && now.duration_since(first) < self.timing.longest {
                 return None;
             }
-            let folders = s.pending.take()?.folders;
-            // Only folders still watched: one dropped meanwhile waits for the timed pass like any other.
-            let targets = s.targets.as_ref().map(|t| t.folders.clone()).unwrap_or_default();
-            let due: Vec<String> = folders.into_iter().filter(|f| targets.contains(f)).collect();
+            let targets = targets_in(s, generation);
+            let due: Vec<String> = std::mem::take(&mut s.pending).into_keys().filter(|f| targets.contains(f)).collect();
             (!due.is_empty()).then_some(due)
         })
     }
 
-    fn watching(&self, folder: &str, problem: Option<String>) {
+    /// What's wrong with `folder`'s watch now, unless `stop` (that watch was stopped, and another may have its place).
+    fn watching(&self, folder: &str, problem: Option<String>, stop: &AtomicBool) {
         self.with(|s| {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
             if let Some(entry) = s.watching.get_mut(folder) {
                 *entry = problem;
             }
@@ -189,7 +192,7 @@ impl InboxWatch {
     /// The status page's line: what's watched and how it's going, or why nothing is.
     fn describe(&self) -> Option<String> {
         self.with(|s| {
-            let note = s.targets.as_ref().and_then(|t| t.note.clone());
+            let note = s.targets.as_ref().and_then(|(_, t)| t.note.clone());
             if !s.connected {
                 return Some("not watched: Dropbox isn't connected with the library in place".into());
             }
@@ -247,7 +250,7 @@ impl InboxWatch {
                 stop_all(&mut workers);
                 watching_with = with;
             }
-            let targets = if client.is_some() { self.targets() } else { vec![] };
+            let targets = if client.is_some() { self.targets(generation) } else { vec![] };
             workers.retain(|folder, worker| {
                 let keep = targets.contains(folder);
                 if !keep {
@@ -263,7 +266,11 @@ impl InboxWatch {
                     workers.insert(folder.clone(), worker.clone());
                     log(&format!("the Inbox {folder}: watched in Dropbox for changes"));
                     let (watch, client, folder) = (self.clone(), client.clone(), folder.clone());
-                    std::thread::spawn(move || watch.watch_folder(&client, &folder, &worker));
+                    std::thread::spawn(move || {
+                        let poll = watch.timing.poll;
+                        let watcher = FolderWatcher { watch, folder, stop: worker };
+                        watch_folder(&client, &watcher.folder, poll, &watcher.stop, &watcher);
+                    });
                 }
             }
             self.with(|s| {
@@ -277,97 +284,25 @@ impl InboxWatch {
             pause(stop, SUPERVISE_EVERY);
         }
     }
+}
 
-    /// Watches one folder until `stop` is set.
-    fn watch_folder(&self, client: &Client, folder: &str, stop: &AtomicBool) {
-        let stopped = || stop.load(Ordering::SeqCst);
-        let mut cursor: Option<String> = None;
-        let mut failures = 0u32;
-        let failed = |failures: &mut u32, problem: String| {
-            *failures += 1;
-            self.watching(folder, Some(problem));
-            pause(stop, retry_wait(*failures));
-        };
-        while !stopped() {
-            let Some(current) = cursor.clone() else {
-                match client.latest_cursor(folder, true) {
-                    Ok(fresh) => {
-                        cursor = Some(fresh);
-                        failures = 0;
-                        self.watching(folder, None);
-                    }
-                    Err(Error::NotFound) => {
-                        self.watching(folder, Some("not in Dropbox".into()));
-                        pause(stop, MISSING_WAIT);
-                    }
-                    Err(e) => failed(&mut failures, e.to_string()),
-                }
-                continue;
-            };
-            let asked = Instant::now();
-            match client.longpoll(&current, self.timing.poll) {
-                Ok(poll) => {
-                    if poll.changes && !stopped() {
-                        match client.changes(&current) {
-                            Ok((paths, next)) => {
-                                cursor = Some(next);
-                                if paths.iter().any(|path| !hidden_inside(folder, path)) {
-                                    self.changed(folder);
-                                }
-                            }
-                            Err(Error::Reset) => {
-                                cursor = None;
-                                self.changed(folder);
-                            }
-                            Err(e) => {
-                                failed(&mut failures, e.to_string());
-                                continue;
-                            }
-                        }
-                    }
-                    failures = 0;
-                    self.watching(folder, None);
-                    let mut wait = poll.backoff.unwrap_or_default();
-                    if !poll.changes {
-                        wait = wait.max(SHORTEST_POLL.saturating_sub(asked.elapsed()));
-                    }
-                    pause(stop, wait);
-                }
-                // Changes may have been missed: the folder is read again.
-                Err(Error::Reset) => {
-                    cursor = None;
-                    if !stopped() {
-                        self.changed(folder);
-                    }
-                }
-                Err(e) => failed(&mut failures, e.to_string()),
-            }
-        }
+fn targets_in(s: &State, generation: u64) -> Vec<String> {
+    s.targets.as_ref().filter(|(g, _)| *g == generation).map(|(_, t)| t.folders.clone()).unwrap_or_default()
+}
+
+/// One folder's watch, reporting to the Inbox's state while it isn't stopped.
+struct FolderWatcher {
+    watch: Arc<InboxWatch>,
+    folder: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl Watcher for FolderWatcher {
+    fn changed(&self) {
+        self.watch.changed_unless(&self.folder, &self.stop);
     }
-}
-
-/// How long to wait after the `failures`th failure in a row: 5 seconds, then twice as long each time, up to 5 minutes.
-pub fn retry_wait(failures: u32) -> Duration {
-    RETRY_FIRST.saturating_mul(1u32 << failures.saturating_sub(1).min(16)).min(RETRY_LONGEST)
-}
-
-/// Whether `path` (as Dropbox lists a change) is a hidden file or inside a hidden folder of `folder`: a sync client's
-/// own (`.dropbox.device`), which no pass reads.
-fn hidden_inside(folder: &str, path: &str) -> bool {
-    let (folder, path) = (folder.to_lowercase(), path.to_lowercase());
-    let inside = path.strip_prefix(&format!("{}/", folder.trim_end_matches('/'))).unwrap_or("");
-    inside.split('/').any(|component| component.starts_with('.'))
-}
-
-/// Sleeps for `wait`, or until `stop` is set.
-fn pause(stop: &AtomicBool, wait: Duration) {
-    let until = Instant::now() + wait;
-    while !stop.load(Ordering::SeqCst) {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        std::thread::sleep(left.min(Duration::from_millis(100)));
+    fn problem(&self, problem: Option<String>) {
+        self.watch.watching(&self.folder, problem, &self.stop);
     }
 }
 
@@ -410,19 +345,19 @@ mod tests {
     fn a_burst_of_changes_becomes_one_pass_once_it_settles() {
         let timing = Timing { debounce: Duration::from_millis(100), longest: Duration::from_millis(400), poll: Duration::from_secs(30) };
         let watch = InboxWatch::new(timing, Arc::new(|| NOW));
-        watch.set_targets(Targets { folders: vec!["/Camera Uploads".into()], note: None });
-        assert_eq!(watch.due(), None);
+        watch.set_targets(Targets { folders: vec!["/Camera Uploads".into()], note: None }, 1);
+        assert_eq!(watch.due(1), None);
         watch.changed("/Camera Uploads");
-        assert_eq!(watch.due(), None, "not settled yet");
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(watch.due(), Some(vec!["/Camera Uploads".to_string()]));
-        assert_eq!(watch.due(), None, "taken");
+        assert_eq!(watch.due(1), None, "not settled yet");
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(watch.due(1), Some(vec!["/Camera Uploads".to_string()]));
+        assert_eq!(watch.due(1), None, "taken");
 
         // Changes that keep coming wait no longer than `longest`.
         let started = Instant::now();
         let due = loop {
             watch.changed("/Camera Uploads");
-            if let Some(due) = watch.due() {
+            if let Some(due) = watch.due(1) {
                 break due;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -430,28 +365,34 @@ mod tests {
         assert_eq!(due, vec!["/Camera Uploads"]);
         assert!(started.elapsed() >= Duration::from_millis(400) && started.elapsed() < Duration::from_secs(2));
 
-        // A full pass covers what changed before it; a folder no longer watched waits for the timed pass.
+        // A listing covers what changed before it started, not what changed after.
         watch.changed("/Camera Uploads");
-        watch.forget_changes();
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(watch.due(), None);
+        watch.covered("/Camera Uploads", Instant::now());
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(watch.due(1), None);
+        let listed_at = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        watch.changed("/Camera Uploads");
+        watch.covered("/Camera Uploads", listed_at);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(watch.due(1), Some(vec!["/Camera Uploads".to_string()]));
+        // A folder no longer watched, or another library's, waits for the timed pass.
         watch.changed("/Old Inbox");
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(watch.due(), None);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(watch.due(1), None);
+        watch.changed("/Camera Uploads");
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(watch.due(2), None);
+        assert!(watch.targets(2).is_empty());
     }
 
     #[test]
-    fn failures_wait_longer_each_time_up_to_five_minutes() {
-        let waits: Vec<u64> = (1..=8).map(|n| retry_wait(n).as_secs()).collect();
-        assert_eq!(waits, vec![5, 10, 20, 40, 80, 160, 300, 300]);
-        assert_eq!(retry_wait(1000).as_secs(), 300);
-    }
-
-    #[test]
-    fn only_hidden_files_changing_starts_no_pass() {
-        assert!(hidden_inside("/Camera Uploads", "/Camera Uploads/.dropbox.device"));
-        assert!(hidden_inside("/Camera Uploads", "/camera uploads/.sync/x.jpg"));
-        assert!(!hidden_inside("/Camera Uploads", "/Camera Uploads/2026/IMG_1.jpg"));
-        assert!(!hidden_inside("/Camera Uploads", "/Camera Uploads"), "the folder itself");
+    fn a_stopped_watch_says_nothing() {
+        let watch = Arc::new(InboxWatch::new(Timing::default(), Arc::new(|| NOW)));
+        watch.with(|s| s.watching.insert("/Camera Uploads".into(), None));
+        let stopped = FolderWatcher { watch: watch.clone(), folder: "/Camera Uploads".into(), stop: Arc::new(AtomicBool::new(true)) };
+        stopped.problem(Some("down".into()));
+        stopped.changed();
+        assert!(watch.with(|s| s.pending.is_empty() && s.watching["/Camera Uploads"].is_none()));
     }
 }

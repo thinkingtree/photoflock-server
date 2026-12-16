@@ -144,6 +144,11 @@ struct State {
     inbox: Option<(String, Option<i64>)>,
 }
 
+/// Whether an outcome (`Outcome::describe`) says something was written.
+fn wrote(outcome: &Option<String>) -> bool {
+    outcome.as_deref().is_some_and(|o| o.starts_with("saved"))
+}
+
 /// Shared between the pass and the status server.
 #[derive(Debug)]
 pub struct Status {
@@ -206,7 +211,7 @@ impl Status {
             let wrote = [&finished.facts, &finished.base, &library.and_then(|l| l.facts.clone()), &library.and_then(|l| l.base.clone())]
                 .into_iter()
                 .chain(finished.folders.iter().map(|f| &f.base))
-                .any(|o| o.as_deref().is_some_and(|o| o.starts_with("saved")));
+                .any(wrote);
             if wrote {
                 s.last_written = Some(finished.clone());
             }
@@ -222,17 +227,20 @@ impl Status {
 
     /// Starts a pass over only the Inbox (Dropbox said it changed): no pass number, the timed pass's time unchanged.
     pub fn begin_inbox_pass(&self, now: i64) {
-        self.with(|s| s.progress = Some(Progress { started_at: now, ..Default::default() }));
+        self.with(|s| {
+            s.progress = Some(Progress { started_at: now, ..Default::default() });
+            s.phase = Some(Phase::Listing);
+        });
     }
 
     /// Finishes a pass over only some folders: their lines in the last pass are replaced (or added), and the rest of
     /// what it says stands.
     pub fn finish_folders(&self, folders: Vec<FolderFinished>) {
         self.with(|s| {
-            for (last, wrote) in [(s.last.as_mut(), false), (s.last_written.as_mut(), true)] {
+            for (last, written) in [(s.last.as_mut(), false), (s.last_written.as_mut(), true)] {
                 let Some(last) = last else { continue };
                 for folder in &folders {
-                    if wrote && !folder.base.as_deref().is_some_and(|b| b.starts_with("saved")) {
+                    if written && !wrote(&folder.base) {
                         continue;
                     }
                     match last.folders.iter_mut().find(|f| f.folder == folder.folder) {

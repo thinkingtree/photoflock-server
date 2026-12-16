@@ -149,6 +149,19 @@ fn a_change_in_the_inbox_starts_a_pass_over_it_once_it_settles() {
     assert!(snapshot.get("inbox").and_then(|i| i.get("changedAt")).is_some());
 }
 
+/// A listing of the Inbox, by a full pass, covers the changes seen before it: no pass of their own follows.
+#[test]
+fn a_full_pass_covers_the_changes_seen_before_it() {
+    let mut setup = setup("covered", true);
+    setup.eventually("the Inbox is long polled", |s| !s.longpolls().is_empty());
+    setup.dropbox.state.lock().unwrap().put(&format!("{INBOX}/new.jpg"), &photo());
+    setup.eventually("the change is seen", |s| s.calls("2/files/list_folder/continue") >= 1);
+    std::thread::sleep(Duration::from_millis(100));
+    let report = setup.helper.pass().unwrap();
+    assert_eq!(report.folders[0].listed, 2, "{:?}", report.folders);
+    assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
+}
+
 #[test]
 fn changes_elsewhere_or_to_hidden_files_start_nothing() {
     let setup = setup("elsewhere", true);
@@ -157,6 +170,7 @@ fn changes_elsewhere_or_to_hidden_files_start_nothing() {
         let mut state = setup.dropbox.state.lock().unwrap();
         state.put("/Photos/2026/IMG_9.jpg", &photo());
         state.put("/Scans/scan.jpg", &photo());
+        state.put("/Camera Uploads Old/beside.jpg", &photo());
         state.put(&format!("{INBOX}/.dropbox.device"), b"sync client");
     }
     let started = Instant::now();

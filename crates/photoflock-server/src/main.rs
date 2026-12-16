@@ -150,12 +150,7 @@ fn full_pass(helper: &mut Helper) -> Option<Instant> {
     let mut finished = Finished { at: helper.now(), seconds: started.elapsed().as_secs_f64(), ..Default::default() };
     match outcome {
         Ok(report) => {
-            for problem in &report.problems {
-                helper.status.problem(helper.now(), problem.clone());
-            }
-            for problem in report.problems.iter().take(20) {
-                log(&format!("problem: {problem}"));
-            }
+            report_problems(helper, &report.problems);
             let describe = |o: &Option<photoflock_server::publish::Outcome>| o.as_ref().map(|o| o.describe());
             log(&format!(
                 "pass: {} files ({} read, {} unchanged, {} unreadable, {} changing), {:.1} MB hashed in {:.1}s; archive {}; facts {}; browse index {}; thumbnails {}{}",
@@ -214,15 +209,20 @@ fn inbox_pass(helper: &mut Helper, folders: &[String]) {
     log(&format!("the Inbox changed in Dropbox ({}): passing over it", folders.join(", ")));
     let started = Instant::now();
     let report = helper.pass_folders(folders);
-    for problem in &report.problems {
-        helper.status.problem(helper.now(), problem.clone());
-    }
-    for problem in report.problems.iter().take(20) {
-        log(&format!("problem: {problem}"));
-    }
+    report_problems(helper, &report.problems);
     log_folders(&report.folders);
     log(&format!("inbox pass: {:.1}s", started.elapsed().as_secs_f64()));
     helper.status.finish_folders(report.folders.iter().map(|f| f.finished()).collect());
+}
+
+/// A pass's problems on the page, and the first few in the log.
+fn report_problems(helper: &Helper, problems: &[String]) {
+    for problem in problems {
+        helper.status.problem(helper.now(), problem.clone());
+    }
+    for problem in problems.iter().take(20) {
+        log(&format!("problem: {problem}"));
+    }
 }
 
 fn log_folders(folders: &[photoflock_server::FolderReport]) {

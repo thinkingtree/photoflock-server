@@ -168,10 +168,12 @@ impl DropboxStore {
             }
         }
     }
+}
 
-    fn hidden(relative: &str) -> bool {
-        relative.split('/').any(|c| c.starts_with('.'))
-    }
+/// Whether a path relative to a folder is hidden (a dot name, or inside a dot folder: a sync client's own files, the
+/// store's temporary files). Neither a listing nor a watch counts these.
+pub fn is_hidden(relative: &str) -> bool {
+    relative.split('/').any(|c| c.starts_with('.'))
 }
 
 impl Store for DropboxStore {
@@ -212,7 +214,7 @@ impl Store for DropboxStore {
 
     fn files(&self, folder: &str) -> Result<Vec<String>> {
         let Some(listing) = self.listing(folder, true)? else { return Ok(vec![]) };
-        let mut files: Vec<String> = listing.files()?.into_iter().map(|(path, _)| path).filter(|r| !Self::hidden(r)).collect();
+        let mut files: Vec<String> = listing.files()?.into_iter().map(|(path, _)| path).filter(|r| !is_hidden(r)).collect();
         files.sort();
         Ok(files)
     }
@@ -297,7 +299,7 @@ impl Store for DropboxStore {
         let Some(listing) = self.listing_at(&self.cloud_folder(folder)?, true)? else { return Ok(None) };
         let mut files = Vec::new();
         for (path, entry) in listing.files()? {
-            if Self::hidden(&path) {
+            if is_hidden(&path) {
                 continue;
             }
             files.push(CloudFile {
@@ -371,8 +373,8 @@ mod tests {
         // A file whose folder wasn't listed is an error, not a path made up.
         let listing = Listing { base_lower: "/a".into(), entries: vec![entry(false, "x", "/A/B/x", "/a/b/x")] };
         assert!(listing.files().is_err());
-        assert!(DropboxStore::hidden(".tmp-x"));
-        assert!(DropboxStore::hidden("a/.b/c"));
-        assert!(!DropboxStore::hidden("a/b.c"));
+        assert!(is_hidden(".tmp-x"));
+        assert!(is_hidden("a/.b/c"));
+        assert!(!is_hidden("a/b.c"));
     }
 }

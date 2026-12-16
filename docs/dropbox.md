@@ -97,30 +97,41 @@ in `PHOTOFLOCK_OTHER_FOLDERS` (matched ignoring case, as Dropbox's paths do) and
 helper doesn't index isn't watched (a pass would read nothing new), and the status page says so. No format change: the
 helper reads what the Macs already write.
 
-**The watch.** A thread per folder takes a cursor for it as it is now (`files/list_folder/get_latest_cursor`,
-recursive), then long polls `notify.dropboxapi.com/2/files/list_folder/longpoll` with it: no access token (Dropbox
-refuses one there), a wait of 5 minutes (Dropbox takes 30 seconds to 8 minutes, and may answer up to 90 seconds late,
-so the call allows 2 minutes more). When it says something changed, `files/list_folder/continue` says what and moves
-the cursor on; a change only to hidden files (a sync client's own) starts nothing. Dropbox's `backoff` is waited out
-before the next poll, and a poll that says nothing changed sooner than a second waits out the second, so a misbehaving
-answer can't make it spin. A cursor Dropbox resets (`reset`) is taken afresh, and the folder counts as changed, since
-what changed meanwhile isn't known. Other failures wait 5 seconds, then twice as long each time, up to 5 minutes, and
-show on the status page. A supervising thread starts and stops the folders' watches as a pass finds them, and stops
-them all when Dropbox is disconnected, its token refused, or the library's folder changed (a new library's watches
-start from fresh cursors).
+**The watch.** `flock_dropbox::watch::watch_folder` runs in a thread per folder. It takes a cursor for the folder as
+it is now (`files/list_folder/get_latest_cursor`, recursive), then long polls
+`notify.dropboxapi.com/2/files/list_folder/longpoll` with it: no access token (Dropbox refuses one there), a wait of 5
+minutes (Dropbox takes 30 seconds to 8 minutes, and may answer up to 90 seconds late, so the call allows 2 minutes
+more), tried once. When it says something changed, `files/list_folder/continue` says what and moves the cursor on; a
+change only to hidden files (a sync client's own, by the same rule listings skip them) starts nothing. Dropbox's
+`backoff` is waited out before the next poll, after a failure too, and no two polls start less than a second apart, so
+a misbehaving answer can't make it spin. A cursor Dropbox resets (`reset`) is taken afresh, and the folder counts as
+changed, since what changed meanwhile isn't known; a folder that's gone is looked for again each minute. Other failures
+wait 5 seconds, then twice as long each time, up to 5 minutes, and show on the status page.
+
+A supervising thread in the helper starts and stops the folders' watches as a pass finds them, and stops them all when
+Dropbox is disconnected, its token refused, or the library's folder changed (a new library's watches start from fresh
+cursors). The folders a pass found are kept with the library they were read in, so another library's never steer the
+watch. A stopped watch may still be waiting on Dropbox for a while; what it reports after it was stopped is ignored.
 
 **The pass it starts.** Changes are debounced: the pass starts once the folder has been quiet for 5 seconds, or a
 minute after the first change while uploads keep coming, so a burst of uploads is one pass. That pass is scoped to the
 folders that changed: each is listed (one recursive `list_folder`), the photos with no read of their content yet are
-downloaded and read (newest first, within a fresh `PHOTOFLOCK_DROPBOX_READ_GB` budget, kept by content hash in
-`/data/cloud.sqlite` as in a full pass), and its base layer is published under its lease. Nothing else is read: not the
-Archive, not the library's photos, no thumbnails. Its cost is one listing of the Inbox plus the new photos' bytes; the
-listing is whole rather than only what changed, because the base layer is rewritten from every row and the listing is
-small next to the downloads. The timed pass keeps its time; a full pass forgets changes seen before it starts, since
-it reads the Inbox too.
+downloaded and read (newest first, kept by content hash in `/data/cloud.sqlite` as in a full pass), and its base layer
+is published under its lease. Nothing else is read: not the Archive, not the library's photos, no thumbnails. Its cost
+is one listing of the Inbox plus the bytes of what's unread there; the listing is whole rather than only what changed,
+because the base layer is rewritten from every row and the listing is small next to the downloads.
 
-The budget is per pass, so passes over the Inbox can download more in an hour than one timed pass would. That's bounded
-by what arrives: each photo's content is downloaded once.
+Any listing of a folder covers the changes seen before it started, whichever pass made it: a full pass that lists the
+Inbox leaves no pass of its own for those changes, while a pass that never lists it (Dropbox down, or not connected)
+leaves them waiting. Changes seen after the listing started still get their pass.
+
+**Downloads.** The passes over the Inbox between two full passes share one `PHOTOFLOCK_DROPBOX_READ_GB` budget, which
+each full pass refills. So in an interval the helper downloads at most twice that budget (the full pass's and the
+Inbox's), however often photos arrive; an Inbox with a backlog is still worked through at the full pass's pace.
+
+**Timing.** The helper runs one pass at a time. A change during a full pass is passed over when that pass ends (if the
+full pass's own listing didn't already cover it), and a pass over the Inbox that's downloading a lot can delay the
+timed pass by as long as it takes. The timed pass's time doesn't move otherwise.
 
 With the library in a mounted folder, or the Inbox on a NAS share or a Mac's own disk, nothing is watched and only the
 timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` runs no watch either.

@@ -388,3 +388,60 @@ fn a_folder_is_watched_through_a_cursor_and_a_long_poll() {
     let fresh = client.latest_cursor("/Camera Uploads", true).unwrap();
     assert!(!client.longpoll(&fresh, Duration::from_secs(30)).unwrap().changes);
 }
+
+/// The folder watch: a change inside reports once seen, hidden files and folders beside it don't, a reset counts as a
+/// change, and a folder that's gone is a problem until it's back.
+#[test]
+fn the_folder_watch_reports_changes_resets_and_a_missing_folder() {
+    use flock_dropbox::watch::{watch_folder, Watcher};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Seen {
+        changes: Mutex<usize>,
+        problems: Mutex<Vec<Option<String>>>,
+    }
+    impl Watcher for Seen {
+        fn changed(&self) {
+            *self.changes.lock().unwrap() += 1;
+        }
+        fn problem(&self, problem: Option<String>) {
+            self.problems.lock().unwrap().push(problem);
+        }
+    }
+    let eventually = |what: &str, test: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !test() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mock = Mock::start();
+    mock.state.lock().unwrap().put("/Inbox/old.jpg", b"old");
+    let seen = Arc::new(Seen::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (client, watcher, stopping) = (mock.client(), seen.clone(), stop.clone());
+    let thread = std::thread::spawn(move || watch_folder(&client, "/Inbox", Duration::from_secs(30), &stopping, watcher.as_ref()));
+    let polls = |n: usize| mock.state.lock().unwrap().longpolls.len() >= n;
+    eventually("polling", &|| polls(1));
+
+    {
+        let mut state = mock.state.lock().unwrap();
+        state.put("/Inbox/.dropbox.device", b"x");
+        state.put("/Inbox Old/x.jpg", b"x");
+    }
+    let before = mock.state.lock().unwrap().longpolls.len();
+    eventually("two more polls", &|| polls(before + 2));
+    assert_eq!(*seen.changes.lock().unwrap(), 0, "hidden, or beside the folder");
+
+    mock.state.lock().unwrap().put("/Inbox/new.jpg", b"new");
+    eventually("the change", &|| *seen.changes.lock().unwrap() == 1);
+    mock.state.lock().unwrap().reset_cursors();
+    eventually("the reset", &|| *seen.changes.lock().unwrap() == 2);
+
+    mock.state.lock().unwrap().refuse = Some(("2/files/list_folder/get_latest_cursor".into(), 409, "path/not_found/".into(), 1));
+    mock.state.lock().unwrap().reset_cursors();
+    eventually("missing", &|| seen.problems.lock().unwrap().iter().any(|p| p.as_deref() == Some("not in Dropbox")));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    thread.join().unwrap();
+}
