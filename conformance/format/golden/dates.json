@@ -1,0 +1,206 @@
+{
+  "infer" : [
+    {
+      "date" : 1672657445,
+      "offset" : -28800,
+      "source" : "filenameDateTime",
+      "timeZone" : "America/Los_Angeles"
+    },
+    {
+      "date" : 1709280000,
+      "offset" : -28800,
+      "source" : "filenameDate",
+      "timeZone" : "America/Los_Angeles"
+    },
+    null,
+    {
+      "date" : 1700000000,
+      "offset" : 0,
+      "source" : "fileModification"
+    },
+    null,
+    {
+      "date" : 1709251200,
+      "offset" : 0,
+      "source" : "filenameDate",
+      "timeZone" : "Europe/London"
+    },
+    {
+      "date" : 1709296496,
+      "offset" : 0,
+      "source" : "filenameDateTime",
+      "timeZone" : "GMT"
+    },
+    {
+      "date" : 1709276696,
+      "offset" : 19800,
+      "source" : "filenameDateTime",
+      "timeZone" : "GMT+0530"
+    },
+    {
+      "date" : 1709251200,
+      "offset" : 0,
+      "source" : "filenameDate",
+      "timeZone" : "GMT"
+    },
+    null,
+    null,
+    {
+      "date" : 490078800,
+      "offset" : -18000,
+      "source" : "filenameDate",
+      "timeZone" : "America/Chicago"
+    },
+    {
+      "date" : 1615717800,
+      "offset" : -25200,
+      "source" : "filenameDateTime",
+      "timeZone" : "America/Los_Angeles"
+    },
+    null,
+    null,
+    null
+  ],
+  "quickTime" : [
+    {
+      "date" : 1709325296,
+      "offset" : "-08:00"
+    },
+    {
+      "date" : 1709296496
+    },
+    {
+      "date" : 1709325296
+    },
+    {
+      "offset" : "-08:00"
+    },
+    {
+      "offset" : "-08:00"
+    },
+    {
+
+    },
+    {
+
+    },
+    {
+      "date" : 1709228096,
+      "offset" : "+19:00"
+    },
+    {
+      "date" : 1709296496
+    },
+    {
+      "date" : 1709276696,
+      "offset" : "+05:30"
+    },
+    {
+      "date" : 1709337600
+    },
+    {
+
+    },
+    {
+      "date" : 1709325296
+    },
+    {
+      "date" : 1709296496
+    },
+    {
+      "date" : 1709325296
+    },
+    {
+
+    }
+  ],
+  "resolve" : [
+    {
+      "captureTimeZone" : "-08:00",
+      "date" : 1709325296,
+      "offset" : -28800
+    },
+    {
+      "date" : 1636273800,
+      "fallbackTimeZone" : "America/Los_Angeles",
+      "offset" : -25200
+    },
+    {
+      "date" : 1615717800,
+      "fallbackTimeZone" : "America/Los_Angeles",
+      "offset" : -25200
+    },
+    {
+      "date" : 1636248600,
+      "fallbackTimeZone" : "GMT",
+      "offset" : 0
+    },
+    {
+      "date" : 1636245000,
+      "fallbackTimeZone" : "Europe/Berlin",
+      "offset" : 3600
+    },
+    {
+      "date" : 1546378445,
+      "offset" : 0
+    },
+    {
+      "date" : 1546365845,
+      "fallbackTimeZone" : "Asia/Tokyo",
+      "offset" : 32400
+    },
+    {
+
+    },
+    {
+      "captureTimeZone" : "+5:30",
+      "date" : 1546360445,
+      "fallbackTimeZone" : "Australia/Adelaide",
+      "offset" : 37800
+    },
+    {
+      "captureTimeZone" : "+09:00",
+      "date" : 1751295598,
+      "offset" : 32400
+    },
+    {
+
+    },
+    {
+      "captureTimeZone" : "+02:00",
+      "date" : 1688454900,
+      "offset" : 7200
+    },
+    {
+      "captureTimeZone" : "+00:00",
+      "date" : 1688462100,
+      "offset" : 0
+    },
+    {
+
+    },
+    {
+      "date" : 1704085200,
+      "fallbackTimeZone" : "America/New_York",
+      "offset" : -18000
+    },
+    {
+      "captureTimeZone" : "-05:00",
+      "date" : 1735081205,
+      "offset" : -18000
+    },
+    {
+      "captureTimeZone" : "+99:99"
+    },
+    {
+      "captureTimeZone" : "+19:00",
+      "date" : 1709228096,
+      "offset" : -28800
+    },
+    {
+      "captureTimeZone" : "-18:00",
+      "date" : 1709361296,
+      "offset" : -64800
+    }
+  ]
+}

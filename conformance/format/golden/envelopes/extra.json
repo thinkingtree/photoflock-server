@@ -1,0 +1,36 @@
+{
+  "format" : 3,
+  "futureKey" : [
+    1,
+    2.5,
+    null,
+    true,
+    false,
+    {
+
+    },
+    [
+
+    ],
+    "x/y"
+  ],
+  "id" : "p/1",
+  "kind" : "person",
+  "modifiedAt" : "2020-02-29T12:00:00Z",
+  "modifiedBy" : "mac",
+  "revision" : 7,
+  "value" : {
+    "a" : [
+
+    ],
+    "birthday" : {
+      "day" : 29,
+      "month" : 2
+    },
+    "e" : {
+
+    },
+    "n" : -0.5,
+    "name" : "Zoë \"Z\" O'Neil"
+  }
+}

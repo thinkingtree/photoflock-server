@@ -1,0 +1,43 @@
+{
+  "format" : 2,
+  "id" : "0123456789abcdef0123456789abcdef",
+  "kind" : "device",
+  "modifiedAt" : "2026-12-13T23:56:32Z",
+  "modifiedBy" : "0123456789abcdef0123456789abcdef",
+  "revision" : 4,
+  "value" : {
+    "archiveIDs" : {
+      "archive" : {
+        "id" : "0b6f3f1e-8f5c-4b8e-9a51-0e3c3d2a1b7c",
+        "since" : "2026-01-01T00:00:00Z"
+      }
+    },
+    "folders" : {
+      "archive" : {
+        "kind" : "network",
+        "path" : "Archive",
+        "samples" : [
+          {
+            "path" : "Camera/gps.jpg",
+            "sha256" : "b778edac2246bdf9695a57bf0bf0f24b9aa36c6d78ae100951b989ad6c82b039",
+            "size" : 1040
+          },
+          {
+            "path" : "offset.jpg",
+            "sha256" : "a87994cfc5993a48261354d52b4b2f6fe1071a55e7cddda11bad48b4a4beaf71",
+            "size" : 1026
+          },
+          {
+            "path" : "clock.tiff",
+            "sha256" : "ac26be292c7186bf9452b297fb5c5948f7aba346e4f5fbe651ef72c2d113b777",
+            "size" : 9540
+          }
+        ],
+        "server" : "smb://diskstation.local/photo",
+        "volumeName" : "photo"
+      }
+    },
+    "name" : "Studio Mac",
+    "seenAt" : "2026-12-13T23:56:32Z"
+  }
+}

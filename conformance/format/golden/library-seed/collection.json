@@ -1,0 +1,12 @@
+{
+  "format" : 2,
+  "id" : "",
+  "kind" : "collection",
+  "modifiedAt" : "2026-12-13T23:56:32Z",
+  "modifiedBy" : "0123456789abcdef0123456789abcdef",
+  "revision" : 2,
+  "value" : {
+    "calendarTimeZone" : "America/Los_Angeles",
+    "undatedDateFallback" : "filename"
+  }
+}

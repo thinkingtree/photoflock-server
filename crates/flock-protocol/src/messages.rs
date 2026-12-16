@@ -1,0 +1,584 @@
+//! The messages, each with its JSON form. Readers ignore keys they don't know, so either end can add optional fields.
+
+use crate::{ProtocolError, Result, PROTOCOL};
+use flock_format::envelope::Envelope;
+use flock_format::hashes::{hex, unhex};
+use flock_format::json::{Json, ObjectBuilder};
+use flock_format::time::{iso8601, parse_iso8601};
+
+fn missing(what: &str) -> ProtocolError {
+    ProtocolError(format!("missing or malformed {what}"))
+}
+
+fn string(json: &Json, key: &str) -> Result<String> {
+    json.get(key).and_then(Json::as_str).map(String::from).ok_or_else(|| missing(key))
+}
+
+fn optional_string(json: &Json, key: &str) -> Option<String> {
+    json.get(key).and_then(Json::as_str).map(String::from)
+}
+
+fn int(json: &Json, key: &str) -> Result<i64> {
+    json.get(key).and_then(Json::as_i64).ok_or_else(|| missing(key))
+}
+
+fn strings(json: &Json, key: &str) -> Result<Vec<String>> {
+    json.get(key)
+        .and_then(Json::as_array)
+        .ok_or_else(|| missing(key))?
+        .iter()
+        .map(|item| item.as_str().map(String::from).ok_or_else(|| missing(key)))
+        .collect()
+}
+
+fn parse(bytes: &[u8]) -> Result<Json> {
+    Json::parse(bytes).map_err(|e| ProtocolError(e.to_string()))
+}
+
+/// Whether text is a 64-digit lowercase hex SHA-256.
+pub fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// How to reach a helper, in its device file under `helper.connection`. Nothing in it is secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// `host:port` (IPv6 hosts in brackets) the API answers on, most likely first.
+    pub addresses: Vec<String>,
+    /// The Bonjour instance name it advertises `_photoflock._tcp` under, when it does.
+    pub bonjour: Option<String>,
+    /// Lowercase hex SHA-256 of its TLS certificate (DER): the only certificate a device accepts from it.
+    pub fingerprint: String,
+    pub protocol: i64,
+    /// How to reach it from anywhere, when remote access is on.
+    pub remote: Option<Remote>,
+}
+
+/// The ALPN the API answers on over iroh: HTTP/1.1, one exchange (or several, kept alive) per bidirectional stream.
+pub const REMOTE_ALPN: &str = "photoflock/http/1";
+
+/// How to reach a helper from away from home, under `connection.remote`: over iroh (QUIC, peer to peer, through a
+/// relay when no direct path works). Nothing in it is secret. The endpoint ID is the helper's public key, and the
+/// connection's TLS proves it, so a device needs no certificate fingerprint for this path; the API still wants the
+/// device's token on every request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// The helper's iroh endpoint ID: its Ed25519 public key, 64 lowercase hex digits.
+    pub endpoint: String,
+    /// The relays the helper keeps its home connection on (`https://...`), most preferred first. A device dials the
+    /// endpoint through one of these, and iroh moves the connection to a direct path when hole punching finds one,
+    /// so no address lookup service is needed.
+    pub relays: Vec<String>,
+    /// The ALPN to ask for (`REMOTE_ALPN`).
+    pub alpn: String,
+}
+
+impl Remote {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("alpn", self.alpn.as_str()).set("endpoint", self.endpoint.as_str()).set("relays", self.relays.clone()).build()
+    }
+
+    pub fn from_json(json: &Json) -> Result<Remote> {
+        let endpoint = string(json, "endpoint")?;
+        if !is_digest(&endpoint) {
+            return Err(missing("endpoint"));
+        }
+        Ok(Remote { endpoint, relays: strings(json, "relays")?, alpn: string(json, "alpn")? })
+    }
+}
+
+impl Connection {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("addresses", self.addresses.clone())
+            .maybe("bonjour", self.bonjour.clone())
+            .set("fingerprint", self.fingerprint.as_str())
+            .set("protocol", self.protocol)
+            .maybe("remote", self.remote.as_ref().map(Remote::to_json))
+            .build()
+    }
+
+    pub fn from_json(json: &Json) -> Result<Connection> {
+        let fingerprint = string(json, "fingerprint")?;
+        if !is_digest(&fingerprint) {
+            return Err(missing("fingerprint"));
+        }
+        Ok(Connection {
+            addresses: strings(json, "addresses")?,
+            bonjour: optional_string(json, "bonjour"),
+            fingerprint,
+            protocol: int(json, "protocol")?,
+            // A remote part this reader can't read is left out, never the whole connection.
+            remote: json.get("remote").and_then(|r| Remote::from_json(r).ok()),
+        })
+    }
+
+    /// The connection a helper's device file records, if it records one.
+    pub fn from_device(device: &Envelope) -> Option<Connection> {
+        Connection::from_json(device.value.get("helper")?.get("connection")?).ok()
+    }
+}
+
+/// The envelope kind of `connect.json`.
+pub const CONNECT_KIND: &str = "helper-connect";
+
+/// `helpers/<id>/connect.json`: the enrolment key. Anyone who can read it can enrol with the helper.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectKey {
+    pub helper: String,
+    /// Names the key, so the helper knows which one a proof was made with, and a device can tell its copy is stale.
+    pub key_id: String,
+    pub secret: [u8; 32],
+    pub created_at: i64,
+}
+
+impl std::fmt::Debug for ConnectKey {
+    /// Never prints the secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectKey").field("helper", &self.helper).field("key_id", &self.key_id).field("created_at", &self.created_at).finish()
+    }
+}
+
+impl ConnectKey {
+    pub fn to_envelope(&self, revision: i64) -> Envelope {
+        let value = ObjectBuilder::new()
+            .set("createdAt", iso8601(self.created_at))
+            .set("keyID", self.key_id.as_str())
+            .set("protocol", PROTOCOL)
+            .set("secret", hex(&self.secret))
+            .build();
+        Envelope::new(CONNECT_KIND, &self.helper, revision, self.created_at, &self.helper, value)
+    }
+
+    pub fn from_envelope(envelope: &Envelope) -> Result<ConnectKey> {
+        if envelope.kind != CONNECT_KIND {
+            return Err(ProtocolError(format!("not a {CONNECT_KIND} file")));
+        }
+        let value = &envelope.value;
+        let secret = unhex(&string(value, "secret")?).and_then(|b| b.try_into().ok()).ok_or_else(|| missing("secret"))?;
+        let created_at = parse_iso8601(&string(value, "createdAt")?).ok_or_else(|| missing("createdAt"))?;
+        Ok(ConnectKey { helper: envelope.id.clone(), key_id: string(value, "keyID")?, secret, created_at })
+    }
+
+    pub fn decode(data: &[u8]) -> Result<ConnectKey> {
+        ConnectKey::from_envelope(&Envelope::decode(data).map_err(|e| ProtocolError(e.to_string()))?)
+    }
+}
+
+/// `GET /v1/hello`: who the helper is, and a fresh nonce to enrol with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hello {
+    pub helper: String,
+    pub name: String,
+    pub version: String,
+    pub protocol: i64,
+    /// Single use, good for a couple of minutes.
+    pub nonce: String,
+    /// Whether devices may enrol with the library key now.
+    pub auto_connect: bool,
+}
+
+impl Hello {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("autoConnect", self.auto_connect)
+            .set("helper", self.helper.as_str())
+            .set("name", self.name.as_str())
+            .set("nonce", self.nonce.as_str())
+            .set("protocol", self.protocol)
+            .set("version", self.version.as_str())
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Hello> {
+        let json = parse(bytes)?;
+        Ok(Hello {
+            helper: string(&json, "helper")?,
+            name: string(&json, "name")?,
+            version: string(&json, "version")?,
+            protocol: int(&json, "protocol")?,
+            nonce: string(&json, "nonce")?,
+            auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
+        })
+    }
+}
+
+/// `POST /v1/enrol`: a device proving it knows the library key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrolRequest {
+    pub device: String,
+    /// What the status page calls it ("Sam's iPhone").
+    pub name: String,
+    pub key_id: String,
+    pub nonce: String,
+    /// `hmac::enrol_proof` under the key named `key_id`.
+    pub proof: String,
+}
+
+impl EnrolRequest {
+    /// The request for a key and nonce, with its proof made.
+    pub fn new(key: &ConnectKey, nonce: &str, device: &str, name: &str) -> EnrolRequest {
+        EnrolRequest {
+            device: device.into(),
+            name: name.into(),
+            key_id: key.key_id.clone(),
+            nonce: nonce.into(),
+            proof: crate::hmac::enrol_proof(&key.secret, &key.helper, &key.key_id, nonce, device),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("device", self.device.as_str())
+            .set("keyID", self.key_id.as_str())
+            .set("name", self.name.as_str())
+            .set("nonce", self.nonce.as_str())
+            .set("proof", self.proof.as_str())
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<EnrolRequest> {
+        let json = parse(bytes)?;
+        Ok(EnrolRequest {
+            device: string(&json, "device")?,
+            name: string(&json, "name")?,
+            key_id: string(&json, "keyID")?,
+            nonce: string(&json, "nonce")?,
+            proof: string(&json, "proof")?,
+        })
+    }
+}
+
+/// The answer to an enrolment: the device's own bearer token, which it keeps (in the Keychain) and sends from now on.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Enrolled {
+    pub device: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Enrolled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enrolled").field("device", &self.device).finish_non_exhaustive()
+    }
+}
+
+impl Enrolled {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("device", self.device.as_str()).set("token", self.token.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Enrolled> {
+        let json = parse(bytes)?;
+        Ok(Enrolled { device: string(&json, "device")?, token: string(&json, "token")? })
+    }
+}
+
+/// `POST /v1/console`'s answer: where a device opens the helper's status page signed in. `path` carries a one-time
+/// sign-in ticket in its fragment (never sent to a server or kept in a log), short-lived; the device opens
+/// `http://<the host it reached the API at>:<port><path>` in the browser.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConsoleLink {
+    pub port: u16,
+    pub path: String,
+}
+
+impl std::fmt::Debug for ConsoleLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleLink").field("port", &self.port).finish_non_exhaustive()
+    }
+}
+
+impl ConsoleLink {
+    /// The page's fragment key the ticket goes under.
+    pub const TICKET: &'static str = "signin";
+
+    pub fn new(port: u16, ticket: &str) -> ConsoleLink {
+        ConsoleLink { port, path: format!("/#{}={ticket}", Self::TICKET) }
+    }
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("port", self.port as i64).set("path", self.path.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<ConsoleLink> {
+        let json = parse(bytes)?;
+        let port = u16::try_from(int(&json, "port")?).map_err(|_| ProtocolError("port out of range".into()))?;
+        let path = string(&json, "path")?;
+        if !path.starts_with('/') {
+            return Err(ProtocolError("path must start with /".into()));
+        }
+        Ok(ConsoleLink { port, path })
+    }
+}
+
+/// What went wrong, as a code a device acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// The key named isn't one the helper accepts (rotated away): read `connect.json` again and retry.
+    StaleKey,
+    /// The nonce is unknown, used or expired: ask for another.
+    Nonce,
+    /// The proof didn't check out.
+    Proof,
+    /// Enrolment with the library key is switched off on this helper.
+    AutoConnectOff,
+    /// This device's access was revoked on the status page.
+    Revoked,
+    /// No token, or one the helper doesn't know: enrol again.
+    Token,
+    /// The request itself was wrong.
+    BadRequest,
+    /// No such file, or none the helper serves.
+    NotFound,
+    /// The helper is too busy: retry later.
+    Busy,
+}
+
+impl ErrorCode {
+    pub const ALL: [ErrorCode; 9] = [
+        ErrorCode::StaleKey,
+        ErrorCode::Nonce,
+        ErrorCode::Proof,
+        ErrorCode::AutoConnectOff,
+        ErrorCode::Revoked,
+        ErrorCode::Token,
+        ErrorCode::BadRequest,
+        ErrorCode::NotFound,
+        ErrorCode::Busy,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::StaleKey => "stale-key",
+            ErrorCode::Nonce => "nonce",
+            ErrorCode::Proof => "proof",
+            ErrorCode::AutoConnectOff => "auto-connect-off",
+            ErrorCode::Revoked => "revoked",
+            ErrorCode::Token => "token",
+            ErrorCode::BadRequest => "bad-request",
+            ErrorCode::NotFound => "not-found",
+            ErrorCode::Busy => "busy",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ErrorCode> {
+        ErrorCode::ALL.into_iter().find(|code| code.as_str() == text)
+    }
+
+    /// The HTTP status the helper answers it with.
+    pub fn status(self) -> u16 {
+        match self {
+            ErrorCode::StaleKey | ErrorCode::Nonce | ErrorCode::Proof | ErrorCode::AutoConnectOff | ErrorCode::Revoked => 403,
+            ErrorCode::Token => 401,
+            ErrorCode::BadRequest => 400,
+            ErrorCode::NotFound => 404,
+            ErrorCode::Busy => 503,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> ApiError {
+        ApiError { code, message: message.into() }
+    }
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("error", self.code.as_str()).set("message", self.message.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<ApiError> {
+        let json = parse(bytes)?;
+        let code = ErrorCode::parse(&string(&json, "error")?).ok_or_else(|| missing("error"))?;
+        Ok(ApiError { code, message: optional_string(&json, "message").unwrap_or_default() })
+    }
+}
+
+/// `GET /v1/info`: what the helper has, for a device's status line ("DiskStation · connected · indexed 2 hours ago").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub helper: String,
+    pub name: String,
+    pub version: String,
+    /// When the last complete pass finished.
+    pub indexed_at: Option<i64>,
+    pub files: i64,
+    /// The listing's generation (`ListingPage.generation`): a device whose copy is of it needn't list again.
+    pub generation: i64,
+    /// The device this token belongs to.
+    pub device: String,
+}
+
+impl Info {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("device", self.device.as_str())
+            .set("files", self.files)
+            .set("generation", self.generation)
+            .set("helper", self.helper.as_str())
+            .maybe("indexedAt", self.indexed_at)
+            .set("name", self.name.as_str())
+            .set("version", self.version.as_str())
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Info> {
+        let json = parse(bytes)?;
+        Ok(Info {
+            helper: string(&json, "helper")?,
+            name: string(&json, "name")?,
+            version: string(&json, "version")?,
+            indexed_at: json.get("indexedAt").and_then(Json::as_i64),
+            files: int(&json, "files")?,
+            generation: int(&json, "generation")?,
+            device: string(&json, "device")?,
+        })
+    }
+}
+
+/// The kind of a listed file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Image,
+    Raw,
+    Video,
+}
+
+impl FileKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FileKind::Image => "image",
+            FileKind::Raw => "raw",
+            FileKind::Video => "video",
+        }
+    }
+    pub fn parse(text: &str) -> Option<FileKind> {
+        [FileKind::Image, FileKind::Raw, FileKind::Video].into_iter().find(|k| k.as_str() == text)
+    }
+
+    /// The kind a file of this media kind is listed as; sidecars aren't listed.
+    pub fn from_media(kind: flock_format::media_kind::MediaKind) -> Option<FileKind> {
+        use flock_format::media_kind::MediaKind;
+        match kind {
+            MediaKind::Image => Some(FileKind::Image),
+            MediaKind::Raw => Some(FileKind::Raw),
+            MediaKind::Video => Some(FileKind::Video),
+            MediaKind::Sidecar => None,
+        }
+    }
+}
+
+/// One file of the Archive, as the helper last read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListingEntry {
+    /// Relative to the Archive's root, `/`-separated, as the file system spells it.
+    pub path: String,
+    pub size: i64,
+    /// Whole seconds since 1970.
+    pub modified: i64,
+    pub sha256: String,
+    pub kind: FileKind,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// EXIF orientation 1–8 (a RAW's sidecar's when it has one): how to turn the original and its previews.
+    /// Thumbnails come upright.
+    pub orientation: Option<u16>,
+}
+
+impl ListingEntry {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .maybe("height", self.height.map(i64::from))
+            .set("kind", self.kind.as_str())
+            .set("modified", self.modified)
+            .maybe("orientation", self.orientation.map(i64::from))
+            .set("path", self.path.as_str())
+            .set("sha256", self.sha256.as_str())
+            .set("size", self.size)
+            .maybe("width", self.width.map(i64::from))
+            .build()
+    }
+    pub fn from_json(json: &Json) -> Result<ListingEntry> {
+        let small = |key: &str| json.get(key).and_then(Json::as_i64).and_then(|v| u32::try_from(v).ok());
+        Ok(ListingEntry {
+            path: string(json, "path")?,
+            size: int(json, "size")?,
+            modified: int(json, "modified")?,
+            sha256: string(json, "sha256")?,
+            kind: FileKind::parse(&string(json, "kind")?).ok_or_else(|| missing("kind"))?,
+            width: small("width"),
+            height: small("height"),
+            orientation: small("orientation").and_then(|o| u16::try_from(o).ok()),
+        })
+    }
+}
+
+/// `GET /v1/listing?after=<cursor>&limit=<n>`: a page of the Archive's files in path order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListingPage {
+    /// Changes whenever a pass changes what's listed: a device whose whole listing is of this generation is current.
+    pub generation: i64,
+    pub entries: Vec<ListingEntry>,
+    /// The cursor for the next page; absent on the last.
+    pub next: Option<String>,
+}
+
+impl ListingPage {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("entries", Json::Array(self.entries.iter().map(ListingEntry::to_json).collect()))
+            .set("generation", self.generation)
+            .maybe("next", self.next.clone())
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<ListingPage> {
+        let json = parse(bytes)?;
+        let entries = json.get("entries").and_then(Json::as_array).ok_or_else(|| missing("entries"))?;
+        Ok(ListingPage {
+            generation: int(&json, "generation")?,
+            entries: entries.iter().map(ListingEntry::from_json).collect::<Result<_>>()?,
+            next: optional_string(&json, "next"),
+        })
+    }
+}
+
+/// `POST /v1/thumbnails`: grid thumbnails by content (SHA-256), so one can't be stale. The answer is a frame
+/// (`frame.rs`) with an item per digest, in order: a JPEG, upright, or empty when the helper has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThumbnailsRequest {
+    pub digests: Vec<String>,
+}
+
+impl ThumbnailsRequest {
+    /// The most asked for at once.
+    pub const MAX: usize = 200;
+
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("digests", self.digests.clone()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<ThumbnailsRequest> {
+        let json = parse(bytes)?;
+        let digests = strings(&json, "digests")?;
+        if digests.len() > Self::MAX || !digests.iter().all(|d| is_digest(d)) {
+            return Err(missing("digests"));
+        }
+        Ok(ThumbnailsRequest { digests })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_secret_never_prints() {
+        let key = ConnectKey { helper: "h".into(), key_id: "k".into(), secret: [7; 32], created_at: 0 };
+        assert!(!format!("{key:?}").contains(&hex(&[7; 32])));
+        let enrolled = Enrolled { device: "d".into(), token: "secret-token".into() };
+        assert!(!format!("{enrolled:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn error_codes_round_trip() {
+        for code in ErrorCode::ALL {
+            assert_eq!(ErrorCode::parse(code.as_str()), Some(code));
+        }
+    }
+}

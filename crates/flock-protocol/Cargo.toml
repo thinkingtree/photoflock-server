@@ -1,0 +1,12 @@
+[package]
+name = "flock-protocol"
+description = "The PhotoFlock helper's connection protocol: connection files, enrolment, and the API's messages."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flock-format.workspace = true
+sha2.workspace = true

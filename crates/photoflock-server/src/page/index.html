@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoFlock helper</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="name">PhotoFlock helper</h1>
+    <p class="sub" id="identity">Connecting…</p>
+  </div>
+  <span class="phase" id="phase">…</span>
+</header>
+<main>
+  <section class="card" id="owner-card" hidden>
+    <h2>Managing this helper</h2>
+    <div id="owner-signin" hidden>
+      <p>To manage this helper (connect Dropbox, remove an app's access), open it from the PhotoFlock app (Settings, NAS Helper, <b>Open Helper Settings</b>), or enter a code: the sign-in code in the helper's log (on a Synology: Container Manager, the container's Log), or one a signed-in browser shows. Anyone on your network can see this page; only signed-in browsers can change anything.</p>
+      <p><input id="owner-code" autocomplete="one-time-code" spellcheck="false" size="14" placeholder="Code"> <button type="button" id="owner-code-button">Sign in</button></p>
+    </div>
+    <div id="owner-signed-in" hidden>
+      <p id="owner-line"></p>
+      <p id="owner-pairing" class="big" hidden></p>
+      <p class="actions">
+        <button type="button" id="owner-pair">Sign in another browser</button>
+        <button type="button" id="owner-signout">Sign out</button>
+        <button type="button" id="owner-signout-all">Sign out every browser</button>
+      </p>
+    </div>
+  </section>
+  <section id="progress-card" class="card" hidden>
+    <h2>This pass</h2>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p class="big" id="progress-line"></p>
+    <dl class="grid" id="progress-facts"></dl>
+  </section>
+  <section class="card">
+    <h2>Last pass</h2>
+    <dl class="grid" id="last"></dl>
+    <p class="note" id="last-note" hidden></p>
+  </section>
+  <section class="card">
+    <h2>Last written to .photoflock</h2>
+    <dl class="grid" id="written"></dl>
+  </section>
+  <section class="card">
+    <h2>Devices in the library</h2>
+    <table>
+      <thead><tr><th>Name</th><th>Kind</th><th>Last seen</th><th>Digests</th><th></th></tr></thead>
+      <tbody id="devices"></tbody>
+    </table>
+  </section>
+  <section class="card" id="connect-card" hidden>
+    <h2>Apps connected to this helper</h2>
+    <p class="note" id="connect-line"></p>
+    <table>
+      <thead><tr><th>Name</th><th>Connected</th><th>Last used</th><th></th></tr></thead>
+      <tbody id="paired"></tbody>
+    </table>
+    <p class="actions"><button type="button" id="rotate">Replace the connection key now</button></p>
+  </section>
+  <section class="card" id="library-card" hidden>
+    <h2>Library in Dropbox</h2>
+    <p id="library-line"></p>
+    <p class="note" id="library-problem" hidden></p>
+    <div id="library-connect" hidden>
+      <p>The helper reads and writes the library's <code>.photoflock</code> through Dropbox, with no synced copy on this machine. It changes only its own files there.</p>
+      <ol>
+        <li><button type="button" id="dropbox-begin">Open Dropbox to allow the helper</button> <a id="dropbox-link" target="_blank" rel="noopener noreferrer" hidden>Dropbox's page</a></li>
+        <li>Paste the code Dropbox shows: <input id="dropbox-code" autocomplete="off" spellcheck="false" size="40"> <button type="button" id="dropbox-finish">Connect</button></li>
+      </ol>
+    </div>
+    <div id="library-folder" hidden>
+      <p>The folder in Dropbox that holds the library's <code>.photoflock</code>:
+        <input id="dropbox-folder" placeholder="/Photos" autocomplete="off" spellcheck="false" size="30">
+        <button type="button" id="dropbox-choose">Use this folder</button></p>
+    </div>
+    <p class="actions"><button type="button" id="dropbox-disconnect" hidden>Disconnect Dropbox</button></p>
+  </section>
+  <section class="card">
+    <h2>Problems</h2>
+    <ul id="problems"></ul>
+  </section>
+</main>
+<footer id="footer"></footer>
+</body>
+</html>

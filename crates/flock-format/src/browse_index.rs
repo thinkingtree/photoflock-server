@@ -1,0 +1,311 @@
+//! The browse index: month shards of rows, `PFBR` + format byte + raw-DEFLATE JSON
+//! `{"rows":[...]}` sorted by path, compact with sorted keys.
+
+use crate::compression;
+use crate::json::{Json, ObjectBuilder};
+use crate::FormatError;
+use chrono::{DateTime, Datelike, FixedOffset};
+use std::collections::BTreeMap;
+
+pub const FOLDER: &str = "index";
+pub const ROWS_FOLDER: &str = "rows";
+pub const ROWS_EXTENSION: &str = "rows";
+pub const UNDATED: &str = "undated";
+pub const ROW_FORMAT: u8 = 1;
+const MAGIC: &[u8; 4] = b"PFBR";
+const INFLATE_LIMIT: u64 = 1 << 30;
+
+/// An index's folder, relative to `.photoflock`.
+pub fn path(id: &str) -> String {
+    format!("{FOLDER}/{id}")
+}
+
+/// The ID of `id`'s base layer: `index/<id>.base/`, beside a Mac's `index/<id>/` and never
+/// inside it (the Mac's manifest would sweep it). Rows read from the bytes alone (no people or scans), written by a NAS
+/// helper, for photos the Mac's index has no row for.
+pub fn base_layer_id(id: &str) -> String {
+    format!("{id}.base")
+}
+
+/// The ID of the base layer for another folder of the library's cloud account, such as
+/// `/Camera Uploads`, by its path from the account's top: `folder-` and the first 16 hex digits of the SHA-256 of
+/// that path in lower case (the cloud's names are case-insensitive), with one leading `/` and none trailing. Its rows'
+/// paths are relative to the folder, and its manifest's `role` is `folder` and `id` this ID.
+pub fn folder_layer_id(folder: &str) -> String {
+    format!("folder-{}", &crate::hashes::sha256_hex(normal_folder(folder).to_lowercase().as_bytes())[..16])
+}
+
+/// A folder's path as `folder_layer_id` reads it: one leading `/`, none trailing.
+pub fn normal_folder(folder: &str) -> String {
+    format!("/{}", folder.trim_matches('/'))
+}
+
+/// The base layer's manifest attribute, which tells it from a Mac's index.
+pub const BASE_LAYER: (&str, &str) = ("layer", "base");
+
+/// Which root a browse index describes: its manifest's `role`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Archive,
+    Library,
+    /// Another folder of the library's cloud account (`folder_layer_id`).
+    Folder,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Archive => "archive",
+            Role::Library => "library",
+            Role::Folder => "folder",
+        }
+    }
+}
+
+/// The start of a month's rows shard name, before its hash: `rows/2024-07-`.
+pub fn rows_prefix(month: &str) -> String {
+    format!("{ROWS_FOLDER}/{month}-")
+}
+
+/// The month a photo goes in: its capture date read as wall-clock time at `offset` seconds from GMT, as `yyyy-mm`.
+pub fn month(date: Option<f64>, offset: Option<i64>) -> String {
+    let Some(date) = date else { return UNDATED.into() };
+    // A zone at that offset, else GMT: the app makes no zone past 18 hours.
+    let offset = offset
+        .filter(|o| o.abs() <= crate::dates::MAX_ZONE_OFFSET as i64)
+        .and_then(|o| FixedOffset::east_opt(o as i32))
+        .unwrap_or(FixedOffset::east_opt(0).unwrap());
+    // Whole seconds toward negative infinity, as the app places a moment in its second.
+    let seconds = date.floor() as i64;
+    match DateTime::from_timestamp(seconds, 0) {
+        Some(utc) => {
+            let local = utc.with_timezone(&offset);
+            format!("{:04}-{:02}", local.year(), local.month())
+        }
+        None => UNDATED.into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Photo,
+    Raw,
+    Video,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Photo => "photo",
+            Kind::Raw => "raw",
+            Kind::Video => "video",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Kind> {
+        match text {
+            "photo" => Some(Kind::Photo),
+            "raw" => Some(Kind::Raw),
+            "video" => Some(Kind::Video),
+            _ => None,
+        }
+    }
+}
+
+/// One photo or video in a browse index. Optional fields are left out when unknown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub path: String,
+    pub size: i64,
+    pub modified: i64,
+    pub sha256: Option<String>,
+    pub dropbox: Option<String>,
+    pub kind: Kind,
+    pub date: Option<f64>,
+    pub offset: Option<i64>,
+    pub date_source: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub location: Option<Vec<f64>>,
+    /// Fields the helper never writes (people, places, events, results...), kept as JSON so rows round-trip.
+    pub other: BTreeMap<String, Json>,
+    pub camera: Option<String>,
+    pub screenshot: Option<bool>,
+}
+
+const OWN_KEYS: [&str; 15] = [
+    "path",
+    "size",
+    "modified",
+    "sha256",
+    "dropbox",
+    "kind",
+    "date",
+    "offset",
+    "dateSource",
+    "width",
+    "height",
+    "location",
+    "camera",
+    "screenshot",
+    "rows",
+];
+
+impl Row {
+    pub fn new(path: &str, size: i64, modified: i64, kind: Kind) -> Row {
+        Row {
+            path: path.into(),
+            size,
+            modified,
+            sha256: None,
+            dropbox: None,
+            kind,
+            date: None,
+            offset: None,
+            date_source: None,
+            width: None,
+            height: None,
+            location: None,
+            other: BTreeMap::new(),
+            camera: None,
+            screenshot: None,
+        }
+    }
+
+    pub fn month(&self) -> String {
+        month(self.date, self.offset)
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut object = match ObjectBuilder::new()
+            .set("path", &self.path)
+            .set("size", self.size)
+            .set("modified", self.modified)
+            .maybe("sha256", self.sha256.as_ref())
+            .maybe("dropbox", self.dropbox.as_ref())
+            .set("kind", self.kind.as_str())
+            .maybe("date", self.date)
+            .maybe("offset", self.offset)
+            .maybe("dateSource", self.date_source.as_ref())
+            .maybe("width", self.width)
+            .maybe("height", self.height)
+            .maybe("location", self.location.clone())
+            .maybe("camera", self.camera.as_ref())
+            .maybe("screenshot", self.screenshot)
+            .build()
+        {
+            Json::Object(map) => map,
+            _ => unreachable!(),
+        };
+        for (key, value) in &self.other {
+            object.insert(key.clone(), value.clone());
+        }
+        Json::Object(object)
+    }
+
+    pub fn from_json(json: &Json) -> Result<Row, FormatError> {
+        let object = json.as_object().ok_or(FormatError::Malformed("row"))?;
+        let text = |key: &str| object.get(key).and_then(Json::as_str).map(String::from);
+        let int = |key: &str| object.get(key).and_then(Json::as_i64);
+        let kind = text("kind").and_then(|k| Kind::parse(&k)).ok_or(FormatError::Malformed("row kind"))?;
+        let mut row = Row::new(
+            &text("path").ok_or(FormatError::Malformed("row path"))?,
+            int("size").ok_or(FormatError::Malformed("row size"))?,
+            int("modified").ok_or(FormatError::Malformed("row modified"))?,
+            kind,
+        );
+        row.sha256 = text("sha256");
+        row.dropbox = text("dropbox");
+        row.date = object.get("date").and_then(Json::as_f64);
+        row.offset = int("offset");
+        row.date_source = text("dateSource");
+        row.width = int("width");
+        row.height = int("height");
+        row.location = object.get("location").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_f64).collect());
+        row.camera = text("camera");
+        row.screenshot = object.get("screenshot").and_then(Json::as_bool);
+        row.other = object.iter().filter(|(k, _)| !OWN_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        Ok(row)
+    }
+}
+
+/// The shard's JSON before compression: what both sides must agree on byte for byte.
+pub fn shard_body(rows: &[Row]) -> Vec<u8> {
+    let mut sorted: Vec<&Row> = rows.iter().collect();
+    sorted.sort_by(|a, b| crate::paths::path_order(&a.path, &b.path));
+    let body = ObjectBuilder::new().set("rows", Json::Array(sorted.into_iter().map(Row::to_json).collect())).build();
+    body.to_compact().into_bytes()
+}
+
+pub fn encode_shard(rows: &[Row]) -> Vec<u8> {
+    let mut data = MAGIC.to_vec();
+    data.push(ROW_FORMAT);
+    data.extend(compression::deflate(&shard_body(rows)));
+    data
+}
+
+pub fn decode_shard(data: &[u8]) -> Result<Vec<Row>, FormatError> {
+    if data.len() <= MAGIC.len() || &data[..4] != MAGIC {
+        return Err(FormatError::Malformed("rows header"));
+    }
+    if data[4] > ROW_FORMAT {
+        return Err(FormatError::NewerFormat(data[4] as i64));
+    }
+    let json = compression::inflate(&data[5..], INFLATE_LIMIT).map_err(|_| FormatError::Malformed("rows body"))?;
+    let body = Json::parse(&json).map_err(|_| FormatError::Malformed("rows JSON"))?;
+    body.get("rows").and_then(Json::as_array).ok_or(FormatError::Malformed("rows array"))?.iter().map(Row::from_json).collect()
+}
+
+/// What a browse index is, kept in its manifest's attributes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// `archive` or `library`.
+    pub role: String,
+    pub id: String,
+    pub writer: String,
+    pub writer_name: Option<String>,
+    pub includes_people: bool,
+    pub calendar_time_zone: Option<String>,
+    /// Attributes beyond the ones above (`layer`), which readers that don't know them ignore.
+    pub extra: BTreeMap<String, String>,
+}
+
+impl Info {
+    pub fn attributes(&self) -> BTreeMap<String, String> {
+        let mut result = self.extra.clone();
+        for (key, value) in [
+            ("kind", "browseIndex".to_string()),
+            ("role", self.role.clone()),
+            ("id", self.id.clone()),
+            ("writer", self.writer.clone()),
+            ("rowFormat", ROW_FORMAT.to_string()),
+            ("people", if self.includes_people { "1" } else { "0" }.to_string()),
+        ] {
+            result.insert(key.into(), value);
+        }
+        if let Some(name) = &self.writer_name {
+            result.insert("writerName".into(), name.clone());
+        }
+        if let Some(zone) = &self.calendar_time_zone {
+            result.insert("calendarTimeZone".into(), zone.clone());
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod folder_layer_tests {
+    use super::*;
+
+    #[test]
+    fn a_folders_layer_is_named_by_its_path_in_any_case() {
+        // The app's own tests check its layer IDs against the same value.
+        let id = folder_layer_id("/Camera Uploads");
+        assert_eq!(id, "folder-5174f90db635878f");
+        for same in ["/camera uploads", "Camera Uploads/", "//CAMERA UPLOADS//"] {
+            assert_eq!(folder_layer_id(same), id, "{same:?}");
+        }
+        assert_ne!(folder_layer_id("/Camera Uploads/2026"), id);
+        // Where it's written, as every base layer: the phone syncs this folder.
+        assert_eq!(path(&base_layer_id(&id)), "index/folder-5174f90db635878f.base");
+    }
+}

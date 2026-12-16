@@ -1,0 +1,36 @@
+[package]
+name = "photoflock-server"
+description = "PhotoFlock's helper: indexes a read-only photo folder and keeps its cheap-tier facts in .photoflock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flock-format.workspace = true
+flock-media.workspace = true
+flock-store.workspace = true
+flock-dropbox.workspace = true
+flock-protocol.workspace = true
+getrandom.workspace = true
+mdns-sd.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sha2.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+iroh = { workspace = true, features = ["portmapper"] }
+tokio.workspace = true
+
+[features]
+# Test hooks for the integration tests (the log code); never in the helper's build.
+test-support = []
+
+[dev-dependencies]
+flock-remote.workspace = true
+photoflock-server = { path = ".", features = ["test-support"] }
+jpeg-encoder.workspace = true
+tiny_http.workspace = true

@@ -1,0 +1,267 @@
+//! `flock-format` against the golden files Swift writes (by the PhotoFlock app's conformance tests, not in this
+//! repository): every golden parses, and the same inputs give the same bytes. Compressed files are compared by their
+//! inflated bodies, which must be byte-identical; the compressed bytes themselves are checked too, and are expected to
+//! match (zlib-rs at Apple's level 5).
+
+use flock_format::browse_index::{self, Row};
+use flock_format::dates::{self, CaptureDateFields, DateFallback, Zone};
+use flock_format::digest_list::{self, DigestRecord};
+use flock_format::envelope::Envelope;
+use flock_format::hashes::{digest, hex, stable_hash, ContentHasher};
+use flock_format::json::Json;
+use flock_format::lease::Lease;
+use flock_format::manifest::Manifest;
+use flock_format::{compression, time};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/format")
+}
+fn input(name: &str) -> Json {
+    Json::parse(&std::fs::read(root().join("inputs").join(name)).unwrap()).unwrap()
+}
+fn golden(name: &str) -> Vec<u8> {
+    std::fs::read(root().join("golden").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+fn golden_json(name: &str) -> Json {
+    Json::parse(&golden(name)).unwrap()
+}
+
+#[test]
+fn digest_lists_match_swift() {
+    let records: Vec<DigestRecord> = input("digests.json")
+        .get("records")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| DigestRecord {
+            path: item.get("path").unwrap().as_str().unwrap().into(),
+            size: item.get("size").unwrap().as_i64().unwrap(),
+            modified: item.get("modified").unwrap().as_i64().unwrap(),
+            sha256: digest(item.get("sha256").unwrap().as_str().unwrap()).unwrap(),
+            dropbox: item.get("dropbox").and_then(Json::as_str).map(|h| digest(h).unwrap()),
+        })
+        .collect();
+    let shards = golden_json("digest-shards.json");
+    let mut grouped: BTreeMap<u64, Vec<DigestRecord>> = BTreeMap::new();
+    for record in &records {
+        let shard = digest_list::shard_of(&record.path);
+        assert_eq!(Some(shard as i64), shards.get(&record.path).and_then(Json::as_i64), "shard of {}", record.path);
+        grouped.entry(shard).or_default().push(record.clone());
+    }
+    for (shard, list) in grouped {
+        let swift = golden(&format!("digests/{shard:02}.digests"));
+        let mut sorted = list.clone();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(digest_list::decode(&swift).unwrap(), sorted, "Rust reads Swift's shard {shard}");
+        let ours = digest_list::encode(&list);
+        assert_eq!(compression::inflate(&swift[5..], 1 << 30).unwrap(), digest_list::encode_body(&list), "shard {shard} body");
+        assert_eq!(ours, swift, "shard {shard} compressed bytes");
+    }
+}
+
+#[test]
+fn row_shards_match_swift() {
+    let rows: Vec<Row> = input("rows.json").get("rows").unwrap().as_array().unwrap().iter().map(|r| Row::from_json(r).unwrap()).collect();
+    let mut months: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for row in &rows {
+        months.entry(row.month()).or_default().push(row.clone());
+    }
+    let goldens: Vec<String> = std::fs::read_dir(root().join("golden/rows"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "large.rows")
+        .collect();
+    assert_eq!(goldens.len(), months.len());
+    for (month, list) in months {
+        let swift = golden(&format!("rows/{month}.rows"));
+        let body = compression::inflate(&swift[5..], 1 << 30).unwrap();
+        assert_eq!(String::from_utf8_lossy(&browse_index::shard_body(&list)), String::from_utf8_lossy(&body), "{month} body");
+        let mut sorted = list.clone();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(browse_index::decode_shard(&swift).unwrap(), sorted);
+        assert_eq!(browse_index::encode_shard(&list), swift, "{month} compressed bytes");
+    }
+}
+
+#[test]
+fn manifests_match_swift() {
+    for (index, item) in input("manifests.json").get("manifests").unwrap().as_array().unwrap().iter().enumerate() {
+        let swift = golden(&format!("manifests/{index}.json"));
+        let manifest = Manifest::decode(item.to_compact().as_bytes()).unwrap();
+        assert_eq!(Manifest::decode(&swift).unwrap(), manifest);
+        assert_eq!(String::from_utf8(manifest.encode()).unwrap(), String::from_utf8(swift).unwrap());
+    }
+    // A newer format is an error, never an empty folder.
+    let newer = br#"{"format":2,"writtenAt":"2026-01-01T00:00:00Z","files":[],"retired":[]}"#;
+    assert_eq!(Manifest::decode(newer), Err(flock_format::FormatError::NewerFormat(2)));
+}
+
+#[test]
+fn envelopes_match_swift() {
+    for item in input("envelopes.json").get("envelopes").unwrap().as_array().unwrap() {
+        let name = item.get("name").unwrap().as_str().unwrap();
+        let swift = golden(&format!("envelopes/{name}.json"));
+        let envelope = Envelope::from_json(item.get("json").unwrap()).unwrap();
+        assert_eq!(Envelope::decode(&swift).unwrap(), envelope);
+        assert_eq!(String::from_utf8(envelope.encode()).unwrap(), String::from_utf8(swift).unwrap(), "{name}");
+    }
+    // A lease from the type, as the app writes one when it takes a lease.
+    let at = time::parse_iso8601("2026-12-13T23:56:32Z").unwrap();
+    let lease = Lease {
+        device: "6f2d7c9e-3a1b-4c5d-8e9f-0a1b2c3d4e5f".into(),
+        device_name: "DiskStation".into(),
+        operation: "browseIndex".into(),
+        started_at: at,
+        heartbeat_at: at + 30,
+    };
+    let swift = golden("envelopes/lease-from-type.json");
+    assert_eq!(String::from_utf8(lease.envelope(1, at).encode()).unwrap(), String::from_utf8(swift.clone()).unwrap());
+    assert_eq!(Lease::from_envelope(&Envelope::decode(&swift).unwrap()), Some(lease));
+}
+
+#[test]
+fn hashes_match_swift() {
+    let golden = golden_json("hashes.json");
+    for item in golden.get("stable").unwrap().as_array().unwrap() {
+        let text = item.get("text").unwrap().as_str().unwrap();
+        assert_eq!(format!("{:x}", stable_hash(text)), item.get("fnv1a").unwrap().as_str().unwrap(), "{text:?}");
+        assert_eq!(digest_list::shard_of(&format!("{text}/x")) as i64, item.get("shard").unwrap().as_i64().unwrap());
+    }
+    for item in golden.get("content").unwrap().as_array().unwrap() {
+        let length = item.get("length").unwrap().as_i64().unwrap() as usize;
+        let data: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+        // Fed in odd pieces, to cross block boundaries mid-update.
+        let mut hasher = ContentHasher::new();
+        for piece in data.chunks(1_000_003) {
+            hasher.update(piece);
+        }
+        let hashes = hasher.finalize();
+        assert_eq!(hex(&hashes.sha256), item.get("sha256").unwrap().as_str().unwrap());
+        assert_eq!(hex(&hashes.dropbox), item.get("dropbox").unwrap().as_str().unwrap(), "dropbox hash of {length} bytes");
+    }
+}
+
+#[test]
+fn numbers_match_swift() {
+    let values = input("numbers.json");
+    let text = String::from_utf8(golden("numbers.json")).unwrap();
+    let (compact, pretty) = text.split_once('\n').unwrap();
+    let doubles = Json::Object(
+        [(
+            "values".to_string(),
+            Json::Array(values.get("values").unwrap().as_array().unwrap().iter().map(|v| Json::Number(v.as_f64().unwrap())).collect()),
+        )]
+        .into(),
+    );
+    assert_eq!(doubles.to_compact(), compact);
+    assert_eq!(doubles.to_pretty(), pretty);
+}
+
+#[test]
+fn months_match_swift() {
+    let cases = input("months.json");
+    let expected = golden_json("months.json");
+    for (case, want) in cases.get("cases").unwrap().as_array().unwrap().iter().zip(expected.as_array().unwrap()) {
+        let month = browse_index::month(case.get("date").and_then(Json::as_f64), case.get("offset").and_then(Json::as_i64));
+        assert_eq!(month, want.as_str().unwrap(), "{case:?}");
+    }
+}
+
+#[test]
+fn dates_match_swift() {
+    let cases = input("dates.json");
+    let expected = golden_json("dates.json");
+    let text = |item: &Json, key: &str| item.get(key).and_then(Json::as_str).map(String::from);
+    for (case, want) in cases.get("resolve").unwrap().as_array().unwrap().iter().zip(expected.get("resolve").unwrap().as_array().unwrap()) {
+        let zone = Zone::named(&text(case, "zone").unwrap()).unwrap();
+        let fields = CaptureDateFields {
+            original: text(case, "original"),
+            original_offset: text(case, "originalOffset"),
+            digitized: text(case, "digitized"),
+            digitized_offset: text(case, "digitizedOffset"),
+            xmp_created: text(case, "xmp").and_then(|x| dates::xmp_clock(&x)),
+        };
+        let reading = dates::resolve(&fields, zone);
+        assert_eq!(reading.date.map(|d| d as f64), want.get("date").and_then(Json::as_f64), "{case:?}");
+        assert_eq!(reading.capture_time_zone, text(want, "captureTimeZone"), "{case:?}");
+        assert_eq!(reading.read_in_fallback, want.get("fallbackTimeZone").is_some(), "{case:?}");
+        if let Some(date) = reading.date {
+            let shown = dates::zone(reading.capture_time_zone.as_deref(), None, false, zone);
+            assert_eq!(Some(shown.offset_at(date) as i64), want.get("offset").and_then(Json::as_i64), "{case:?}");
+        }
+    }
+    for (case, want) in cases.get("quickTime").unwrap().as_array().unwrap().iter().zip(expected.get("quickTime").unwrap().as_array().unwrap()) {
+        let text = case.as_str().unwrap();
+        assert_eq!(dates::quick_time_date(text).map(|d| d as f64), want.get("date").and_then(Json::as_f64), "{text}");
+        assert_eq!(dates::quick_time_offset(text), want.get("offset").and_then(Json::as_str).map(String::from), "{text}");
+    }
+    let now = 1_800_000_000;
+    for (case, want) in cases.get("infer").unwrap().as_array().unwrap().iter().zip(expected.get("infer").unwrap().as_array().unwrap()) {
+        let zone = Zone::named(&text(case, "zone").unwrap()).unwrap();
+        let mode = DateFallback::parse(&text(case, "mode").unwrap()).unwrap();
+        let result = dates::infer(&text(case, "filename").unwrap(), case.get("modified").unwrap().as_f64().unwrap(), mode, zone, now);
+        match (result, want) {
+            (None, Json::Null) => {}
+            (Some(found), Json::Object(_)) => {
+                assert_eq!(Some(found.date), want.get("date").and_then(Json::as_f64), "{case:?}");
+                assert_eq!(Some(found.source.as_str()), want.get("source").and_then(Json::as_str), "{case:?}");
+                let shown = dates::zone(None, found.zone, true, zone);
+                assert_eq!(Some(shown.offset_at(found.date as i64) as i64), want.get("offset").and_then(Json::as_i64), "{case:?}");
+            }
+            (found, want) => panic!("{case:?}: Rust {found:?}, Swift {want:?}"),
+        }
+    }
+}
+
+fn sha(text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).into()
+}
+
+/// The same 3,000 records as the app's conformance tests make for this golden.
+#[test]
+fn a_large_digest_list_compresses_as_swift_does() {
+    let records: Vec<DigestRecord> = (0..3000i64)
+        .map(|i| DigestRecord {
+            path: format!("Archive {}/{}/IMG_{:05}.JPG", i % 13, 2000 + i % 25, i),
+            size: i * 7919 % 50_000_000,
+            modified: 1_500_000_000 + i * 3571,
+            sha256: sha(&format!("s{i}")),
+            dropbox: (i % 2 == 0).then(|| sha(&format!("d{i}"))),
+        })
+        .collect();
+    let swift = golden("digests/large.digests");
+    assert_eq!(digest_list::decode(&swift).unwrap().len(), 3000);
+    assert_eq!(compression::inflate(&swift[5..], 1 << 30).unwrap(), digest_list::encode_body(&records));
+    assert!(digest_list::encode(&records) == swift, "large digest list compressed bytes differ");
+}
+
+/// The same 2,000 rows as the app's conformance tests make for this golden.
+#[test]
+fn a_large_rows_shard_compresses_as_swift_does() {
+    let rows: Vec<Row> = (0..2000i64)
+        .map(|i| {
+            let kind = if i % 10 == 0 { browse_index::Kind::Video } else { browse_index::Kind::Photo };
+            let mut row = Row::new(&format!("Archive/{}/IMG_{:05}.HEIC", 2000 + i % 25, i), i * 7919 % 50_000_000, 1_500_000_000 + i * 3571, kind);
+            row.sha256 = Some(hex(&sha(&format!("s{i}"))));
+            row.date = Some(1_500_000_000.0 + i as f64 * 3571.5);
+            row.offset = Some((i % 5 - 2) * 3600);
+            if i % 3 == 0 {
+                row.location = Some(vec![(i % 90) as f64 + 0.123456, -((i % 180) as f64) - 0.654321]);
+            }
+            if i % 4 == 0 {
+                row.camera = Some(format!("Camera {}", i % 6));
+                row.width = Some(4032);
+                row.height = Some(3024);
+            }
+            row
+        })
+        .collect();
+    let swift = golden("rows/large.rows");
+    let body = compression::inflate(&swift[5..], 1 << 30).unwrap();
+    assert!(browse_index::shard_body(&rows) == body, "large rows body differs");
+    assert!(browse_index::encode_shard(&rows) == swift, "large rows compressed bytes differ");
+}

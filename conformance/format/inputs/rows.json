@@ -1,0 +1,125 @@
+{
+  "rows": [
+    {
+      "camera": "Apple iPhone 15 Pro",
+      "date": 1720000000.5,
+      "dropbox": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "height": 3024,
+      "kind": "photo",
+      "location": [
+        37.774929,
+        -122.419416
+      ],
+      "modified": 1720000000,
+      "offset": -25200,
+      "path": "2024/IMG_0001.HEIC",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "size": 2048000,
+      "width": 4032
+    },
+    {
+      "date": 1720000001,
+      "kind": "video",
+      "modified": 1720000001,
+      "offset": 0,
+      "path": "2024/IMG_0002.MOV",
+      "size": 99
+    },
+    {
+      "camera": "NIKON CORPORATION NIKON D850",
+      "date": 1719791999,
+      "kind": "raw",
+      "modified": 1719791999,
+      "offset": 3600,
+      "path": "2024/raw/DSC_1.NEF",
+      "size": 30000000
+    },
+    {
+      "date": 1709280000,
+      "dateSource": "filenameDate",
+      "height": 20,
+      "kind": "photo",
+      "modified": 1700000000,
+      "offset": -28800,
+      "path": "Screens/Screenshot 2024-03-01 at 12.34.56.png",
+      "screenshot": true,
+      "size": 5,
+      "width": 10
+    },
+    {
+      "kind": "photo",
+      "modified": 1700000000,
+      "path": "undated/plain.png",
+      "size": 7
+    },
+    {
+      "aesthetics": 0.075,
+      "area": {
+        "country": "United States",
+        "countryCode": "US",
+        "locality": "Oakland",
+        "region": "CA"
+      },
+      "caption": "Line one\nLine two é </tag> &  ",
+      "categories": [
+        {
+          "id": "c1",
+          "name": "Pets"
+        }
+      ],
+      "date": -86400.25,
+      "description": "A dog.",
+      "event": {
+        "id": "2024/2024_07_04 - Lake",
+        "name": "Lake"
+      },
+      "favorite": true,
+      "keywords": [
+        "b",
+        "a/b",
+        "é"
+      ],
+      "kind": "photo",
+      "modified": -5,
+      "offset": 19800,
+      "path": "Café \"quoted\" \\ back/slash/日本😀\u0001\t.jpg",
+      "people": [
+        {
+          "face": [
+            0.1,
+            0.2,
+            0.3333,
+            0.4
+          ],
+          "id": "P1"
+        }
+      ],
+      "places": [
+        {
+          "id": "pl",
+          "inferred": true,
+          "name": "Home"
+        }
+      ],
+      "rating": -1,
+      "size": 1,
+      "text": "STOP"
+    },
+    {
+      "date": 1720000000,
+      "kind": "photo",
+      "modified": 1720000000,
+      "offset": -25200,
+      "path": "2024/f.jpg",
+      "size": 1
+    },
+    {
+      "date": 1720000000,
+      "kind": "photo",
+      "modified": 1720000000,
+      "offset": -25200,
+      "path": "2024/éy.jpg",
+      "size": 1
+    }
+  ]
+}

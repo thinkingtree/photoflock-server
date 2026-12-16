@@ -1,0 +1,20 @@
+[package]
+name = "flock-format"
+description = "PhotoFlock's .photoflock data types and codecs, byte-compatible with the PhotoFlock apps'. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+fancy-regex.workspace = true
+flate2.workspace = true
+libz-sys.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

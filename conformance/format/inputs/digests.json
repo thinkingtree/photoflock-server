@@ -1,0 +1,69 @@
+{
+  "records": [
+    {
+      "modified": 1700000000,
+      "path": "a.jpg",
+      "sha256": "509b0d4641a7c3ba088ffa28559d1f57207ea980447bc1773b1d406d788386ee",
+      "size": 0
+    },
+    {
+      "dropbox": "99fd8eb146b00717491b78e85214125e6b47c8916011dacb0eb4d2b0103fc75c",
+      "modified": 1720000000,
+      "path": "2024/2024_07_04 - Lake/IMG_0001.HEIC",
+      "sha256": "f7f36bed144d27410df7ceaba0fd7527047142343e9fe4bfae6cd87f60d27d46",
+      "size": 1
+    },
+    {
+      "dropbox": "f9d040e296f6a635d28750ac5f0f788f3b38151834a33039b563209b0a0bbc85",
+      "modified": -86400,
+      "path": "2024/2024_07_04 - Lake/IMG_0002.HEIC",
+      "sha256": "4008198816965487e19e7cad6b047d3be29964b9e97d17884a6863ee2d3c6d2d",
+      "size": 127
+    },
+    {
+      "modified": 0,
+      "path": "2024/2024_07_04 - Lake/sub/x.dng",
+      "sha256": "54a11bd2e9b3db145cd6a8a5c94eecf340331b278eb5b57e36880714cdf67166",
+      "size": 128
+    },
+    {
+      "dropbox": "845a3cd1fa4c1b52c4625c6d2874863b8de8dd7780560fb379cfccf641bceb92",
+      "modified": 1734567890,
+      "path": "Café/photo.jpg",
+      "sha256": "0f2d7afccadb6b235e76d797c56309337ed2977b8c04851294d4f7538f09fd48",
+      "size": 16384
+    },
+    {
+      "modified": 1,
+      "path": "日本/😀.png",
+      "sha256": "1b6ebf242de285947fcf12f9a0fc2c7aba9345b2ca3f833ba0bfd453f82b9a59",
+      "size": 4194305
+    },
+    {
+      "dropbox": "960d7116281a06e4f7ce099f3914e5150f05a9166424c6d56aa97a045b380991",
+      "modified": 946684800,
+      "path": "z/y/x/w/v.mov",
+      "sha256": "7af631ca6fefca0386aeb239a7be7ad5d527bbbd4cdf3e9226c7b9852778256f",
+      "size": 1099511627776
+    },
+    {
+      "dropbox": "bd18c344d61e6c6c961ef12c1d1ac32e6ce102caaf57bceea65ccb6999277aef",
+      "modified": 1600000000,
+      "path": "folder with spaces/file name (1).jpg",
+      "sha256": "f1f5b310ab2983d33f6847635f36bd41dda85a45f62300a1744fa8a2fd2b0266",
+      "size": 9007199254740991
+    },
+    {
+      "modified": 915148800,
+      "path": "1999/old.tif",
+      "sha256": "d7a9d3a4cf6569c73739333599ce7a014ad59122d86e5fa3dd175fd304ebc01b",
+      "size": 123456789
+    },
+    {
+      "modified": 1700000000,
+      "path": "Café/f.jpg",
+      "sha256": "509b0d4641a7c3ba088ffa28559d1f57207ea980447bc1773b1d406d788386ee",
+      "size": 1
+    }
+  ]
+}

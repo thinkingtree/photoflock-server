@@ -1,0 +1,443 @@
+//! The API devices use, over TLS (`tls.rs`): enrolment with the library key, then, with the device's own token, the
+//! listing, grid thumbnails, RAW previews and originals. Every route only reads: nothing here can change a photo, and
+//! a file is served only when the catalog lists it, so no request reaches anything outside the photo folder.
+
+use crate::access::Access;
+use crate::catalog::Catalog;
+use crate::http::{self, Body, Handler, Peer, Request, Response};
+use crate::keys::Keys;
+use crate::photos;
+use crate::status::Status;
+use crate::thumbs::Thumbnails;
+use flock_format::hashes::{digest, hex};
+use flock_format::media_kind::{kind_of_path, MediaKind};
+use flock_protocol::{
+    frame, paths, ApiError, EnrolRequest, Enrolled, ErrorCode, FileKind, Hello, Info, ListingEntry, ListingPage, ThumbnailsRequest, PROTOCOL,
+};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Entries in a listing page unless fewer are asked for.
+pub const PAGE: usize = 2000;
+/// The most asked for in one page.
+pub const PAGE_LIMIT: usize = 10_000;
+/// Previews made at once: each holds an embedded JPEG (up to `photos::PREVIEW_LIMIT`) in memory.
+const PREVIEWS_AT_ONCE: usize = 2;
+
+pub const LIMITS: http::Limits =
+    http::Limits { connections: 32, head_deadline: Duration::from_secs(10), idle: Duration::from_secs(60), body: 64 * 1024, keep_alive: true };
+
+pub struct Api {
+    pub helper: String,
+    pub name: String,
+    pub photos: PathBuf,
+    pub catalog: Mutex<Catalog>,
+    pub thumbnails: Arc<Thumbnails>,
+    pub access: Arc<Access>,
+    pub keys: Arc<Keys>,
+    pub status: Arc<Status>,
+    /// Previews being made now.
+    pub previews: http::Gate,
+    /// The status page, when it's on: an app opens it signed in (`POST /v1/console`).
+    pub console: Option<Console>,
+}
+
+/// The status page as the API knows it: who signs browsers in, and its port.
+#[derive(Clone)]
+pub struct Console {
+    pub owner: Arc<crate::owner::Owner>,
+    pub port: u16,
+}
+
+fn error(code: ErrorCode, message: &str) -> Response {
+    Response::json(code.status(), &ApiError::new(code, message).to_json())
+}
+
+fn api_error(e: ApiError) -> Response {
+    Response::json(e.code.status(), &e.to_json())
+}
+
+fn kind(path: &str) -> Option<FileKind> {
+    FileKind::from_media(kind_of_path(path)?)
+}
+
+fn content_type(path: &str) -> &'static str {
+    match flock_format::paths::extension(path).to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "png" => "image/png",
+        "tif" | "tiff" => "image/tiff",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "mov" => "video/quicktime",
+        "mp4" | "m4v" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+impl Api {
+    fn catalog(&self) -> std::sync::MutexGuard<'_, Catalog> {
+        crate::db::lock(&self.catalog)
+    }
+
+    fn hello(&self, request: &Request) -> Response {
+        match self.access.nonce(request.peer) {
+            Ok(nonce) => Response::json(
+                200,
+                &Hello {
+                    helper: self.helper.clone(),
+                    name: self.name.clone(),
+                    version: crate::VERSION.into(),
+                    protocol: PROTOCOL,
+                    nonce,
+                    auto_connect: self.keys.auto_connect,
+                }
+                .to_json(),
+            ),
+            Err(e) => error(ErrorCode::Busy, &e),
+        }
+    }
+
+    fn enrol(&self, request: &Request) -> Response {
+        if !self.keys.auto_connect {
+            return error(ErrorCode::AutoConnectOff, "enrolling with the library key is switched off on this helper");
+        }
+        let Ok(enrol) = EnrolRequest::decode(&request.body) else { return error(ErrorCode::BadRequest, "not an enrolment request") };
+        match self.access.enrol(&self.helper, &enrol, |key_id| self.keys.secret(key_id)) {
+            Ok(token) => Response::json(200, &Enrolled { device: enrol.device, token }.to_json()),
+            Err(e) => api_error(e),
+        }
+    }
+
+    fn info(&self, device: String) -> Response {
+        let catalog = self.catalog();
+        let info = Info {
+            helper: self.helper.clone(),
+            name: self.name.clone(),
+            version: crate::VERSION.into(),
+            indexed_at: self.status.indexed_at(),
+            files: catalog.count().unwrap_or(0),
+            generation: catalog.generation(),
+            device,
+        };
+        Response::json(200, &info.to_json())
+    }
+
+    /// A one-time link that opens the status page signed in: the device holds a token, so it has proved it can read
+    /// the library, which is what makes someone the helper's owner.
+    fn console(&self) -> Response {
+        let Some(console) = &self.console else { return error(ErrorCode::NotFound, "the status page is off") };
+        match console.owner.new_ticket() {
+            Ok(ticket) => Response::json(200, &flock_protocol::ConsoleLink::new(console.port, &ticket).to_json()),
+            Err(e) => error(ErrorCode::Busy, &e),
+        }
+    }
+
+    fn listing(&self, request: &Request) -> Response {
+        let after = request.query("after").unwrap_or("");
+        let limit = request.query("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE_LIMIT);
+        let catalog = self.catalog();
+        // The generation is read first: a pass that changes the catalog meanwhile makes it newer, never older.
+        let generation = catalog.generation();
+        let files = match catalog.page(after, limit + 1) {
+            Ok(files) => files,
+            Err(e) => return error(ErrorCode::Busy, &format!("catalog: {e}")),
+        };
+        drop(catalog);
+        // The cursor is the last file read, listed or not, so a page never repeats or skips.
+        let next = (files.len() > limit).then(|| files[limit - 1].0.clone());
+        let entries: Vec<ListingEntry> = files
+            .into_iter()
+            .take(limit)
+            .filter_map(|(_, file)| {
+                let file = file?;
+                Some(ListingEntry {
+                    kind: kind(&file.path)?,
+                    size: file.size,
+                    modified: file.modified_ns.div_euclid(1_000_000_000),
+                    sha256: hex(&file.hashes.sha256),
+                    width: file.facts.width,
+                    height: file.facts.height,
+                    orientation: file.facts.orientation,
+                    path: file.path,
+                })
+            })
+            .collect();
+        Response::json(200, &ListingPage { generation, entries, next }.to_json())
+    }
+
+    fn thumbnails(&self, request: &Request) -> Response {
+        let Ok(asked) = ThumbnailsRequest::decode(&request.body) else {
+            return error(ErrorCode::BadRequest, "not a thumbnails request (at most 200 SHA-256 digests)");
+        };
+        let items: Vec<Option<Vec<u8>>> = asked.digests.iter().map(|d| digest(d).and_then(|d| self.thumbnails.get(&d))).collect();
+        Response::new(200, "application/octet-stream", frame::encode(&items))
+    }
+
+    /// The file a request names, if the catalog lists it and it's a plain file inside the photo folder, with its
+    /// entity tag: the catalog's SHA-256, when the file is still as the catalog read it (else none, and a device
+    /// checks what it gets against the listing's digest).
+    fn file(&self, request: &Request) -> Result<(String, std::fs::File, u64, Option<String>), Response> {
+        let not_found = || error(ErrorCode::NotFound, "no such file in the Archive");
+        let Some(path) = request.query("path") else { return Err(error(ErrorCode::BadRequest, "path is required")) };
+        let known = self.catalog().previous(path).ok().flatten().ok_or_else(not_found)?;
+        let file = photos::open_inside(&self.photos, path).ok_or_else(not_found)?;
+        let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
+        let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
+        Ok((path.to_string(), file, size as u64, tag))
+    }
+
+    fn original(&self, request: &Request) -> Response {
+        let (path, file, size, tag) = match self.file(request) {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
+        // A range is honoured only against the same content: `If-Range` naming another (or a file that changed since
+        // the catalog read it) gets the whole file, never bytes of two versions stitched together.
+        let same = request.header("if-range").is_none_or(|asked| tag.as_deref() == Some(asked));
+        let range = if same { http::parse_range(request.header("range"), size) } else { http::Range::Whole };
+        let response = match range {
+            http::Range::Whole => {
+                Response { code: 200, content_type: content_type(&path), headers: vec![], body: Body::File { file, start: 0, length: size } }
+            }
+            http::Range::Part(start, length) => {
+                Response { code: 206, content_type: content_type(&path), headers: vec![], body: Body::File { file, start, length } }
+                    .with("Content-Range", format!("bytes {start}-{}/{size}", start + length - 1))
+            }
+            http::Range::Unsatisfiable => return Response::text(416, "range not satisfiable\n").with("Content-Range", format!("bytes */{size}")),
+        };
+        let response = response.with("Accept-Ranges", "bytes");
+        match tag {
+            Some(tag) => response.with("ETag", tag),
+            None => response,
+        }
+    }
+
+    fn preview(&self, request: &Request) -> Response {
+        let (path, file, _, _) = match self.file(request) {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
+        if kind_of_path(&path) != Some(MediaKind::Raw) {
+            return error(ErrorCode::NotFound, "no preview: fetch the original");
+        }
+        let Some(_pass) = self.previews.enter() else {
+            return error(ErrorCode::Busy, "making other previews: try again shortly").with("Retry-After", "1");
+        };
+        let preview = flock_media::thumbnail::preview(&file, photos::PREVIEW_LIMIT);
+        match preview {
+            Some(jpeg) => Response::new(200, "image/jpeg", jpeg),
+            None => error(ErrorCode::NotFound, "no preview in this RAW: fetch the original"),
+        }
+    }
+}
+
+impl Api {
+    /// Answers a request, calling `device` as soon as it has shown it came from an enrolled device: a token the helper
+    /// knows (before the work it asked for, however long that takes), or an enrolment that just made one. Remote access
+    /// (`remote.rs`) tells strangers from devices by it, so it's decided by the same token check that guards the
+    /// routes, never by what a request merely carries.
+    pub fn answer(&self, request: &Request, device: &dyn Fn()) -> Response {
+        let method = request.method.as_str();
+        let path = request.path.as_str();
+        match (method, path) {
+            ("GET", paths::HELLO) => return self.hello(request),
+            ("POST", paths::ENROL) => {
+                let response = self.enrol(request);
+                if response.code == 200 {
+                    device();
+                }
+                return response;
+            }
+            _ => {}
+        }
+        let route = matches!(
+            (method, path),
+            ("GET", paths::INFO | paths::LISTING | paths::PREVIEW) | ("GET" | "HEAD", paths::ORIGINAL) | ("POST", paths::THUMBNAILS | paths::CONSOLE)
+        );
+        if !route {
+            return error(ErrorCode::NotFound, "no such route");
+        }
+        let Some(known) = request.bearer().and_then(|token| self.access.device(token)) else {
+            return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer");
+        };
+        device();
+        match path {
+            paths::INFO => self.info(known),
+            paths::LISTING => self.listing(request),
+            paths::THUMBNAILS => self.thumbnails(request),
+            paths::PREVIEW => self.preview(request),
+            // The status page is on the LAN only: its sign-in link is no use over iroh.
+            paths::CONSOLE if matches!(request.peer, Some(Peer::Key(_))) => {
+                error(ErrorCode::NotFound, "the status page is on the local network only")
+            }
+            paths::CONSOLE => self.console(),
+            _ => self.original(request),
+        }
+    }
+}
+
+impl Handler for Api {
+    fn handle(&self, request: &Request) -> Response {
+        self.answer(request, &|| {})
+    }
+
+    fn common_headers(&self) -> &'static str {
+        "X-Content-Type-Options: nosniff\r\n"
+    }
+}
+
+/// Serves the API over TLS on `address` until the process ends.
+pub fn start(api: Arc<Api>, tls: Arc<rustls::ServerConfig>, address: std::net::SocketAddr) -> std::io::Result<std::net::SocketAddr> {
+    let listener = std::net::TcpListener::bind(address)?;
+    http::accept(listener, &LIMITS, move |stream| {
+        if let Ok(tls) = crate::tls::wrap(&tls, stream) {
+            let _ = http::serve_connection(tls, api.as_ref(), &LIMITS);
+        }
+    })
+}
+
+/// The API, running.
+pub struct Running {
+    pub address: std::net::SocketAddr,
+    pub fingerprint: String,
+    pub access: Arc<Access>,
+    pub keys: Arc<Keys>,
+    /// Kept for as long as the advertisement should last.
+    pub bonjour: Option<mdns_sd::ServiceDaemon>,
+    /// The API over iroh, when remote access is on and started.
+    pub remote: Option<crate::remote::Running>,
+}
+
+/// Starts the helper's HTTPS API: its certificate, key and access list, the device file saying how to reach it, the
+/// key's schedule (checked every minute, whatever a pass is doing), and Bonjour. `log` gets what's worth a line.
+pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, console: Option<Console>, log: fn(&str)) -> Result<Running, String> {
+    let config = helper.config.clone();
+    let identity = crate::tls::load_or_create(&config.data)?;
+    let keys = Arc::new(Keys::open(
+        &helper.id,
+        helper.store.clone(),
+        &config.data,
+        config.auto_connect,
+        config.key_rotation,
+        config.key_grace,
+        helper.clock(),
+    )?);
+    let access = Arc::new(Access::open(&config.data.join("access.sqlite"), helper.clock()).map_err(|e| format!("access list: {e}"))?);
+    let catalog = Catalog::open_reader(&config.data.join("catalog.sqlite")).map_err(|e| format!("catalog: {e}"))?;
+    let thumbnails = match &helper.thumbnails {
+        Some(t) => t.clone(),
+        None => Arc::new(crate::thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?),
+    };
+    let api = Arc::new(Api {
+        helper: helper.id.clone(),
+        name: config.name.clone(),
+        photos: config.photos.clone(),
+        catalog: std::sync::Mutex::new(catalog),
+        thumbnails,
+        access: access.clone(),
+        keys: keys.clone(),
+        status: helper.status.clone(),
+        previews: http::Gate::new(PREVIEWS_AT_ONCE),
+        console,
+    });
+    let bound = start(api.clone(), identity.config.clone(), address).map_err(|e| format!("{address}: {e}"))?;
+    // Remote access: the same API over iroh. Started before the device file is written, so the file says how to
+    // reach it; a failure leaves it out and the API at home as it is.
+    let remote = config.remote.as_ref().and_then(|remote| {
+        let started = crate::remote::secret_key(&config.data).and_then(|key| {
+            let described = crate::remote::describe(&key, remote);
+            crate::remote::start(api.clone(), key, remote, log).map(|running| (running, described))
+        });
+        match started {
+            Ok((running, described)) => {
+                log(&format!(
+                    "remote access on: endpoint {} through {}",
+                    running.id,
+                    if described.relays.is_empty() { "no relay (direct paths only)".to_string() } else { described.relays.join(", ") },
+                ));
+                Some((running, described))
+            }
+            Err(e) => {
+                log(&format!("remote access not started: {e}"));
+                None
+            }
+        }
+    });
+    let (remote, described) = remote.unzip();
+    let addresses = if config.addresses.is_empty() { crate::config::local_addresses(bound.port()) } else { config.addresses.clone() };
+    if addresses.is_empty() || addresses.iter().all(|a| a.starts_with("172.")) {
+        log("devices may not reach the API: set PHOTOFLOCK_ADDRESSES to this machine's LAN address and the published port (e.g. 192.168.1.20:8788)");
+    }
+    let bonjour = match config.bonjour {
+        true => match crate::bonjour::advertise(&config.name, &helper.id, bound.port()) {
+            Ok(daemon) => Some(daemon),
+            Err(e) => {
+                log(&format!("Bonjour not started: {e}"));
+                None
+            }
+        },
+        false => None,
+    };
+    let connection = flock_protocol::Connection {
+        addresses: addresses.clone(),
+        bonjour: bonjour.as_ref().map(|_| config.name.clone()),
+        fingerprint: identity.fingerprint.clone(),
+        protocol: flock_protocol::PROTOCOL,
+        remote: described,
+    };
+    helper.connection = Some(connection.to_json());
+    // With Dropbox not connected yet, the device file waits for the tick below to find it connected.
+    if helper.library.is_ready() {
+        helper.record_self()?;
+    }
+    log(&format!(
+        "API on https://{bound}/ (certificate {}, devices reach it at {}); automatic connection {}",
+        &identity.fingerprint[..16],
+        addresses.join(", "),
+        if config.auto_connect { "on" } else { "off" }
+    ));
+    // The key's schedule: made, rotated when due, kept published, and the device file that says how to reach the API
+    // kept current. Checked every minute, whatever the pass is doing, so a library connected meanwhile (Dropbox, on
+    // the status page) gets both within a minute. With no library ready, both wait.
+    let ticking = keys.clone();
+    let status = helper.status.clone();
+    let clock = helper.clock();
+    let library = helper.library.clone();
+    let link = helper.link.clone();
+    let (id, name, described) = (helper.id.clone(), config.name.clone(), helper.connection.clone());
+    // The library the device file was last written to (`Library::generation`): once for each one put in place.
+    let recorded = std::sync::atomic::AtomicU64::new(0);
+    // `first`: the tick made as the helper starts, before the status page is up, which asks nothing of Dropbox (the
+    // pass that follows, and the next tick, find the library).
+    let tick = move |first: bool| {
+        if let (Some(link), false) = (&link, first) {
+            link.retry();
+        }
+        let generation = library.generation();
+        let Some(store) = library.pinned() else { return };
+        let problem = |what: String| {
+            log(&what);
+            status.problem(clock(), what);
+        };
+        if recorded.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            match flock_store::devices::record_self(store.as_ref(), &id, &name, crate::VERSION, described.as_ref(), clock()) {
+                Ok(_) => recorded.store(generation, std::sync::atomic::Ordering::SeqCst),
+                Err(e) => problem(format!("device file: {e}")),
+            }
+        }
+        match ticking.tick() {
+            Ok(Some(what)) => log(what),
+            Ok(None) => {}
+            Err(e) => problem(format!("connection key: {e}")),
+        }
+    };
+    tick(true);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(60));
+        tick(false);
+    });
+    Ok(Running { address: bound, fingerprint: identity.fingerprint, access, keys, bonjour, remote })
+}

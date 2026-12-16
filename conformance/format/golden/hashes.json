@@ -1,0 +1,76 @@
+{
+  "content" : [
+    {
+      "dropbox" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "length" : 0,
+      "sha256" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "dropbox" : "1406e05881e299367766d313e26c05564ec91bf721d31726bd6e46e60689539a",
+      "length" : 1,
+      "sha256" : "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+    },
+    {
+      "dropbox" : "e1d05b9adf4293b7fec11b099ce74116fc06dfa733a9833be9166ab4c769da43",
+      "length" : 4194303,
+      "sha256" : "8bc25f24c0f447466930cda6b0ac7405adc7f6348c50204caa9f9a5b6217ed42"
+    },
+    {
+      "dropbox" : "b9654428408015906b44a00935b70af33830aa344b780b0eabd535a133150d04",
+      "length" : 4194304,
+      "sha256" : "a117210941a0b00dcb2d8577e680d84b6fa0eaf760d2afc654c953b9859d54fa"
+    },
+    {
+      "dropbox" : "4a6cc0a344febaa07772e7c974834b2fb1d24594d4ba15f27c97a54699709f44",
+      "length" : 4194305,
+      "sha256" : "f4711f6bc42a8dc6520e30e306743855a82c7bdecd6e7d3edfb04b6f4524f7bd"
+    },
+    {
+      "dropbox" : "a9aa14f788a027eba2f37a2a5344ce86e1371071f6959953374165125d07b19a",
+      "length" : 9437184,
+      "sha256" : "5a9ed69fb98cb8ce976ff50dd58c64f3ad76ea56e5591551ad232a0c499d937d"
+    }
+  ],
+  "stable" : [
+    {
+      "fnv1a" : "cbf29ce484222325",
+      "shard" : 5,
+      "text" : ""
+    },
+    {
+      "fnv1a" : "af63dc4c8601ec8c",
+      "shard" : 12,
+      "text" : "a"
+    },
+    {
+      "fnv1a" : "627b69a461e09fbf",
+      "shard" : 31,
+      "text" : "2024/2024_07_04 - Lake"
+    },
+    {
+      "fnv1a" : "61be9a13f8f0129",
+      "shard" : 9,
+      "text" : "Café"
+    },
+    {
+      "fnv1a" : "fc7bd700b9f46a97",
+      "shard" : 23,
+      "text" : "Café"
+    },
+    {
+      "fnv1a" : "121d7e35a6d3ce91",
+      "shard" : 17,
+      "text" : "日本"
+    },
+    {
+      "fnv1a" : "7230c310cd860c5a",
+      "shard" : 26,
+      "text" : "folder with spaces"
+    },
+    {
+      "fnv1a" : "f76344edc6e60e88",
+      "shard" : 8,
+      "text" : "z/y/x/w"
+    }
+  ]
+}

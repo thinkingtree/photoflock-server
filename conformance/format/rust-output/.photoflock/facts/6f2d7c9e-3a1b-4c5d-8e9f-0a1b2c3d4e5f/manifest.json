@@ -1,0 +1,31 @@
+{
+  "files" : [
+    {
+      "items" : 8,
+      "path" : "digests/0b6f3f1e-8f5c-4b8e-9a51-0e3c3d2a1b7c/05-0e69d2c4e51902e7.digests",
+      "revision" : 1797206192,
+      "sha256" : "0e69d2c4e51902e71069e2f3b4aa8e054d192bdb92aacb702db541b1ce395845",
+      "size" : 667
+    },
+    {
+      "items" : 3,
+      "path" : "digests/0b6f3f1e-8f5c-4b8e-9a51-0e3c3d2a1b7c/06-b58542b3b484b5f0.digests",
+      "revision" : 1797206192,
+      "sha256" : "b58542b3b484b5f0c37127efa1fcdbb1c7a7530c6ed2527189d1c8a61ba5f241",
+      "size" : 230
+    },
+    {
+      "items" : 2,
+      "path" : "digests/0b6f3f1e-8f5c-4b8e-9a51-0e3c3d2a1b7c/14-3fd6ad3a0ae3be02.digests",
+      "revision" : 1797206192,
+      "sha256" : "3fd6ad3a0ae3be02c5934bb3aee4295623a30ec10befbb6b76eef4a2cc8df17d",
+      "size" : 186
+    }
+  ],
+  "format" : 1,
+  "retired" : [
+
+  ],
+  "revision" : 1797206192,
+  "writtenAt" : "2026-12-13T23:56:32Z"
+}

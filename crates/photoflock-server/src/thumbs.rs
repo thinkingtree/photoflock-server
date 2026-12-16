@@ -1,0 +1,309 @@
+//! Grid thumbnails, made during the pass and kept in `/data/thumbs.sqlite` by content (the file's SHA-256), so one is
+//! never stale and a renamed or copied photo needs none made. The photos are only read.
+//!
+//! Where one comes from, first that works:
+//! - **A JPEG or a TIFF-based RAW** (CR2, NEF, ARW, RW2, DNG…): an embedded preview of the right size, else the largest
+//!   embedded JPEG or the JPEG itself decoded at a reduced DCT scale and made 384 px on its long edge.
+//! - **Anything else** (HEIC, PNG, CR3, videos), and anything the above fails on: Synology Photos' own thumbnail in
+//!   `@eaDir`, but only when it's newer than the file, so a replaced photo never shows its old picture.
+//!
+//! Every thumbnail is sent upright: one cut from the file is turned by the photo's orientation (a RAW's sidecar's when
+//! it has one), and Synology's are made upright already. One is made again when the orientation it was turned by
+//! changes (a sidecar turned the RAW). Thumbnails are kept by content, so copies of one RAW whose sidecars turn them
+//! differently share one, turned as the first of them listed.
+//!
+//! A file none of these works for is noted (`missing`) and tried again a day later (Synology Photos may not have made
+//! its thumbnail yet), not every pass.
+
+use crate::photos::{self, WHOLE_READ_LIMIT};
+use crate::status::{Phase, Status};
+use flock_format::media_kind::MediaKind;
+use flock_media::thumbnail::{self, GRID_EDGE, QUALITY};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Bump to make every thumbnail again (a better maker).
+pub const MAKER_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 2;
+/// How long a file with no thumbnail waits before it's tried again.
+const RETRY_MISSING: i64 = 24 * 60 * 60;
+/// Threads making thumbnails.
+const WORKERS: usize = 2;
+
+pub struct Thumbnails {
+    db: Mutex<Connection>,
+}
+
+/// A file to have a thumbnail for.
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    pub path: String,
+    pub sha256: [u8; 32],
+    pub kind: MediaKind,
+    pub size: i64,
+    pub modified_ns: i64,
+    /// The photo's EXIF orientation (its sidecar's for a RAW that has one), 1 when it has none.
+    pub orientation: u16,
+}
+
+/// What became of one file.
+enum Outcome {
+    /// The thumbnail, where it came from, and the orientation it was turned by (0: made upright by its source, so any).
+    Made(Vec<u8>, &'static str, u16),
+    /// Nothing to make one from: tried again a day later.
+    None,
+    /// The file isn't what the catalog read (it changed since): left for the pass that reads it again, so a
+    /// thumbnail is never stored under another content's digest.
+    Changed,
+}
+
+/// What a making phase did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Made {
+    pub made: usize,
+    pub missing: usize,
+    pub forgotten: usize,
+    pub stopped: bool,
+}
+
+impl Thumbnails {
+    pub fn open(path: &Path) -> rusqlite::Result<Thumbnails> {
+        let db = crate::db::open_versioned(
+            path,
+            SCHEMA_VERSION,
+            "DROP TABLE IF EXISTS thumbs; DROP TABLE IF EXISTS missing;",
+            "CREATE TABLE IF NOT EXISTS thumbs(sha256 BLOB PRIMARY KEY, jpeg BLOB NOT NULL, source TEXT NOT NULL, maker INTEGER NOT NULL,
+                                               orientation INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS missing(sha256 BLOB PRIMARY KEY, maker INTEGER NOT NULL, tried_at INTEGER NOT NULL);",
+        )?;
+        Ok(Thumbnails { db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        crate::db::lock(&self.db)
+    }
+
+    pub fn get(&self, sha256: &[u8; 32]) -> Option<Vec<u8>> {
+        self.db().query_row("SELECT jpeg FROM thumbs WHERE sha256=?1", params![sha256.as_slice()], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn count(&self) -> i64 {
+        self.db().query_row("SELECT COUNT(*) FROM thumbs", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// What needn't be made now: thumbnails made by this maker, with the orientation each was turned by (0 for any),
+    /// and files tried lately with none found (any orientation).
+    fn known(&self, now: i64) -> rusqlite::Result<HashMap<[u8; 32], u16>> {
+        let db = self.db();
+        let mut statement =
+            db.prepare("SELECT sha256, orientation FROM thumbs WHERE maker=?1 UNION SELECT sha256, 0 FROM missing WHERE maker=?1 AND tried_at>?2")?;
+        let rows = statement.query_map(params![MAKER_VERSION, now - RETRY_MISSING], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.flatten().filter_map(|(b, o)| Some((b.try_into().ok()?, o as u16))).collect())
+    }
+
+    /// Makes what `wanted` lacks, then (when `complete`, so `wanted` is every file) forgets thumbnails of content no
+    /// longer in the folder.
+    pub fn make(&self, root: &Path, wanted: &[Wanted], complete: bool, now: i64, status: &Status, stop: &AtomicBool) -> rusqlite::Result<Made> {
+        let mut made = Made::default();
+        let known = self.known(now)?;
+        let mut seen = HashSet::new();
+        let current = |w: &Wanted| known.get(&w.sha256).is_some_and(|&o| o == 0 || o == w.orientation);
+        let todo: Vec<&Wanted> = wanted.iter().filter(|w| seen.insert(w.sha256) && !current(w)).collect();
+        status.phase(Phase::Thumbnails);
+        status.progress(|p| p.thumbnails_to_make = todo.len());
+        let next = AtomicUsize::new(0);
+        let (send, receive) = mpsc::sync_channel::<(&Wanted, Outcome)>(64);
+        std::thread::scope(|scope| -> rusqlite::Result<()> {
+            for _ in 0..WORKERS {
+                let send = send.clone();
+                let (todo, next) = (&todo, &next);
+                scope.spawn(move || loop {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some(wanted) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
+                    if send.send((wanted, make_one(root, wanted))).is_err() {
+                        return;
+                    }
+                });
+            }
+            drop(send);
+            let db = self.db();
+            db.execute_batch("BEGIN")?;
+            let mut checkpoint = Instant::now();
+            for (wanted, result) in receive {
+                match result {
+                    Outcome::Made(jpeg, source, orientation) => {
+                        db.execute(
+                            "INSERT OR REPLACE INTO thumbs(sha256,jpeg,source,maker,orientation) VALUES(?1,?2,?3,?4,?5)",
+                            params![wanted.sha256.as_slice(), jpeg, source, MAKER_VERSION, orientation],
+                        )?;
+                        db.execute("DELETE FROM missing WHERE sha256=?1", params![wanted.sha256.as_slice()])?;
+                        made.made += 1;
+                    }
+                    Outcome::Changed => {}
+                    Outcome::None => {
+                        db.execute(
+                            "INSERT OR REPLACE INTO missing(sha256,maker,tried_at) VALUES(?1,?2,?3)",
+                            params![wanted.sha256.as_slice(), MAKER_VERSION, now],
+                        )?;
+                        made.missing += 1;
+                    }
+                }
+                status.progress(|p| p.thumbnails_made += 1);
+                if checkpoint.elapsed() >= Duration::from_secs(5) {
+                    db.execute_batch("COMMIT; BEGIN")?;
+                    checkpoint = Instant::now();
+                }
+            }
+            db.execute_batch("COMMIT")
+        })?;
+        made.stopped = stop.load(Ordering::SeqCst);
+        if complete && !made.stopped {
+            let keep: HashSet<[u8; 32]> = wanted.iter().map(|w| w.sha256).collect();
+            let db = self.db();
+            let all: Vec<Vec<u8>> = {
+                let mut statement = db.prepare("SELECT sha256 FROM thumbs UNION SELECT sha256 FROM missing")?;
+                let rows = statement.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+                rows.flatten().collect()
+            };
+            db.execute_batch("BEGIN")?;
+            for digest in all.iter().filter(|d| <[u8; 32]>::try_from(d.as_slice()).map_or(true, |d| !keep.contains(&d))) {
+                made.forgotten += db.execute("DELETE FROM thumbs WHERE sha256=?1", params![digest])?;
+                db.execute("DELETE FROM missing WHERE sha256=?1", params![digest])?;
+            }
+            db.execute_batch("COMMIT")?;
+        }
+        Ok(made)
+    }
+}
+
+/// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
+fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
+    let full = root.join(&wanted.path);
+    let Ok(file) = photos::open(&full) else { return Outcome::None };
+    let as_read = |file: &std::fs::File| photos::stamp(file) == Some((wanted.size, wanted.modified_ns));
+    if !as_read(&file) {
+        return Outcome::Changed;
+    }
+    let ext = flock_format::paths::extension(&wanted.path).to_ascii_lowercase();
+    // Cut from the file: stored as the camera did, so turned upright here.
+    let made = match wanted.kind == MediaKind::Raw || matches!(ext.as_str(), "jpg" | "jpeg") {
+        true => thumbnail::grid(&file, GRID_EDGE, QUALITY, WHOLE_READ_LIMIT)
+            .and_then(|t| thumbnail::upright(&t, wanted.orientation, QUALITY))
+            .map(|t| (t, if wanted.kind == MediaKind::Raw { "raw" } else { "jpeg" }, wanted.orientation)),
+        false => None,
+    };
+    // Synology Photos makes its thumbnails upright.
+    let made = made.or_else(|| synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0)));
+    match made {
+        _ if !as_read(&file) => Outcome::Changed,
+        Some((jpeg, source, orientation)) => Outcome::Made(jpeg, source, orientation),
+        None => Outcome::None,
+    }
+}
+
+/// Synology Photos' thumbnail of a file, if it's newer than the file: its XL one made grid-sized, else its M one.
+fn synology(full: &Path, modified_ns: i64) -> Option<Vec<u8>> {
+    let folder = full.parent()?.join("@eaDir").join(full.file_name()?);
+    for (name, resize) in [("SYNOPHOTO_THUMB_XL.jpg", true), ("SYNOPHOTO_THUMB_M.jpg", false)] {
+        let path = folder.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let stamp = photos::modified_ns(&meta);
+        if !meta.is_file() || stamp < modified_ns || meta.len() > 16 << 20 {
+            continue;
+        }
+        let Some(data) = photos::read_limited(&path, 16 << 20) else { continue };
+        if !resize {
+            return thumbnail::jpeg_size(&data).map(|_| data);
+        }
+        if let Some((thumb, _, _)) = thumbnail::make(&data, GRID_EDGE, QUALITY) {
+            return Some(thumb);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jpeg(w: u16, h: u16) -> Vec<u8> {
+        let pixels = vec![100u8; w as usize * h as usize * 3];
+        let mut out = Vec::new();
+        jpeg_encoder::Encoder::new(&mut out, 90).encode(&pixels, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+        out
+    }
+
+    #[test]
+    fn makes_by_content_skips_what_it_has_and_forgets_whats_gone() {
+        let temp = std::env::temp_dir().join(format!("thumbs-{}", std::process::id()));
+        let photos = temp.join("photos");
+        std::fs::create_dir_all(photos.join("@eaDir/clip.mov")).unwrap();
+        std::fs::write(photos.join("a.jpg"), jpeg(800, 600)).unwrap();
+        std::fs::write(photos.join("clip.mov"), b"not really a movie").unwrap();
+        let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
+        let status = Status::new("h", "NAS", 0);
+        let stop = AtomicBool::new(false);
+        let stamp = |name: &str| photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
+        let ((a_size, a_time), (clip_size, clip_time)) = (stamp("a.jpg"), stamp("clip.mov"));
+        let a = Wanted { path: "a.jpg".into(), sha256: [1; 32], kind: MediaKind::Image, size: a_size, modified_ns: a_time, orientation: 1 };
+        let clip =
+            Wanted { path: "clip.mov".into(), sha256: [2; 32], kind: MediaKind::Video, size: clip_size, modified_ns: clip_time, orientation: 1 };
+        // A file that changed since the catalog read it gets nothing, and isn't marked as having none.
+        let changed = Wanted { size: a_size + 1, sha256: [3; 32], ..a.clone() };
+        let made = thumbs.make(&photos, std::slice::from_ref(&changed), false, 1000, &status, &stop).unwrap();
+        assert_eq!((made.made, made.missing), (0, 0));
+        let made = thumbs.make(&photos, &[a.clone(), clip.clone()], true, 1000, &status, &stop).unwrap();
+        assert_eq!((made.made, made.missing), (1, 1));
+        assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[1; 32]).unwrap()), Some((384, 288)));
+        // Nothing is tried again the same day, even what had none.
+        assert_eq!(thumbs.make(&photos, &[a.clone(), clip.clone()], true, 2000, &status, &stop).unwrap(), Made::default());
+        // A day later the one with none is tried again (Synology may have made its own by then).
+        let made = thumbs.make(&photos, &[a.clone(), clip.clone()], true, 1001 + RETRY_MISSING, &status, &stop).unwrap();
+        assert_eq!((made.made, made.missing), (0, 1));
+        // A file gone from a complete pass loses its thumbnail.
+        let made = thumbs.make(&photos, &[clip], true, 3000, &status, &stop).unwrap();
+        assert_eq!(made.forgotten, 1);
+        assert!(thumbs.get(&[1; 32]).is_none());
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn a_turned_photos_thumbnail_comes_upright_and_is_made_again_when_its_turn_changes() {
+        let temp = std::env::temp_dir().join(format!("thumbs-turn-{}", std::process::id()));
+        let photos = temp.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("p.jpg"), jpeg(800, 600)).unwrap();
+        let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
+        let (status, stop) = (Status::new("h", "NAS", 0), AtomicBool::new(false));
+        let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join("p.jpg")).unwrap()).unwrap();
+        let p = Wanted { path: "p.jpg".into(), sha256: [4; 32], kind: MediaKind::Image, size, modified_ns, orientation: 6 };
+        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((288, 384)));
+        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);
+        // A sidecar turned it back: made again, the same content.
+        let flat = Wanted { orientation: 1, ..p };
+        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&flat), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((384, 288)));
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn synologys_thumbnail_counts_only_when_newer_than_the_file() {
+        let temp = std::env::temp_dir().join(format!("thumbs-syno-{}", std::process::id()));
+        let photos = temp.join("photos");
+        std::fs::create_dir_all(photos.join("@eaDir/x.heic")).unwrap();
+        std::fs::write(photos.join("x.heic"), b"heic").unwrap();
+        std::fs::write(photos.join("@eaDir/x.heic/SYNOPHOTO_THUMB_M.jpg"), jpeg(320, 240)).unwrap();
+        let stamp = photos::modified_ns(&std::fs::metadata(photos.join("@eaDir/x.heic/SYNOPHOTO_THUMB_M.jpg")).unwrap());
+        assert!(synology(&photos.join("x.heic"), stamp).is_some());
+        assert!(synology(&photos.join("x.heic"), stamp + 1).is_none(), "a photo replaced after its thumbnail was made");
+        let _ = std::fs::remove_dir_all(temp);
+    }
+}

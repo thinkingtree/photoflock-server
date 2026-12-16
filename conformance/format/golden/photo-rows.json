@@ -1,0 +1,162 @@
+[
+  {
+    "camera" : "Apple iPhone 15 Pro",
+    "date" : 1720149300,
+    "dropbox" : "64af85d9caed4109c569ef51bc675adba6d83e29dd7ae60c9ee4a0f0232a67e3",
+    "height" : 64,
+    "kind" : "photo",
+    "location" : [
+      37.774928,
+      -122.419417
+    ],
+    "modified" : 1700000000,
+    "offset" : -25200,
+    "path" : "Camera/gps.jpg",
+    "sha256" : "b778edac2246bdf9695a57bf0bf0f24b9aa36c6d78ae100951b989ad6c82b039",
+    "size" : 1040,
+    "width" : 48
+  },
+  {
+    "date" : 1645597342,
+    "dropbox" : "d779aaec29c89d605c5a58a0c3fe8edcb82f874087e09f6a9a1293a6f1305b00",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "Camera/null island.jpg",
+    "sha256" : "b7bedd68211796ba462ad1120df77e493f7b46a8aef0908f68a1bd37f5478ce2",
+    "size" : 962,
+    "width" : 64
+  },
+  {
+    "date" : 1672657445,
+    "dateSource" : "filenameDateTime",
+    "dropbox" : "a7429042b247a8394e2851a5a14a45d80c3c8fa6bb045e63ebe359fb9386d47c",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "Screens/IMG_20230102_030405.png",
+    "sha256" : "755e6329fca817b961c3b7eda9708c685d748263cdd7cf87228ed1201e748897",
+    "size" : 280,
+    "width" : 64
+  },
+  {
+    "date" : 1709280000,
+    "dateSource" : "filenameDate",
+    "dropbox" : "a7429042b247a8394e2851a5a14a45d80c3c8fa6bb045e63ebe359fb9386d47c",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "Screens/Screenshot 2024-03-01 at 12.34.56.png",
+    "screenshot" : true,
+    "sha256" : "755e6329fca817b961c3b7eda9708c685d748263cdd7cf87228ed1201e748897",
+    "size" : 280,
+    "width" : 64
+  },
+  {
+    "dropbox" : "8080cf996e2668064f54433bc3345ee0ab0c846f950f44fff919a8a3e3a7e3bb",
+    "height" : 20,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "path" : "Screens/plain.png",
+    "sha256" : "de7c31f3489d3d0c59845e1070e6d5b01530e013a2a3772e78931733a1f50d05",
+    "size" : 167,
+    "width" : 10
+  },
+  {
+    "date" : 1636273800,
+    "dropbox" : "3dc3f9d0807c7ce03f6c19b46a751e612df0e7b2fbf5d8ac1379b8dd72a8fa5b",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -25200,
+    "path" : "clock.jpg",
+    "sha256" : "338718c2c6c242640aa26d37dcfc88c83dfb738597358e6303f8b59bab226d46",
+    "size" : 1006,
+    "width" : 64
+  },
+  {
+    "date" : 1507749194,
+    "dropbox" : "8c85183c9446fa68a46270111552a6cfb3064d774787cae5bb26bac3ccb030e3",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -25200,
+    "path" : "clock.tiff",
+    "sha256" : "ac26be292c7186bf9452b297fb5c5948f7aba346e4f5fbe651ef72c2d113b777",
+    "size" : 9540,
+    "width" : 64
+  },
+  {
+    "date" : 1735081205,
+    "dropbox" : "8ef3d27247821799ecbe87f3bca9207f931fe5a59e815ad6834020ef7950e2fa",
+    "height" : 48,
+    "kind" : "video",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "creationdate.mov",
+    "sha256" : "f90c2297d904b491d1f881783abf9f287646b7732dbd7fada51cb5ddccf7ccc7",
+    "size" : 1801,
+    "width" : 64
+  },
+  {
+    "date" : 1546378445,
+    "dropbox" : "7a52d24985dadb40d7a311fc6c5c3af15b0fd82cfd6c7f698cfadb15cc56fbf6",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "digitized.heic",
+    "sha256" : "6c503fb0aaed5afff9fd3a71a14072e12a289148975bc27717086b81cd4e8999",
+    "size" : 1078,
+    "width" : 64
+  },
+  {
+    "date" : 1688454900,
+    "dropbox" : "75a6290ce83947de68c76a35cce8e1314a9b6859d1ecdb3c32b85897d0d554e0",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : 7200,
+    "path" : "iptc.jpg",
+    "sha256" : "75f39ce1352dc6b559f30b34db9427b8ac9175a60f97d3673b7b52b0354feadf",
+    "size" : 1050,
+    "width" : 64
+  },
+  {
+    "date" : 1751295598,
+    "dropbox" : "33b92f5ca2cac840c9311d9e405d75bb83699e3df80dc90f76c53c1d105893ea",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : 32400,
+    "path" : "offset.heic",
+    "sha256" : "bf95cc1084abbc37836eeaa45f27b2fcefbabac2e779abee964572f9a3861e32",
+    "size" : 1271,
+    "width" : 64
+  },
+  {
+    "date" : 1709325296,
+    "dropbox" : "3ad39adc9bb670556c84df9ce99c7c786e88ce74b553da155c52361482994450",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "offset" : -28800,
+    "path" : "offset.jpg",
+    "sha256" : "a87994cfc5993a48261354d52b4b2f6fe1071a55e7cddda11bad48b4a4beaf71",
+    "size" : 1026,
+    "width" : 64
+  },
+  {
+    "dropbox" : "65a9d21cb3bf7d685d5a35bbf4680959d5488b5af7bbd97e7130c5c365da0dee",
+    "height" : 48,
+    "kind" : "photo",
+    "modified" : 1700000000,
+    "path" : "undated.png",
+    "sha256" : "837d9a0667d94edf59002381e333c561a6e4b248ad2ec19940289f5b1124b12d",
+    "size" : 318,
+    "width" : 64
+  }
+]

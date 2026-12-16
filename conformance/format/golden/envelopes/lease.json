@@ -1,0 +1,15 @@
+{
+  "format" : 2,
+  "id" : "nas-1",
+  "kind" : "lease",
+  "modifiedAt" : "2026-12-13T23:56:32Z",
+  "modifiedBy" : "nas-1",
+  "revision" : 1,
+  "value" : {
+    "device" : "nas-1",
+    "deviceName" : "DiskStation",
+    "heartbeatAt" : "2026-12-13T23:57:02Z",
+    "operation" : "browseIndex",
+    "startedAt" : "2026-12-13T23:56:32Z"
+  }
+}

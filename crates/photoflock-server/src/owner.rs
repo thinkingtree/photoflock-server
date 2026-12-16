@@ -1,0 +1,373 @@
+//! Who may manage the helper from its status page: the owner's signed-in browsers.
+//!
+//! Owning the helper means being able to read its library or its log, never just being on the LAN. A browser signs in
+//! with one of:
+//! - a **ticket** an app already connected to the helper asks for (`POST /v1/console`): the app opens the page with it,
+//!   so the person types nothing. An app that holds a token has proved it can read the library;
+//! - the **log code**, written to the helper's log when it starts and again each time it's used: how the first browser
+//!   signs in before any app can connect (a Dropbox library has none until Dropbox is connected on this page), and
+//!   the way back in when nothing else is at hand. Reading the container's log takes the NAS's administrator;
+//! - a **pairing code**, six digits a signed-in browser shows, good once for a few minutes.
+//!
+//! Each signed-in browser holds a session token, which the page keeps in its own storage (scoped to this port, unlike
+//! a cookie, which every service on the NAS's address would be sent) and sends as a bearer token. The helper keeps
+//! only its SHA-256, in `/data/owner.sqlite`, so a copy of the file signs no one in. Codes and tickets live only in
+//! memory. Wrong codes are counted apart for each kind: after a few, that kind rests for a minute (a pairing code is
+//! dropped), so guessing pairing codes never shuts out the log code.
+
+use flock_format::hashes::sha256_hex;
+use flock_store::Clock;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+const SCHEMA_VERSION: i64 = 2;
+/// Signed-in browsers kept; past it, the one used longest ago is signed out.
+const SESSIONS_KEPT: i64 = 32;
+/// How often a session's last use is written down.
+const SEEN_EVERY: i64 = 3600;
+/// How long a pairing code may be used for.
+pub const PAIRING_LIFETIME: i64 = 300;
+/// How long an app's ticket may be used for: the browser opens it at once.
+pub const TICKET_LIFETIME: i64 = 120;
+/// Tickets outstanding at once; past it, the oldest go.
+const TICKETS_KEPT: usize = 8;
+/// Wrong codes of one kind in a row before that kind rests.
+pub const FAILURES_ALLOWED: u32 = 5;
+pub const REST: i64 = 60;
+/// The log code's letters: none that look like another (no 0/O, 1/I/L).
+const LOG_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const PAIRING_DIGITS: usize = 6;
+
+/// Why a code sign-in was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Not a current code.
+    Wrong,
+    /// Too many wrong codes of this kind: try again at this time.
+    Resting(i64),
+    /// The session couldn't be written.
+    Failed(String),
+}
+
+/// Wrong guesses at one kind of code.
+#[derive(Default)]
+struct Guesses {
+    failures: u32,
+    resting_until: i64,
+}
+
+impl Guesses {
+    /// Counts a wrong guess; true when that starts a rest.
+    fn wrong(&mut self, now: i64) -> bool {
+        self.failures += 1;
+        if self.failures < FAILURES_ALLOWED {
+            return false;
+        }
+        self.failures = 0;
+        self.resting_until = now + REST;
+        true
+    }
+}
+
+#[derive(Default)]
+struct Codes {
+    /// The code in the log (as `normalize` reads it), until it's used or the helper restarts.
+    log: String,
+    /// The pairing code a signed-in browser showed, and when it expires.
+    pairing: Option<(String, i64)>,
+    /// Outstanding tickets and when each expires.
+    tickets: HashMap<String, i64>,
+    log_guesses: Guesses,
+    pairing_guesses: Guesses,
+}
+
+pub struct Owner {
+    db: Mutex<Connection>,
+    codes: Mutex<Codes>,
+    clock: Clock,
+    log: fn(&str),
+}
+
+/// A code as typed: case, spaces and dashes ignored.
+fn normalize(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect()
+}
+
+fn log_code() -> Result<String, String> {
+    // 10 letters of 31: about 50 bits, against five guesses a minute.
+    let letters: String = crate::random_bytes::<10>()?.iter().map(|b| LOG_CODE_ALPHABET[*b as usize % LOG_CODE_ALPHABET.len()] as char).collect();
+    Ok(format!("{}-{}", &letters[..5], &letters[5..]))
+}
+
+fn pairing_code() -> Result<String, String> {
+    Ok(format!("{:06}", u32::from_le_bytes(crate::random_bytes::<4>()?) % 1_000_000))
+}
+
+impl Owner {
+    pub fn open(path: &Path, clock: Clock, log: fn(&str)) -> Result<Owner, String> {
+        let db = crate::db::open_versioned(
+            path,
+            SCHEMA_VERSION,
+            "DROP TABLE IF EXISTS owner; DROP TABLE IF EXISTS sessions;",
+            "CREATE TABLE IF NOT EXISTS sessions(token_sha256 TEXT PRIMARY KEY, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);",
+        )
+        .map_err(|e| format!("owner: {e}"))?;
+        let owner = Owner { db: Mutex::new(db), codes: Mutex::new(Codes::default()), clock, log };
+        let code = log_code()?;
+        owner.codes().log = normalize(&code);
+        owner.announce(&code);
+        Ok(owner)
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        crate::db::lock(&self.db)
+    }
+
+    fn codes(&self) -> std::sync::MutexGuard<'_, Codes> {
+        crate::db::lock(&self.codes)
+    }
+
+    fn announce(&self, code: &str) {
+        (self.log)(&format!("status page sign-in code (open the page and enter it to manage the helper): {code}"));
+    }
+
+    /// Signs a browser in: a fresh session token, returned once and kept only hashed.
+    fn sign_in(&self) -> Result<String, String> {
+        let token = crate::random_hex(32)?;
+        let now = (self.clock)();
+        let db = self.db();
+        let failed = |e: rusqlite::Error| format!("owner: {e}");
+        db.execute("INSERT INTO sessions(token_sha256, created_at, seen_at) VALUES(?1, ?2, ?2)", params![sha256_hex(token.as_bytes()), now])
+            .map_err(failed)?;
+        db.execute(
+            "DELETE FROM sessions WHERE token_sha256 NOT IN (SELECT token_sha256 FROM sessions ORDER BY seen_at DESC, created_at DESC LIMIT ?1)",
+            params![SESSIONS_KEPT],
+        )
+        .map_err(failed)?;
+        Ok(token)
+    }
+
+    /// Whether `token` (what a browser sent) is a signed-in session; notes its use.
+    pub fn session(&self, token: &str) -> bool {
+        if token.len() != 64 {
+            return false;
+        }
+        let hash = sha256_hex(token.as_bytes());
+        let db = self.db();
+        let Some(seen_at) =
+            db.query_row("SELECT seen_at FROM sessions WHERE token_sha256=?1", params![hash], |r| r.get::<_, i64>(0)).optional().ok().flatten()
+        else {
+            return false;
+        };
+        let now = (self.clock)();
+        if now - seen_at >= SEEN_EVERY {
+            let _ = db.execute("UPDATE sessions SET seen_at=?2 WHERE token_sha256=?1", params![hash, now]);
+        }
+        true
+    }
+
+    /// `POST /api/owner/code`: a browser signs in with the log code or a pairing code (six digits, which no log code
+    /// is), each counted apart.
+    pub fn code_sign_in(&self, code: &str) -> Result<String, Refused> {
+        let now = (self.clock)();
+        let given = normalize(code);
+        let is_pairing = given.len() == PAIRING_DIGITS && given.bytes().all(|b| b.is_ascii_digit());
+        // Each code is used up (the log's replaced) under the lock, so two browsers can't both sign in with one.
+        let replacement = {
+            let mut codes = self.codes();
+            let codes = &mut *codes;
+            let guesses = if is_pairing { &mut codes.pairing_guesses } else { &mut codes.log_guesses };
+            if guesses.resting_until > now {
+                return Err(Refused::Resting(guesses.resting_until));
+            }
+            let matches = if is_pairing {
+                codes.pairing.as_ref().is_some_and(|(code, expires)| *expires > now && flock_protocol::hmac::same(code.as_bytes(), given.as_bytes()))
+            } else {
+                !given.is_empty() && flock_protocol::hmac::same(codes.log.as_bytes(), given.as_bytes())
+            };
+            if !matches {
+                if guesses.wrong(now) && is_pairing {
+                    codes.pairing = None;
+                }
+                return Err(Refused::Wrong);
+            }
+            guesses.failures = 0;
+            if is_pairing {
+                codes.pairing = None;
+                None
+            } else {
+                let next = log_code().map_err(Refused::Failed)?;
+                codes.log = normalize(&next);
+                Some(next)
+            }
+        };
+        if let Some(next) = replacement {
+            self.announce(&next);
+        }
+        self.sign_in().map_err(Refused::Failed)
+    }
+
+    /// `POST /api/owner/ticket`: a browser an app opened signs in with the app's ticket. None when it isn't a current
+    /// one.
+    pub fn ticket_sign_in(&self, ticket: &str) -> Option<Result<String, String>> {
+        let now = (self.clock)();
+        let valid = self.codes().tickets.remove(ticket).is_some_and(|expires| expires > now);
+        valid.then(|| self.sign_in())
+    }
+
+    /// `POST /v1/console`: a ticket for an app to open the page with.
+    pub fn new_ticket(&self) -> Result<String, String> {
+        let now = (self.clock)();
+        let ticket = crate::random_hex(32)?;
+        let mut codes = self.codes();
+        codes.tickets.retain(|_, expires| *expires > now);
+        while codes.tickets.len() >= TICKETS_KEPT {
+            let Some(oldest) = codes.tickets.iter().min_by_key(|(_, expires)| **expires).map(|(t, _)| t.clone()) else { break };
+            codes.tickets.remove(&oldest);
+        }
+        codes.tickets.insert(ticket.clone(), now + TICKET_LIFETIME);
+        Ok(ticket)
+    }
+
+    /// `POST /api/owner/pair`: a code for another browser, replacing any before it. Returns it and when it expires.
+    pub fn new_pairing_code(&self) -> Result<(String, i64), String> {
+        let expires = (self.clock)() + PAIRING_LIFETIME;
+        let code = pairing_code()?;
+        self.codes().pairing = Some((code.clone(), expires));
+        Ok((code, expires))
+    }
+
+    /// Signs out one browser, or every browser.
+    pub fn sign_out(&self, token: Option<&str>) -> rusqlite::Result<()> {
+        let db = self.db();
+        match token {
+            Some(token) => db.execute("DELETE FROM sessions WHERE token_sha256=?1", params![sha256_hex(token.as_bytes())])?,
+            None => db.execute("DELETE FROM sessions", [])?,
+        };
+        Ok(())
+    }
+
+    /// Browsers signed in now.
+    pub fn browsers(&self) -> i64 {
+        self.db().query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// The code in the log now, as typed (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn log_code_for_test(&self) -> String {
+        let code = self.codes().log.clone();
+        format!("{}-{}", &code[..5], &code[5..])
+    }
+
+    #[cfg(test)]
+    fn ticket_count(&self) -> usize {
+        self.codes().tickets.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    fn owner(name: &str, now: Arc<AtomicI64>) -> (Owner, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("owner-{name}-{}.sqlite", std::process::id()));
+        crate::db::remove(&path);
+        (Owner::open(&path, Arc::new(move || now.load(Ordering::SeqCst)), |_| {}).unwrap(), path)
+    }
+
+    #[test]
+    fn a_pairing_code_works_once_and_expires() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("pairing", now.clone());
+        let (code, _) = owner.new_pairing_code().unwrap();
+        assert!(owner.session(&owner.code_sign_in(&format!(" {code} ")).unwrap()));
+        assert_eq!(owner.code_sign_in(&code), Err(Refused::Wrong), "used once");
+        let (code, expires) = owner.new_pairing_code().unwrap();
+        now.store(expires, Ordering::SeqCst);
+        assert_eq!(owner.code_sign_in(&code), Err(Refused::Wrong), "expired");
+    }
+
+    #[test]
+    fn the_log_code_is_replaced_when_used_and_read_forgivingly() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("log", now);
+        let code = owner.log_code_for_test();
+        assert!(owner.code_sign_in(&code.to_lowercase().replace('-', " ")).is_ok());
+        assert_ne!(owner.log_code_for_test(), code);
+        assert_eq!(owner.code_sign_in(&code), Err(Refused::Wrong));
+        assert_eq!(normalize("ab-c d e"), "ABCDE");
+    }
+
+    #[test]
+    fn one_log_code_signs_in_one_browser_even_at_once() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("race", now);
+        let owner = Arc::new(owner);
+        let code = owner.log_code_for_test();
+        let tries: Vec<_> = (0..8)
+            .map(|_| {
+                let (owner, code) = (owner.clone(), code.clone());
+                std::thread::spawn(move || owner.code_sign_in(&code).is_ok())
+            })
+            .collect();
+        assert_eq!(tries.into_iter().map(|t| t.join().unwrap()).filter(|signed_in| *signed_in).count(), 1);
+    }
+
+    #[test]
+    fn wrong_pairing_codes_rest_pairing_only() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("rest", now.clone());
+        let (code, _) = owner.new_pairing_code().unwrap();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        for _ in 0..FAILURES_ALLOWED {
+            assert_eq!(owner.code_sign_in(wrong), Err(Refused::Wrong));
+        }
+        assert_eq!(owner.code_sign_in(&code), Err(Refused::Resting(1000 + REST)));
+        assert!(owner.code_sign_in(&owner.log_code_for_test()).is_ok(), "the log code isn't shut out by pairing guesses");
+        now.store(1000 + REST, Ordering::SeqCst);
+        assert_eq!(owner.code_sign_in(&code), Err(Refused::Wrong), "the pairing code was dropped");
+        for _ in 0..FAILURES_ALLOWED {
+            assert_eq!(owner.code_sign_in("WRONG-GUESS"), Err(Refused::Wrong));
+        }
+        assert_eq!(owner.code_sign_in(&owner.log_code_for_test()), Err(Refused::Resting(1000 + 2 * REST)));
+        assert_eq!(owner.code_sign_in(""), Err(Refused::Resting(1000 + 2 * REST)));
+    }
+
+    #[test]
+    fn an_apps_ticket_signs_in_once() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("ticket", now.clone());
+        let ticket = owner.new_ticket().unwrap();
+        let token = owner.ticket_sign_in(&ticket).unwrap().unwrap();
+        assert!(owner.session(&token));
+        assert!(owner.ticket_sign_in(&ticket).is_none(), "used once");
+        let ticket = owner.new_ticket().unwrap();
+        now.store(1000 + TICKET_LIFETIME, Ordering::SeqCst);
+        assert!(owner.ticket_sign_in(&ticket).is_none(), "expired");
+        assert!(owner.ticket_sign_in("").is_none());
+        for _ in 0..TICKETS_KEPT * 2 {
+            owner.new_ticket().unwrap();
+        }
+        assert_eq!(owner.ticket_count(), TICKETS_KEPT);
+    }
+
+    #[test]
+    fn sessions_survive_a_restart_and_sign_out_ends_them() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, path) = owner("restart", now.clone());
+        let first = owner.ticket_sign_in(&owner.new_ticket().unwrap()).unwrap().unwrap();
+        let second = owner.ticket_sign_in(&owner.new_ticket().unwrap()).unwrap().unwrap();
+        assert!(!owner.session(&"0".repeat(64)));
+        drop(owner);
+        let reopened = Owner::open(&path, Arc::new(move || now.load(Ordering::SeqCst)), |_| {}).unwrap();
+        assert!(reopened.session(&first) && reopened.session(&second));
+        reopened.sign_out(Some(&first)).unwrap();
+        assert!(!reopened.session(&first) && reopened.session(&second), "signing out one browser leaves the other");
+        reopened.sign_out(None).unwrap();
+        assert_eq!(reopened.browsers(), 0);
+    }
+}

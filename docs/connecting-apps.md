@@ -1,0 +1,109 @@
+# Connecting the apps
+
+The helper serves the Archive to the PhotoFlock apps on an HTTPS API (port 8788 by default), read-only: listings,
+grid thumbnails, RAW previews and originals, with byte ranges. The same API is served over iroh for apps away from
+home ([remote-access.md](remote-access.md)). This note covers how an app finds the helper, how it proves it may use
+it, and what each app takes from it. Settings are in the README's "Connecting the apps".
+
+## Goals
+
+- Nothing to type. Anyone who can already open the library shouldn't need a password, an address or a certificate
+  to use its helper.
+- Nothing to trust by hand. The helper's certificate is self-signed; the apps must still know they're talking to it.
+- Revocable per device, from the status page.
+
+## Finding the helper
+
+The helper's device file in `.photoflock/devices/` records `helper.connection`: the addresses apps reach it at
+(`PHOTOFLOCK_ADDRESSES`, or the machine's own), its Bonjour name, and the SHA-256 of its certificate. With remote
+access on, it also records its iroh endpoint ID and relays. Every device that reads the library gets that file through
+the library's sync, so the apps learn where the helper is, and which certificate is its, from the library itself.
+
+The certificate is made on first run and kept in `/data`. Apps accept exactly the certificate the device file names
+and no other, so a machine answering at the helper's address with another certificate is refused and reported as such,
+not as an outage. If the helper is set up again with a new certificate, apps drop the old connection and connect anew.
+
+The helper also advertises `_photoflock._tcp` with Bonjour, which reaches the LAN only when the container uses host
+networking. Today the apps use the device file's addresses.
+
+**Which helper serves which Archive.** By the Archive's samples, the same rule Macs use to agree on an Archive's ID: a
+helper serves an Archive only when the folder it reads holds that Archive's samples. A description without samples,
+or of a folder on a Mac's own disk, is never matched to a helper, since a wrong match would show one Archive's files as
+another's.
+
+## Proving access: the connection key
+
+The helper keeps a random key in the library, `.photoflock/helpers/<helper-id>/connect.json`. Being able to read that
+file is the proof: it's exactly the people who can already read the library.
+
+1. The app asks `/v1/hello` for a nonce.
+2. It sends an enrolment: its device ID and an HMAC over the nonce with the key. The key itself never crosses the
+   network.
+3. The helper checks the HMAC against the current key (or the previous one, during the grace period below) and answers
+   with a token of the app's own. It keeps only the token's hash (`/data/access.sqlite`).
+4. Every later request carries the token. A refused token makes the app enrol once more.
+
+The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
+`conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same
+code on both sides, and the app hands `connect.json` over as it is.
+
+Each device ID has one token at a time: enrolling again replaces it. So an app keeps one connection (one token, one
+listing) per helper for the whole process; clients made per attempt would enrol over each other.
+
+### Key rotation
+
+The key is replaced daily (`PHOTOFLOCK_KEY_ROTATION`). Connected apps keep their tokens, so rotation only matters to
+an app enrolling for the first time. An app's copy of `connect.json` can lag the helper's by however long sync takes,
+so:
+
+- the key before a replacement stays accepted for an hour (`PHOTOFLOCK_KEY_GRACE`);
+- the hour counts from when the new key reaches the library, not from when it was made, so while publishing fails the
+  old key stays accepted;
+- an app whose key is no longer accepted is told so (`stale-key`), reads `connect.json` again and retries.
+
+"Replace the connection key now" on the status page ends the old key's grace at once.
+
+### Trade-offs
+
+- **Anyone who can open the library can view the Archive** through the helper, from the LAN, a VPN, or with remote
+  access on, from anywhere. That's the point of the design, and the reason the key is replaced and per-device tokens
+  can be revoked.
+- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses new apps; apps already connected keep working
+  until removed on the status page. Approving apps one by one isn't built.
+- **A key holder can enrol under another app's device ID** and replace its token (that app then enrols again). This is
+  accepted: the key already grants the same access.
+- The key is never logged, shown on the status page, or sent by the API.
+
+## What each app takes
+
+- **The iPhone app** takes the whole Archive from the helper (listing, thumbnails, files by range) when there is one,
+  and falls back to reading the share itself when there isn't. The library itself is still read the usual way.
+- **The Mac app** takes only the Archive's grid thumbnails, since those are what make it read every photo over the
+  network. It checks each against the photo's modification time and reads the share for anything the helper doesn't
+  have. Previews, originals, sweeps and writes keep using the mounted share, which the Mac needs anyway.
+- **Asking first.** Each app offers the helper once and uses it after the person agrees; Settings changes the answer
+  later. Nothing is typed.
+
+## Details of the contract
+
+- **File names as the helper spells them.** Apps match paths in Unicode NFC, but ask for files by the helper's own
+  byte spelling, since the helper matches bytes and a Mac may write NFD.
+- **Upright thumbnails.** The helper turns the thumbnails it cuts from a file (a JPEG's embedded one, a RAW's preview)
+  by the photo's orientation, a RAW's XMP sidecar's when there is one, and makes one again when that orientation
+  changes. Thumbnails the NAS made itself (Synology Photos' `@eaDir`) are upright already. The apps show them as sent.
+- **Batches.** Thumbnails are asked for in batches (the Mac asks for 64 at a time) with the answer framed in one
+  response (`thumbnails-request.json` and `thumbnails-response.bin` in `conformance/protocol/`).
+- **Failing fast.** Small answers (info, a batch of thumbnails) get a few seconds. A helper that keeps failing is left
+  alone longer each time (30 s, 2 min, 5 min); requests failing together count once, and any answer resets it. A
+  cancelled request is a cancellation, not an outage.
+- **Device identity.** The Mac enrols with its own device ID, the iPhone with its vendor ID. Tokens stay on the
+  device (on Apple platforms, in the Keychain as "this device only"), so a backup restored onto another device enrols
+  anew.
+
+## Not yet
+
+- Approving each app when automatic connection is off.
+- Using Bonjour when the helper's address changed (the apps use the device file's addresses only).
+- Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
+- Ranged reads with `If-Range`, so a file changed between two ranges isn't stitched together.
+- Thumbnails larger than 384 px.

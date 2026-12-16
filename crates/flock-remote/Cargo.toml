@@ -1,0 +1,14 @@
+[package]
+name = "flock-remote"
+description = "A device's end of remote access to PhotoFlock's helper over iroh: dialling the helper its device file names, and HTTP/1.1 exchanges on QUIC streams."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flock-protocol.workspace = true
+iroh.workspace = true
+noq-proto.workspace = true
+tokio.workspace = true

@@ -1,0 +1,14 @@
+{
+  "format" : 2,
+  "id" : "6f1c2a4e-0d2b-4c39-9a51-3f7d0e8b1c22",
+  "kind" : "helper-connect",
+  "modifiedAt" : "2026-12-14T00:00:00Z",
+  "modifiedBy" : "6f1c2a4e-0d2b-4c39-9a51-3f7d0e8b1c22",
+  "revision" : 3,
+  "value" : {
+    "createdAt" : "2026-12-14T00:00:00Z",
+    "keyID" : "k-20261214",
+    "protocol" : 1,
+    "secret" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  }
+}
