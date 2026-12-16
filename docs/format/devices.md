@@ -79,8 +79,8 @@ Readers must ignore value keys they don't know, and a device file whose envelope
 - When a device was last seen is the later of `seenAt` and the envelope's `modifiedAt`. An older file without
   `seenAt` goes by `modifiedAt`.
 - A device not seen for **90 days** is inactive. An inactive device's Archive ID isn't adopted and its facts aren't
-  read. Other rules still count every file in `devices/`, active or not, helpers included: the
-  [missing-photo rule](settings.md#photo-records) waits for every device with a file there.
+  read. Other rules still count every file in `devices/`, active or not: the
+  [missing-photo rule](settings.md#photo-records) waits for every device with a file there, helpers excepted.
 - A Mac always counts itself active.
 
 ### `folders`

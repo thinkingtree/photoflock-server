@@ -121,8 +121,10 @@ its own. An entry:
 
 Merging: for the same `id`, the newer `changedAt` wins, then the larger `changedBy`. Unknown keys on an entry are kept.
 A device writes or clears only its own key in `missingOn`. Tombstones are dropped 210 days after `removedAt` (or
-`changedAt`). When every device with a file in `devices/` (active or not, helpers included) has had the photo missing
-for 180 days, a Mac writes a tombstone for it. Readers match an
+`changedAt`). When every device with a file in `devices/` that isn't a helper (active or not) has had the photo missing
+for 180 days, a Mac writes a tombstone for it. Helpers (a device file with `helper`) don't count: a helper writes no
+`missingOn`. A device flags a photo only when the folder it was in is reachable and the file is confirmed gone, never
+for an unplugged drive or a folder missing altogether, so a photo kept where only a helper reaches keeps its entries. Readers match an
 entry to a photo by path, then by `sha256`.
 
 ### `metadata/<00..3f>.json`
