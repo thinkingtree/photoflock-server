@@ -61,18 +61,8 @@
         "region": "CA"
       },
       "caption": "Line one\nLine two é </tag> &  ",
-      "categories": [
-        {
-          "id": "c1",
-          "name": "Pets"
-        }
-      ],
       "date": -86400.25,
       "description": "A dog.",
-      "event": {
-        "id": "2024/2024_07_04 - Lake",
-        "name": "Lake"
-      },
       "favorite": true,
       "keywords": [
         "b",
