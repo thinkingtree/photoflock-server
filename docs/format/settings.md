@@ -121,7 +121,8 @@ its own. An entry:
 
 Merging: for the same `id`, the newer `changedAt` wins, then the larger `changedBy`. Unknown keys on an entry are kept.
 A device writes or clears only its own key in `missingOn`. Tombstones are dropped 210 days after `removedAt` (or
-`changedAt`). When every Mac has had the photo missing for 180 days, a Mac writes a tombstone for it. Readers match an
+`changedAt`). When every device with a file in `devices/` (active or not, helpers included) has had the photo missing
+for 180 days, a Mac writes a tombstone for it. Readers match an
 entry to a photo by path, then by `sha256`.
 
 ### `metadata/<00..3f>.json`
@@ -176,8 +177,10 @@ Kinds `photoBook` and `photoCard`.
 | `fields` | object | The design, field by field: `{key: {"value": any JSON, "changedAt": number, "changedBy": string}}`. |
 | `photos` | array | Entries. |
 
-- A field's `changedAt` is seconds since 1970 as a number (an ISO date is also read). `value: null` means cleared.
-  For the same key the newer `changedAt` wins, then the larger `changedBy`.
+- A field's `changedAt` is seconds since 1970 as a number, with a fraction (an ISO date is also read). `value: null`
+  means cleared. For the same key the newer `changedAt` wins. At the same moment, the larger `changedBy` wins; then,
+  if the values differ, the value that names more photo references; then the value whose sorted, compact JSON text
+  is larger. Every Mac so picks the same one.
 - A photo inside `fields` is named `entry:<entry id>`, as a value, a list item, an object key, or after the last `.` of
   a field key (`sourceCrop.entry:<id>`).
 - Book entries' state keys: `included` (bool), `caption` (string), `group` (a group ID or `none`), `featured` (bool),
@@ -188,7 +191,8 @@ Kinds `photoBook` and `photoCard`.
 - Card entries' state key: `included` (bool). Card field keys include `title`, `settings`, `panelPhotos.<panel>`,
   `panelTexts.<panel>`, `panelFrames.<panel>`, `panelTextFrames.<panel>`, `sourceCrop.<photo>`,
   `manualCrop.<photo>` and `caption.<photo>`; panels are `front`, `insideLeft`, `insideRight` and `back`.
-- Not verified: whether fields whose key starts `local.` (a Mac's own notes) can reach the file.
+- Fields whose key starts `local.` are a Mac's own notes about the file, and do reach it. Readers should ignore
+  them; a copy of a book or card leaves them behind.
 
 ## `searches/<uuid>.json`
 
@@ -213,7 +217,6 @@ treat the search as read-only.
 
 ## Print orders and print files
 
-These, and snapshots and project covers below, are written only while the Mac's Library Data setting is on.
 
 ### `orders/<uuid>.json`
 
@@ -229,7 +232,7 @@ Kind `printOrder`. Written once (the first file written wins), `revision` 1. The
 | `createdAt` | date string | |
 | `statusKey` | string | |
 | `product` | object, optional | `{"sku", "catalogRevision", "pages": integer, "fileSpecification"?}`. |
-| `files` | array | `{"kind": "cover", "jacket", "interior" or "card", "file": {"sha256", "size": integer, "pathExtension"}}`, sorted by kind. |
+| `files` | array | `{"kind": "cover", "jacket", "interior" or "card", "file": {"sha256", "size": integer, "pathExtension"}}`, in the order cover, jacket, interior, card. |
 | `preview` | object, optional | A file, as in `files[].file`. |
 | `renderedBy` | string, optional | The app version that rendered it. |
 | `reorderOf` | string, optional | The order this one repeats. |

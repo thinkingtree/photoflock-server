@@ -131,9 +131,10 @@ file's hash, may differ. The meaning never does, and readers must not depend on 
 
 Notes:
 
-- **Hash fields.** The Mac app writes the cloud hash for where the root lives: `dropbox` for a root in Dropbox or on
-  a network share or local disk, `onedrive` for a root in OneDrive, neither for other cloud folders. The helper writes
-  `sha256` and `dropbox` on every row it hashed. A reader should use whichever is present.
+- **Hash fields.** The Mac app writes `sha256` whenever it has computed it, plus the cloud hash for where the root
+  lives: `dropbox` for a root in Dropbox or on a network share or local disk, `onedrive` for a root in OneDrive,
+  neither for other cloud folders. The helper writes `sha256` and `dropbox` on every row it hashed. A reader should
+  use whichever is present.
 - **Which hash matches.** A phone matches a file it lists in the cloud to a row by the hash its cloud reports. Among
   rows with that hash it prefers the row at the same path (compared case-insensitively, NFC), else the lowest path
   (the photo moved). Without a hash on either side it falls back to the same path and size.
@@ -146,7 +147,7 @@ Notes:
 - **Types.** The Mac app's reader rejects a whole shard if a known key has the wrong JSON type. A writer must use the
   types above.
 
-`conformance/format/golden/rows/1969-12.rows` holds a row with every Mac-only field, and odd characters in its path.
+`conformance/format/golden/rows/1969-12.rows` holds a row with every rich field, and odd characters in its path.
 
 ### Dates and time zones
 

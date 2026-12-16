@@ -45,7 +45,7 @@ inside it. Paths below are relative to `.photoflock/`.
     lease.json
     rows/<month>-<hash16>.rows
   index/folder-<hash16>.base/       a base layer for another folder of the cloud account
-  trash/                            deleted settings and records, kept 180 days
+  trash/                            deleted settings, records and files, kept 180 days
   .tmp-*                            temporary files mid-write (hidden)
 ```
 
@@ -59,7 +59,7 @@ lowercase hex digits of the SHA-256 of the file's own bytes. Each is described o
 | `library.json`, `collection.json`, `templates.json` | Macs | every device |
 | `devices/<id>.json` | that device only | every device |
 | `categories/`, `places/`, `people/`, `faces/`, `metadata/`, `boxes/`, `searches/`, `books/`, `cards/` | Macs | Macs, and the phone for some |
-| `orders/`, `*.print/`, `snapshots/`, `project-covers/`, `designs/` | Macs, with the Library Data setting on | Macs |
+| `orders/`, `*.print/`, `snapshots/`, `project-covers/`, `designs/` | Macs | Macs |
 | `activity/`, `batches/`, `lease.json` | Macs | Macs |
 | `helpers/<id>/` | that helper only | Macs, phones |
 | `facts/<id>/` | that device only | Macs |
@@ -67,9 +67,14 @@ lowercase hex digits of the SHA-256 of the file's own bytes. Each is described o
 | `index/<id>.base/`, `index/folder-*.base/` | helpers, one at a time, under the lease | phones |
 | `trash/` | Macs | Macs |
 
-A device never changes another device's device file, `facts/` folder or `helpers/` folder. A helper never writes a
-Mac's index (`index/<id>/`). A tool of your own should follow the same rule: write only files that are yours, and
-leave the rest as they are.
+A device writes only its own device file, `facts/` folder and `helpers/` folder, with two exceptions on the Mac: a
+person removing another Mac from the library trashes that Mac's device file and deletes its `facts/` folder (and its
+batch claims, if it is inactive), and a Mac deletes `facts/` folders that have no device file and haven't been
+written for 90 days. See [devices](devices.md#removing-a-mac). A helper never writes a Mac's index (`index/<id>/`).
+A tool of your own should write only files that are yours, and leave the rest as they are.
+
+The Mac writes to `.photoflock` only while its **Library Data** setting is on (the default). With it off, the Mac
+leaves `.photoflock` untouched and keeps its records, snapshots and orders in its own storage, in the same layout.
 
 ## Kinds of file
 
@@ -90,7 +95,9 @@ There are four kinds of file, each with its own rules:
 - A file in a manifested folder that its manifest doesn't list isn't there yet, or is on its way out. Skip it.
 - A sync client's conflicted copy (`collection (Sam's conflicted copy).json`, `collection 2.json`) is not the file.
   The Mac app merges it into the file and moves it to the trash. See [envelopes](envelopes.md#conflicted-copies).
-- Folders and files not described here: a newer version may add them. Skip them, and never delete them.
+- Folders and files not described here: a newer version may add them. Skip them, and a tool should never delete
+  them. The one retired folder the Mac itself removes is `favorites/`, from older builds, which it moves to the trash
+  unread.
 
 ## Settings listing
 

@@ -97,6 +97,9 @@ for each byte b:  h = (h XOR b) × 0x00000100000001b3   (mod 2^64)
 It picks a digest record's shard (the hash of its folder, mod 32). No normalization is applied: `Café` precomposed
 and decomposed hash differently, as `conformance/format/golden/hashes.json` shows. `flock_format::hashes::stable_hash`.
 
+Note that `golden/hashes.json` writes each `fnv1a` in lowercase hex **without** zero padding: a hash whose top digit
+is 0 appears with 15 digits (or fewer). Pad to 16 digits before comparing as text, or compare as numbers.
+
 ### Other short IDs from SHA-256
 
 - Hash-named files: the first 16 hex digits of the file's SHA-256.
@@ -110,8 +113,9 @@ and decomposed hash differently, as `conformance/format/golden/hashes.json` show
 
 IEEE 754 binary16 values, 2 bytes each, **little-endian**, one after another. No header, no count: the width comes
 from the context (512 for today's face prints and image prints). Used by face prints and image prints in packs, and
-by prints files with encoding `0x02`. Converting to 32-bit floats is exact. Not verified: the rounding the Mac app
-uses when narrowing (presumably round to nearest even).
+by prints files with encoding `0x02`. Converting to 32-bit floats is exact. Narrowing from 32-bit floats rounds to
+nearest, ties to even; values too large overflow to ±infinity. Vectors are normalized to unit length as 32-bit floats
+before they are narrowed (or quantized), so on disk they are only approximately unit length.
 
 ```
 3c00 -> 1.0     bc00 -> -1.0     3800 -> 0.5     0000 -> 0.0
@@ -151,9 +155,10 @@ is the reference, `flock_format::dates` ports its rules, and `conformance/format
   as the EXIF date, and its offset then gives the zone.
 - A RAW file's XMP sidecar wins over the RAW for date and orientation.
 
-**Videos.** QuickTime `com.apple.quicktime.creationdate`, else `©day`, read strictly as
-`yyyy-MM-ddTHH:mm:ss` then `Z`, `±HH`, `±HHMM` or `±HH:MM`. Trailing NULs are dropped. The offset is kept only when
-written with a colon.
+**Videos.** QuickTime `com.apple.quicktime.creationdate`, else `©day`, read as `yyyy-MM-ddTHH:mm:ss` then `Z`,
+`±HH`, `±HHMM` or `±HH:MM`, with no fraction or space. Trailing NULs are dropped. The reading is lenient in one way:
+a day past the month's end (up to 31) and hour 24 roll over into the next days (`2024-02-30T24:00:00Z` is
+2024-03-02T00:00:00Z). Minutes and seconds must be 59 or less. The offset is kept only when written with a colon.
 
 ### The date fallback
 
@@ -162,7 +167,7 @@ A photo without a date from its metadata is dated by `collection.json`'s `undate
 - `none`: undated.
 - `filename` (the default): a date in the file's name, without its extension. `2024-03-01`, `2024_03_01`,
   `2024.03.01` or `20240301`, years 1800 to 2199, optionally followed by a time after `T`, `_`, space or `-`
-  (`12:34:56`, `12.34.56`, `12-34-56` or `123456`), optionally followed by `Z` or an offset up to ±14:00. A name with
+  (`12:34:56`, `12.34.56`, `12-34-56` or `123456`), optionally followed by `Z`, `z`, or an offset `±HHMM` or `±HH:MM` with hours up to 14 and any minutes up to 59. A name with
   two different dates, or date-like text that isn't a valid date, gives no date. A date alone is midnight. The date is
   read at the name's offset, else in the library's zone. `dateSource` is `filenameDate` or `filenameDateTime`.
 - `filenameThenFileTimestamps`: as `filename`, else the file's modification time, unless it is 0 or less or later than

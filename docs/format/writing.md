@@ -6,22 +6,27 @@ versions, and never takes a missing file for an empty one.
 
 ## Write-then-rename
 
-Every file is written whole to a temporary file, flushed to disk, then renamed over its destination. A reader sees the
+Nearly every file is written whole to a temporary file, flushed to disk, then renamed over its destination (the
+exceptions are below). A reader sees the
 old file or the new one, never part of one.
 
 - The Mac app makes its temporary file in the system's temporary items folder when the library is on the startup
   disk, and otherwise at the top of `.photoflock` as `.tmp-<UUID>.<extension>` (upper-case UUID, hidden). It removes
   `.tmp-*` files there that are more than an hour old.
-- The helper always uses `.photoflock/.tmp-<UUID>.photoflock-tmp`, so a sync client can be told to skip them.
-- A file being moved aside (a lease being replaced) is renamed to `.tmp-retired-<UUID>.json`, read, then removed.
+- The helper, writing to a folder, uses `.photoflock/.tmp-<UUID>.photoflock-tmp`, so a sync client can be told to
+  skip them. Writing through Dropbox's API it makes no temporary files.
+- A file being moved aside (a lease being replaced) is renamed, read, then removed. The Mac names it
+  `.tmp-retired-<UUID>.json`; the helper `.tmp-retired-<UUID>.photoflock-tmp`.
 
 Readers skip every hidden name, so they never see a temporary file.
 
 Two operations are not write-then-rename:
 
 - **Create exclusively** (leases): created only where no file is, in one small write.
-- **Write exclusively** (numbered packs, print orders): written to a temporary file, then renamed into place only if
-  nothing is there (on macOS, `renamex_np` with `RENAME_EXCL`, else `link`).
+- **Write exclusively** (print orders): written to a temporary file, then renamed into place only if nothing is
+  there (on macOS, `renamex_np` with `RENAME_EXCL`, falling back to `link` where the file system lacks it).
+- **Numbered packs**: under the folder's lock, the Mac checks that no file has the number (taking the next one if a
+  file has), then renames the pack into place.
 
 ## Manifested folders
 
@@ -94,9 +99,10 @@ refresh interval: then it is saved again with a new `writtenAt`, which shows the
 
 A reader holding an older manifest can still read every file it lists for at least the retiring delay.
 
-Both the Mac app and the helper also hold back a save that would drop a folder to under half its rows or records,
-until the drop has lasted an hour. A tool should do the same: a drop is far more often a folder that is briefly
-unreadable than photos that are gone.
+A save that would drop a folder to under half its rows or records is held back until the drop has lasted an hour:
+by the Mac for its browse indexes (not for its facts), and by the helper for both its base layers and its digest
+lists. A tool should do the same: a drop is far more often a folder that is briefly unreadable than photos that are
+gone.
 
 ### File names
 
@@ -106,10 +112,11 @@ unreadable than photos that are gone.
   name, its entry and its revision.
 - **Numbered files** (scan result packs): `NNNNNN.<extension>`, the number in decimal, zero-padded to six digits (and
   longer past 999999). A new file takes one more than the highest number in the folder, in `files` and in `retired`.
-  Numbers are never reused. Readers order them by the number, not the name.
+  A number isn't reused while any file, entry or retired entry has it. Readers order them by the number, not the
+  name.
 
-Either way a name never names different bytes over time. A reader holding an old manifest never finds new bytes under
-a name it lists.
+Either way, a reader holding an old manifest never finds other bytes under a name it lists while the retiring delay
+keeps that name in use.
 
 ## Writer leases
 

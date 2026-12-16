@@ -10,7 +10,8 @@ Every JSON file is UTF-8. The apps write it one of two ways:
 
 Both ways:
 
-- Object keys are sorted at every level, by their code points. Every key the format uses is ASCII.
+- Object keys are sorted at every level, by their code points. The keys the format defines are ASCII; keys made
+  from data (device IDs in `missingOn`, book and card field keys) may not be.
 - `/` is not escaped, except in scan result payloads (see [facts](facts.md#payloads)), which write `\/`.
 - Non-ASCII text is written as raw UTF-8, not `\u` escapes.
 - `"` and `\` are escaped. `\n`, `\r`, `\t`, `\b` and `\f` use their short escapes. Other control characters are
@@ -18,7 +19,7 @@ Both ways:
 - A number that is a whole number is written without `.0` (`1700000000`, `-28800`).
 - Other numbers use the shortest digits that read back as the same 64-bit double. Plain decimal is used from 0.0001
   up to 2^53; outside that range an exponent of at least two digits is used (`1e-07`, `1e+16`,
-  `1.2345678901234568e+20`). Negative zero is `-0`.
+  `1.2345678901234568e+20`). The Rust writes negative zero as `-0`; not verified against the Mac app.
 - An empty array or object, when pretty, takes two lines with an empty line between: `[` newline, newline, then the
   closing bracket at the opening line's indent.
 - A value that is absent is left out. The apps never write `null` for an absent field, except where a page says so.
@@ -26,7 +27,7 @@ Both ways:
 Readers must accept any valid JSON: other spacing, key orders, escapes and number spellings all read the same. The
 spelling matters only to a writer that wants byte-identical files, which the shards' hash-based names reward. The
 `flock_format::json` module writes exactly this spelling, and `conformance/format/golden/numbers.json` pins the
-numbers.
+numbers (negative zero aside).
 
 A reader should read every number as a 64-bit double, and an integer field as a double that is a whole number. File
 sizes stay exact up to 2^53.
@@ -135,8 +136,10 @@ Copies of `library.json` and device files are not merged. Readers should use the
 
 ## The trash
 
-`trash/` keeps deleted settings files and records, so a Mac that missed the delete doesn't bring the item back, and
-so a person can recover it by hand.
+`trash/` keeps deleted settings files, records and files, so a Mac that missed the delete doesn't bring the item
+back, and so a person can recover it by hand. Besides envelopes it holds non-envelope files and folders: snapshots,
+print folders (`*.print`), and the retired `favorites/` folder. It also holds `trash/<kind>-<UUID>.json` copies: of a book's
+file, made when the book is cleared in place, and of merged conflicted copies of record files.
 
 - A deleted item's envelope moves to `trash/<path without .json, "/" replaced by "-">.json`, for example
   `trash/categories-<uuid>.json`. It keeps every key and gains the top-level keys `deletedAt` (date), `deletedBy`

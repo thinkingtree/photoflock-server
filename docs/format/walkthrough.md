@@ -40,7 +40,8 @@ their file names.
 
 The helper's photo folder holds all three of the Mac's samples (`Camera/gps.jpg`, `offset.jpg`, `clock.tiff`) at
 the sizes and hashes recorded, so it is the Mac's Archive, and the helper published under its ID. Both devices were
-seen on 2026-12-13, so both are active. See [devices](devices.md).
+seen on 2026-12-13, so both count as active until 90 days after that; read today, long after, they would be
+inactive. See [devices](devices.md).
 
 ## 3. Open a browse index
 
@@ -206,7 +207,10 @@ def envelope(path):
 
 def manifested(folder):
     """The files a manifested folder lists, each verified, as {path: bytes}."""
-    manifest = envelope(os.path.join(folder, "manifest.json"))
+    try:
+        manifest = envelope(os.path.join(folder, "manifest.json"))
+    except FileNotFoundError:
+        return {}, {}  # no manifest yet: the folder holds nothing
     if manifest["format"] > 1:
         raise ValueError("written by a newer PhotoFlock")
     if manifest.get("fresh"):
@@ -258,8 +262,10 @@ for name in sorted(os.listdir(os.path.join(root, "index"))):
         continue
     manifest, files = manifested(os.path.join("index", name))
     attributes = manifest.get("attributes", {})
-    if attributes.get("kind") != "browseIndex":
+    if attributes.get("kind") != "browseIndex" or not attributes.get("rowFormat", "").isdigit():
         continue
+    if int(attributes["rowFormat"]) > 1:
+        continue  # rows a newer PhotoFlock wrote
     print(name, attributes["role"], attributes["id"])
     for path, data in sorted(files.items()):
         if path.startswith("rows/") and path.endswith(".rows"):

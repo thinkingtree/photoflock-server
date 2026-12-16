@@ -58,7 +58,7 @@ The Mac app is the reference. Where the helper's Rust behaves differently, this 
 | Topic | Mac app | Helper (Rust) |
 |---|---|---|
 | Path order in shards | Unicode canonical order | UTF-8 byte order. Same for NFC names; for decomposed names the bytes (and file name) differ, never the meaning. |
-| Row hash fields | The cloud hash for the root's place (`dropbox` or `onedrive`) | `sha256` and `dropbox` on every hashed row. |
+| Row hash fields | `sha256`, plus the cloud hash for the root's place (`dropbox` or `onedrive`) | `sha256` and `dropbox` on every hashed row. |
 | RAW rows | Include `width` and `height` | Leave them out. |
 | Rows' rich fields | `people`, `places`, `area`, `aesthetics`, `caption`, `description`, `text`, `rating`, `favorite`, `keywords` | Never. Manifest `people` is `0`. |
 | `layer` attribute | Not written or read | Written as `base` on base layers. |
@@ -74,10 +74,8 @@ row. No row has one.
 
 ## Not verified
 
-- Whether image prints (in packs and prints files) are stored at unit length.
-- The rounding the Mac app uses when narrowing floats to float16.
-- How two Macs settle on one library ID if both create `library.json` at once (the sync client's surviving file
-  decides; there is no other rule).
+- How two Macs settle on one library ID if both create `library.json` at once. The sync client's surviving file
+  decides; the code has no other rule.
+- How the Mac app spells negative zero in JSON (the Rust writes `-0`; no golden pins it).
 - The units of a face's `yaw`, `pitch` and `roll`.
-- Whether book and card fields starting `local.` can reach the file.
 - The structure of design packs in `designs/`.

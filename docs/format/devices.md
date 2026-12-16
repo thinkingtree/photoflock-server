@@ -9,7 +9,8 @@
 | Mac device ID | 32 lowercase hex digits. Derived on the Mac, stable across reinstalls; separate per macOS user. Treat it as opaque. | The Mac. |
 | Helper device ID | A lowercase UUID. | The helper, once, kept in its own data. |
 | Category, place, person, rule IDs | UUIDs. The Mac app writes them in upper case. | Macs. |
-| Box, search, book, card, order, metadata entry IDs | Lowercase UUIDs. | Macs. |
+| Box, search, book, card, metadata entry IDs | Lowercase UUIDs. | Macs. |
+| Print order IDs | Opaque text. | The print service: taken from the ticket it issues for the order. |
 
 Rules for readers:
 
@@ -25,16 +26,18 @@ An envelope of kind `library`. It is what makes a `.photoflock` folder a library
 | Value key | Type | Meaning |
 |---|---|---|
 | `libraryID` | string, UUID | The library's ID. Names the library's browse index (`index/<libraryID>/`) and its digest lists. |
-| `archiveSamples` | array of strings, optional | Up to 5 names of top-level folders of the Archive the first Mac used, sorted. Written once, when missing. A Mac whose Archive holds none of them warns that it may be a different Archive. |
+| `archiveSamples` | array of strings, optional | Up to 5 names of non-hidden top-level folders (directories only) of the Archive of the Mac that wrote it, sorted. Written when the key is missing or empty, never refreshed otherwise; `[]` when that Mac has no Archive. A Mac whose Archive holds none of the names, in a file another Mac wrote, warns that it may be a different Archive. |
 
-The envelope's `id` is the library ID too, but some writers leave it empty: take the ID from `value.libraryID`. A
-reader must refuse a `libraryID` that isn't a UUID.
+The Mac writes its own recorded library ID as the envelope's `id`, which can differ from `value.libraryID` (and a
+hand-made file may leave it empty). Always take the ID from `value.libraryID`. A reader must refuse a `libraryID` that
+isn't a UUID.
 
 **How devices agree on the library ID.** The first Mac to share a library writes `library.json` with a new ID. Every
 device that joins later takes the ID from the file. A Mac that finds a different ID than it expected refuses to join
 ("This folder contains a different shared library"). There is no further agreement rule: if two Macs create the
-library at the same moment, the file a sync client keeps at the proper name decides. Not verified: what a Mac does
-when the ID in the file changes after it joined; the Mac app doesn't appear to reconcile it.
+library at the same moment, the file a sync client keeps at the proper name decides. After joining, a Mac keeps the
+library ID it recorded and never checks the file's ID again: if the file later names another ID, that Mac goes on
+using its own.
 
 ## `collection.json`
 
@@ -51,8 +54,9 @@ next writes the file.
 
 ## Device files: `devices/<device-id>.json`
 
-An envelope of kind `device`, `id` and `modifiedBy` the device ID. Only that device writes it. Removing an inactive Mac
-moves its file to the trash.
+An envelope of kind `device`, `id` and `modifiedBy` the device ID. Only that device writes it. The one exception is
+removal: a person can remove another Mac from the library on any Mac, which moves that Mac's device file to the trash
+(see [removing a Mac](#removing-a-mac)).
 
 | Value key | Type | Meaning |
 |---|---|---|
@@ -66,12 +70,17 @@ Readers must ignore value keys they don't know, and a device file whose envelope
 
 ### Activity
 
-- A device rewrites `seenAt` when it is missing, at least 24 hours old, or in the future, and whenever `name`,
-  `folders` or `archiveIDs` change. A helper does the same, and also when its version or connection changes.
+- A Mac rewrites `seenAt` when it is missing, at least 24 hours old, or in the future, and whenever `name`,
+  `folders` or `archiveIDs` change.
+- A helper rewrites its file when its `name`, `helper.kind`, `helper.version` or `helper.connection` differ from
+  what it would write, or when 24 hours have passed since it was last seen (the later of `seenAt` and `modifiedAt`),
+  or when the envelope's `modifiedAt` is in the future. A missing `seenAt` alone, or a `seenAt` alone in the future,
+  doesn't make it rewrite (`flock_store::devices::record_self`).
 - When a device was last seen is the later of `seenAt` and the envelope's `modifiedAt`. An older file without
   `seenAt` goes by `modifiedAt`.
-- A device not seen for **90 days** is inactive. Inactive devices don't count: their Archive IDs aren't adopted, their
-  facts aren't read, and a Mac can remove them.
+- A device not seen for **90 days** is inactive. An inactive device's Archive ID isn't adopted and its facts aren't
+  read. Other rules still count every file in `devices/`, active or not, helpers included: the
+  [missing-photo rule](settings.md#photo-records) waits for every device with a file there.
 - A Mac always counts itself active.
 
 ### `folders`
@@ -96,8 +105,10 @@ A `local` folder is written as `{"kind": "local", "path": ""}` with no samples: 
 
 Each sample is `{"path": string, "size": integer, "sha256"?: string}`: a path relative to the folder, the file's size
 in bytes, and its SHA-256 in lowercase hex when the Mac knew it. The Mac picks up to 5 top-level entries spread
-evenly through the folder's sorted listing, and follows each down (at most 6 levels, the first 50 names of each) to its
-first regular file. Nobody reads a file just to hash it for a sample.
+evenly through the folder's listing, and follows each down (at most 6 levels, the first 50 names of each) to its
+first regular file that isn't empty. Hidden names are skipped at every level, and names are sorted in the natural
+order the Mac's Finder uses (`IMG_2` before `IMG_10`, case-insensitive). Nobody reads a file just to hash it for a
+sample.
 
 **Matching samples.** A folder is the one described when most of the samples match: strictly more than half
 (`matching * 2 > total`). A folder with no samples matches any folder. A sample matches when a file at its path has its
@@ -121,7 +132,12 @@ size and, where both sides know it, its SHA-256. A cloud placeholder that hasn't
 **How Macs agree on an Archive ID.** Each Mac gathers the candidates:
 
 1. its own recorded ID, if it was recorded for the same place;
-2. the ID of every other **active** Mac whose `folders.archive` samples match this Mac's Archive folder.
+2. the ID of every other **active** Mac whose `folders.archive` description leads to this Mac's Archive folder.
+
+For step 2 the samples alone aren't enough. The Mac first locates the described folder by place: on a network share by
+its `server` (same host and share, case-insensitive) or `volumeName`, in a cloud folder by its `provider`, then by
+`path` inside it. The folder found must be this Mac's own Archive folder, and its samples must then match. A `local`
+folder never matches another Mac's.
 
 The candidate with the lowest `(since, device ID, Archive ID)`, compared in that order, wins: the oldest ID, then the
 lowest device ID. A Mac that adopts an ID keeps its maker's `since`. With no candidate, the Mac makes a new
@@ -212,6 +228,16 @@ isn't counted as a Mac. The helper keeps value keys and envelope keys it doesn't
 refuses to write over a device file at its ID that has no `helper` key. The design is in
 [connecting the apps](../connecting-apps.md).
 
+### Removing a Mac
+
+Device files are written only by their own device, with two exceptions on the Mac:
+
+- **Removing a Mac.** A person can remove another Mac from the library on any Mac. That Mac's device file moves to
+  the trash, its `facts/<id>/` folder is deleted, and, if it is inactive, its `batches/<id>.json` is deleted too. If
+  the removed Mac uses the library again, it writes its device file again.
+- **Abandoned facts.** A Mac deletes any `facts/<id>/` folder that has no device file (other than its own) and whose
+  manifest was last written 90 days ago or more.
+
 ## A helper's connection files: `helpers/<helper-id>/connect.json`
 
 An envelope of kind `helper-connect`, `id` and `modifiedBy` the helper's ID. Present only while the helper's automatic
@@ -238,7 +264,8 @@ the upper-case UUID in the name, `revision` 1, never rewritten. The month folder
 | `date` | date string | When. |
 | `folders` | array | `{"root": "library" or "archive", "path": string, "added": integer, "removed": integer}`, sorted by root then path. |
 
-Records are kept 90 days by `date` (an unreadable one, until its month ends), and empty month folders are removed.
+Records are kept 90 days by `date`. A record that can't be read is taken as dated at the end of its month folder's
+month, and the same 90 days apply. Empty month folders are removed.
 
 ## Batch claims: `batches/<device-id>.json`
 

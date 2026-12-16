@@ -86,8 +86,9 @@ wrote.
 
 ### Matching a photo to a record
 
-A Mac matches one of its photos to a record by path, size and modified second, or by Dropbox hash and size. It looks
-at devices in ascending device ID order and takes the first match.
+A Mac matches one of its photos to a record by path, size and modified second, or by Dropbox hash and size. Paths
+compare as Unicode-equivalent: a precomposed (NFC) and a decomposed (NFD) spelling of a path are the same path. It
+looks at devices in ascending device ID order and takes the first match.
 
 ## Scan result packs
 
@@ -101,10 +102,15 @@ write packs.
 - Each holds at most 8,000 records.
 - When more than 12 packs are part full, the Mac merges the run from the first part-full pack to the newest, oldest
   first so newer records win, into new full packs, numbered after all existing ones, and retires the old ones.
+- A merge also drops records whose SHA-256 is in no counting device's digest list (no photo anyone has). If any of
+  those lists is incomplete, or a device has packs but no list yet, it drops nothing.
+- A second kind of merge rewrites every pack. The Mac runs it when the library stops sharing named faces, and then
+  drops every `faces` record, and when many results are no longer wanted.
 
 ### A pack is an SQLite database
 
-A pack is an SQLite 3 database file with one table:
+A pack is an SQLite 3 database file with one table. The schema is equivalent to this DDL (the text SQLite stores in
+`sqlite_master` may be spaced differently):
 
 ```sql
 CREATE TABLE results (
@@ -170,10 +176,12 @@ Compact JSON, keys sorted, written with `/` escaped as `\/`. Absent optional key
 - `faces`: in the order the vectors follow. Each has `x`, `y`, `w`, `h` (the box, normalized to the upright photo,
   origin top left), `quality` (a number), and optional `yaw`, `pitch`, `roll` (numbers: the head's pose as the face detector reports it; units not verified).
 - `failed`: `true` with an empty `faces` when the scan failed; such a record's parameters end in `failed=os<major>`.
-- `frame` (videos only): `{"value": integer, "timescale": integer}`, the frame's time.
+- `frame` (optional): `{"value": integer, "timescale": integer}`, the time of the video frame scanned. Never on a
+  photo; a video's record may lack it (older scans), and a failed record may have it.
 - **vectors**: one face print per face, 512 [float16](encodings.md#float16-vectors) values each (1,024 bytes),
   one after another. NULL when there are no faces. A reader must check that the vectors are exactly 1,024 bytes per
-  face. The prints are unit length.
+  face. Prints are normalized to unit length as 32-bit floats before narrowing to float16, so on disk they are only
+  approximately unit length.
 - The Mac publishes `faces` records only while the library shares named faces.
 
 **`subjects`**: who and what is in the photo.
@@ -189,7 +197,8 @@ A region's `kind` is `face`, `body`, `thighs`, `lowerLegs` or `subject`. A recor
 know is skipped.
 
 **`imagePrint`**: payload `{}`. The vector is the photo's image print for text search, 512 float16 values (1,024
-bytes), from the model named in `m=`. Not verified: whether prints are stored at unit length.
+bytes), from the model named in `m=`. Normalized to unit length as 32-bit floats before narrowing, so approximately
+unit length on disk.
 
 **`aesthetics`**: `{"score": number, "utility": bool}`. Not published for RAW files.
 
@@ -211,9 +220,13 @@ A payload or vectors a reader can't decode count as no result.
 
 ### Picking a result
 
-For a photo's SHA-256, kind and parameters, take the result from the device with the lowest device ID (compared as
+For a photo's SHA-256, kind and parameters, take the record from the device with the lowest device ID (compared as
 text) that has it, and within that device from its highest-numbered pack. Skip packs that can't be read or verified.
-For faces, a failure record counts only when no device has a success.
+One record is picked per key **before** its payload is decoded: if that record turns out malformed, the result is
+missing, and another device's record for the key is not used instead.
+
+For faces, a failure record counts only when it is keyed `failed=os<major>` with the reader's own macOS major
+version, and only when no device has a success for the photo.
 
 ## Where the rest is
 
