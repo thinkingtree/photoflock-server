@@ -176,8 +176,10 @@ isn't enough: a browser signs in with proof of reading the library or the helper
   the helper, as the library's key already lets them read the Archive through it.
 - **Another browser:** a signed-in browser's **Sign in another browser** shows a six-digit code, good once for five
   minutes.
-- Five wrong log codes in a row rest log-code sign-in for a minute, and five wrong six-digit codes do the same for
-  pairing codes (and drop the current one), so neither kind shuts out the other.
+- Wrong codes are counted for each sender (an IPv4 address, an IPv6 /64): five wrong log codes in a row rest
+  log-code sign-in for a minute for that sender, and five wrong six-digit codes do the same for pairing codes, so no
+  one else on the network can shut the owner out by guessing, and neither kind shuts out the other. A pairing code is
+  also dropped after 40 wrong guesses from everyone together.
 - A browser stays signed in until it signs out or **Sign out every browser**. Its session lives in the page's own
   storage and goes as a bearer token, not as a cookie, which the browser would also send to every other service on
   the machine's address. The helper keeps only its hash, in `/data/owner.sqlite`.
@@ -203,7 +205,10 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
 - **Connecting.** The helper keeps a random key in the library, `helpers/<helper-id>/connect.json`, which every
   device that reads the library gets through Dropbox. An app proves it has the key (an HMAC over a nonce from
   `/v1/hello`; the key never crosses the network) and gets a token of its own, kept only hashed in
-  `/data/access.sqlite`. The status page lists connected apps and removes access per app.
+  `/data/access.sqlite`. The status page lists connected apps and removes access per app. Removing an app takes its
+  token, not its ability to read the library: an app that can still read the library can read the key there and
+  connect again under another device ID. To shut a device out, take away its access to the library first, then
+  remove it here and replace the connection key.
 - **The key is replaced daily** (`PHOTOFLOCK_KEY_ROTATION`). Apps already connected keep their tokens, so a
   replacement only matters for an app connecting for the first time. Its copy of `connect.json` can lag the helper's
   by however long sync takes, so the key before stays accepted for an hour (`PHOTOFLOCK_KEY_GRACE`), and an app whose

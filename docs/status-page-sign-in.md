@@ -33,8 +33,12 @@ The alternatives show why:
   else is at hand. Reading a container's log on a NAS takes the NAS's administrator.
 - **Another browser.** A signed-in browser can show a six-digit pairing code, good once for five minutes.
 
-Codes and tickets live only in memory. Wrong codes are counted per kind: five in a row rest that kind for a minute
-(and drop the current pairing code), so guessing pairing codes can't shut out the log code.
+Codes and tickets live only in memory. Wrong codes are counted per sender (an IPv4 address, or an IPv6 /64, since one
+host can send from any address in its /64) and per kind: five in a row rest that kind for a minute for that sender
+only. Someone else on the network guessing can't shut the owner out, and guessing pairing codes can't shut out the
+log code. A rest per sender alone would let someone with many addresses keep guessing a six-digit code, so a pairing
+code is also dropped after 40 wrong guesses from everyone together (odds of 1 in 25,000 at most); the owner shows a
+new one. The log code needs no such cap: at about 50 bits, it can't be guessed from any number of addresses.
 
 ## Sessions
 

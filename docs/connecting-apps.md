@@ -68,6 +68,11 @@ so:
 - **Anyone who can open the library can view the Archive** through the helper, from the LAN, a VPN, or with remote
   access on, from anywhere. That's the point of the design, and the reason the key is replaced and per-device tokens
   can be revoked.
+- **Removing an app doesn't shut out a device that can still read the library.** Removing it on the status page
+  takes its token, but device IDs are the apps' own, so a device that can still open the library reads the current
+  key from `connect.json` and enrols again under a new ID; replacing the key doesn't stop it either, since it reads
+  the new one the same way. Revoking a token is for a device that has lost the library (a phone given away, a person
+  removed from a shared folder): take away its access to the library first, then remove it and replace the key.
 - **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses new apps; apps already connected keep working
   until removed on the status page. Approving apps one by one isn't built.
 - **A key holder can enrol under another app's device ID** and replace its token (that app then enrols again). This is
