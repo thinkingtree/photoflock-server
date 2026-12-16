@@ -176,10 +176,11 @@ isn't enough: a browser signs in with proof of reading the library or the helper
   the helper, as the library's key already lets them read the Archive through it.
 - **Another browser:** a signed-in browser's **Sign in another browser** shows a six-digit code, good once for five
   minutes.
-- Wrong codes are counted for each sender (an IPv4 address, an IPv6 /64): five wrong log codes in a row rest
-  log-code sign-in for a minute for that sender, and five wrong six-digit codes do the same for pairing codes, so no
-  one else on the network can shut the owner out by guessing, and neither kind shuts out the other. A pairing code is
-  also dropped after 40 wrong guesses from everyone together.
+- Wrong codes are counted for each address: five wrong log codes rest log-code sign-in for a minute for that
+  address, and five wrong six-digit codes do the same for pairing codes, so guessing from one address doesn't shut out
+  a browser at another, and neither kind shuts out the other. A pairing code is also dropped after 40 wrong guesses
+  from everyone together, so someone guessing from many addresses can make you show a new one; the log code and an
+  app's link still sign in.
 - A browser stays signed in until it signs out or **Sign out every browser**. Its session lives in the page's own
   storage and goes as a bearer token, not as a cookie, which the browser would also send to every other service on
   the machine's address. The helper keeps only its hash, in `/data/owner.sqlite`.

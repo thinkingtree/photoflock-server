@@ -36,19 +36,6 @@ pub enum Peer {
     Key([u8; 32]),
 }
 
-/// Who an address is, for sharing out what one sender may use (handshakes, guesses at a code): an IPv4 address, or an
-/// IPv6 address's /64, since one host is given a whole /64 and can send from any address in it.
-pub fn sender(address: std::net::IpAddr) -> std::net::IpAddr {
-    use std::net::{IpAddr, Ipv6Addr};
-    match address {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !(u128::from(u64::MAX)))),
-        },
-        v4 => v4,
-    }
-}
-
 /// A request as read.
 #[derive(Clone, Debug, Default)]
 pub struct Request {

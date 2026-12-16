@@ -39,7 +39,7 @@ pub fn stable_hash(text: &str) -> u64 {
     value
 }
 
-/// Dropbox's `content_hash`: SHA-256 of the concatenated SHA-256s of each 4 MiB block (`DropboxContentHasher`).
+/// Dropbox's `content_hash`: SHA-256 of the concatenated SHA-256s of each 4 MiB block.
 #[derive(Clone)]
 pub struct DropboxContentHasher {
     overall: Sha256,
@@ -86,7 +86,7 @@ impl Default for DropboxContentHasher {
     }
 }
 
-/// SHA-256 and Dropbox's content hash of the same bytes, in one pass (`ContentHasher`).
+/// SHA-256 and Dropbox's content hash of the same bytes, in one pass.
 #[derive(Clone, Default)]
 pub struct ContentHasher {
     sha: Sha256,

@@ -163,13 +163,7 @@ impl Server {
         let body = Json::parse(&request.body).ok();
         let field = |key: &str| body.as_ref().and_then(|j| j.get(key)).and_then(Json::as_str);
         match request.path.as_str() {
-            "/api/owner/code" => match self.owner.code_sign_in(
-                field("code").unwrap_or(""),
-                request.peer.and_then(|p| match p {
-                    crate::http::Peer::Ip(ip) => Some(ip),
-                    crate::http::Peer::Key(_) => None,
-                }),
-            ) {
+            "/api/owner/code" => match self.owner.code_sign_in(field("code").unwrap_or(""), request.peer) {
                 Ok(token) => self.signed_in_as(&token),
                 Err(Refused::Wrong) => Response::text(403, "that code isn't a current one\n"),
                 Err(Refused::Resting(until)) => {

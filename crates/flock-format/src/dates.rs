@@ -61,7 +61,7 @@ pub struct Clock {
     pub offset: Option<String>,
 }
 
-/// The date fields a photo's metadata holds, as text (`CaptureDateFields`).
+/// The date fields a photo's metadata holds, as text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CaptureDateFields {
     pub original: Option<String>,
@@ -71,7 +71,7 @@ pub struct CaptureDateFields {
     pub xmp_created: Option<Clock>,
 }
 
-/// A photo's capture date as its metadata gives it (`CaptureDateReading`).
+/// A photo's capture date as its metadata gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptureDateReading {
     pub date: Option<i64>,
@@ -319,7 +319,7 @@ static SEPARATED: LazyLock<Regex> =
 static COMPACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(&(r"(?<![0-9])(?:18|19|20|21)[0-9]{2}[0-9]{2}[0-9]{2}".to_string() + TIME)).unwrap());
 static NAME_OFFSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-][0-9]{2}:?[0-9]{2}(?![0-9])").unwrap());
 
-/// A date or date-time written in a file name stem (`FilenameTimestamp`).
+/// A date or date-time written in a file name stem.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilenameTimestamp {
     pub text: String,

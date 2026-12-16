@@ -12,11 +12,14 @@
 //! Each signed-in browser holds a session token, which the page keeps in its own storage (scoped to this port, unlike
 //! a cookie, which every service on the NAS's address would be sent) and sends as a bearer token. The helper keeps
 //! only its SHA-256, in `/data/owner.sqlite`, so a copy of the file signs no one in. Codes and tickets live only in
-//! memory. Wrong codes are counted for each sender (an IPv4 address, an IPv6 /64) and each kind apart: after a few,
-//! that kind rests for a minute for that sender only, so no one on the network can shut the owner out by guessing, and
-//! guessing pairing codes never shuts out the log code. A pairing code is also dropped after a few dozen wrong guesses
-//! from everyone together, which bounds the odds of guessing six digits from many addresses.
+//! memory. Wrong codes are counted for each address and each kind apart: after a few, that kind rests for a minute for
+//! that address only, so guessing from one address doesn't shut out a browser at another, and guessing pairing codes
+//! never shuts out the log code. Addresses are whole (not grouped by IPv6 /64 as remote access's handshakes are): on a
+//! LAN every host shares one /64. A pairing code is also dropped after a few dozen wrong guesses from everyone
+//! together, which bounds the odds of guessing six digits from many addresses; the log code, about 50 bits, needs no
+//! such bound.
 
+use crate::http::Peer;
 use flock_format::hashes::sha256_hex;
 use flock_store::Clock;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -41,7 +44,8 @@ pub const FAILURES_ALLOWED: u32 = 5;
 pub const REST: i64 = 60;
 /// Wrong guesses at one pairing code, from everyone together, before it's dropped: 1 in 25,000 to guess it.
 pub const PAIRING_GUESSES: u32 = 40;
-/// Senders whose wrong guesses are kept, for each kind; past it, those not resting that guessed longest ago go.
+/// Addresses whose wrong guesses are kept, for each kind; past it, the one that guessed longest ago goes, one resting
+/// only when every one is.
 const SENDERS_KEPT: usize = 256;
 /// The log code's letters: none that look like another (no 0/O, 1/I/L).
 const LOG_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -66,7 +70,7 @@ struct Guess {
     last: i64,
 }
 
-/// Wrong guesses at one kind of code, by sender (`http::sender`; None: a sender not known).
+/// Wrong guesses at one kind of code, by address (`sender`; None: an address not known).
 #[derive(Default)]
 struct Guesses(HashMap<Option<IpAddr>, Guess>);
 
@@ -79,9 +83,8 @@ impl Guesses {
     /// Counts a wrong guess from `sender`.
     fn wrong(&mut self, sender: Option<IpAddr>, now: i64) {
         if !self.0.contains_key(&sender) && self.0.len() >= SENDERS_KEPT {
-            self.0.retain(|_, g| g.resting_until > now);
-            while self.0.len() >= SENDERS_KEPT {
-                let Some(oldest) = self.0.iter().min_by_key(|(_, g)| g.last).map(|(s, _)| *s) else { break };
+            let oldest = self.0.iter().min_by_key(|(_, g)| (g.resting_until > now, g.last)).map(|(s, _)| *s);
+            if let Some(oldest) = oldest {
                 self.0.remove(&oldest);
             }
         }
@@ -97,6 +100,14 @@ impl Guesses {
     /// A right code from `sender`: its count starts again.
     fn right(&mut self, sender: Option<IpAddr>) {
         self.0.remove(&sender);
+    }
+}
+
+/// Whom wrong guesses are counted against: the address itself, an IPv4 one written as IPv6 read as IPv4.
+fn sender(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
     }
 }
 
@@ -199,11 +210,15 @@ impl Owner {
         true
     }
 
-    /// `POST /api/owner/code`: a browser at `from` signs in with the log code or a pairing code (six digits, which no
-    /// log code is), each counted apart, for each sender.
-    pub fn code_sign_in(&self, code: &str, from: Option<IpAddr>) -> Result<String, Refused> {
+    /// `POST /api/owner/code`: a browser at `from` (the status page is served over TCP only, so always an address
+    /// outside tests) signs in with the log code or a pairing code (six digits, which no
+    /// log code is), each counted apart, for each address.
+    pub fn code_sign_in(&self, code: &str, from: Option<Peer>) -> Result<String, Refused> {
         let now = (self.clock)();
-        let sender = from.map(crate::http::sender);
+        let sender = match from {
+            Some(Peer::Ip(address)) => Some(sender(address)),
+            Some(Peer::Key(_)) | None => None,
+        };
         let given = normalize(code);
         let is_pairing = given.len() == PAIRING_DIGITS && given.bytes().all(|b| b.is_ascii_digit());
         // Each code is used up (the log's replaced) under the lock, so two browsers can't both sign in with one.
@@ -413,15 +428,26 @@ mod tests {
     fn wrong_codes_rest_only_the_sender_that_guessed() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, _) = owner("senders", now.clone());
-        let guesser: Option<IpAddr> = Some("2001:db8:1:2::5".parse().unwrap());
-        let same_host: Option<IpAddr> = Some("2001:db8:1:2:ffff::9".parse().unwrap());
-        let owner_browser: Option<IpAddr> = Some("192.0.2.7".parse().unwrap());
+        let guesser: Option<IpAddr> = Some("192.0.2.66".parse().unwrap());
+        let same_host: Option<IpAddr> = Some("::ffff:192.0.2.66".parse().unwrap());
+        let owner_browser: Option<IpAddr> = Some("2001:db8:1:2::7".parse().unwrap());
+        let lan_neighbour: Option<IpAddr> = Some("2001:db8:1:2::5".parse().unwrap());
         for _ in 0..FAILURES_ALLOWED {
-            assert_eq!(owner.code_sign_in("WRONG-GUESS", guesser), Err(Refused::Wrong));
+            assert_eq!(owner.code_sign_in("WRONG-GUESS", guesser.map(Peer::Ip)), Err(Refused::Wrong));
         }
-        assert_eq!(owner.code_sign_in(&owner.log_code_for_test(), guesser), Err(Refused::Resting(1000 + REST)));
-        assert_eq!(owner.code_sign_in(&owner.log_code_for_test(), same_host), Err(Refused::Resting(1000 + REST)), "one /64 is one sender");
-        assert!(owner.code_sign_in(&owner.log_code_for_test(), owner_browser).is_ok(), "someone else's guesses don't shut the owner out");
+        assert_eq!(owner.code_sign_in(&owner.log_code_for_test(), guesser.map(Peer::Ip)), Err(Refused::Resting(1000 + REST)));
+        assert_eq!(
+            owner.code_sign_in(&owner.log_code_for_test(), same_host.map(Peer::Ip)),
+            Err(Refused::Resting(1000 + REST)),
+            "IPv4 written as IPv6 is the same address"
+        );
+        for _ in 0..FAILURES_ALLOWED {
+            assert_eq!(owner.code_sign_in("WRONG-GUESS", lan_neighbour.map(Peer::Ip)), Err(Refused::Wrong));
+        }
+        assert!(
+            owner.code_sign_in(&owner.log_code_for_test(), owner_browser.map(Peer::Ip)).is_ok(),
+            "someone else's guesses don't shut the owner out"
+        );
     }
 
     #[test]
@@ -432,11 +458,11 @@ mod tests {
         let wrong = if code == "000000" { "000001" } else { "000000" };
         for n in 0..PAIRING_GUESSES {
             let sender: Option<IpAddr> = Some(IpAddr::from([198, 51, 100, n as u8]));
-            assert_eq!(owner.code_sign_in(wrong, sender), Err(Refused::Wrong));
+            assert_eq!(owner.code_sign_in(wrong, sender.map(Peer::Ip)), Err(Refused::Wrong));
         }
-        assert_eq!(owner.code_sign_in(&code, Some(IpAddr::from([192, 0, 2, 7]))), Err(Refused::Wrong), "dropped");
+        assert_eq!(owner.code_sign_in(&code, Some(Peer::Ip(IpAddr::from([192, 0, 2, 7])))), Err(Refused::Wrong), "dropped");
         let (code, _) = owner.new_pairing_code().unwrap();
-        assert!(owner.code_sign_in(&code, Some(IpAddr::from([198, 51, 100, 1]))).is_ok(), "a new code starts the count again");
+        assert!(owner.code_sign_in(&code, Some(Peer::Ip(IpAddr::from([198, 51, 100, 1])))).is_ok(), "a new code starts the count again");
     }
 
     #[test]
@@ -445,8 +471,26 @@ mod tests {
         let (owner, _) = owner("bounded", now.clone());
         for n in 0..(SENDERS_KEPT as u32 + 50) {
             let sender: Option<IpAddr> = Some(IpAddr::from(n.to_be_bytes()));
-            let _ = owner.code_sign_in("WRONG-GUESS", sender);
+            let _ = owner.code_sign_in("WRONG-GUESS", sender.map(Peer::Ip));
         }
         assert!(owner.codes().log_guesses.0.len() <= SENDERS_KEPT);
+    }
+
+    #[test]
+    fn a_resting_address_outlasts_a_flood_of_new_ones() {
+        let now = Arc::new(AtomicI64::new(1000));
+        let (owner, _) = owner("flood", now.clone());
+        let guesser: Option<IpAddr> = Some(IpAddr::from([203, 0, 113, 9]));
+        for _ in 0..FAILURES_ALLOWED {
+            let _ = owner.code_sign_in("WRONG-GUESS", guesser.map(Peer::Ip));
+        }
+        for n in 0..(SENDERS_KEPT as u32 * 2) {
+            now.store(1001 + i64::from(n % 50), Ordering::SeqCst);
+            let _ = owner.code_sign_in("WRONG-GUESS", Some(Peer::Ip(IpAddr::from((10u32 << 24 | n).to_be_bytes()))));
+        }
+        assert!(
+            matches!(owner.code_sign_in(&owner.log_code_for_test(), guesser.map(Peer::Ip)), Err(Refused::Resting(_))),
+            "flooding doesn't end a rest"
+        );
     }
 }

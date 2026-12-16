@@ -26,7 +26,7 @@
 
 use crate::api::Api;
 use crate::db::lock;
-use crate::http::{self, sender, Deadline, Handler, Peer, Tally};
+use crate::http::{self, Deadline, Handler, Peer, Tally};
 use flock_format::hashes::{hex, unhex};
 use flock_protocol::{Remote, REMOTE_ALPN};
 use iroh::endpoint::{presets, BindOpts, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream};
@@ -438,6 +438,19 @@ fn network(address: std::net::IpAddr) -> std::net::IpAddr {
     use std::net::{IpAddr, Ipv6Addr};
     match sender(address) {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 80) - 1))),
+        v4 => v4,
+    }
+}
+
+/// Who an address is, for sharing out handshakes: an IPv4 address, or an IPv6 address's /64, since one host is
+/// given a whole /64 and can send from any address in it.
+fn sender(address: std::net::IpAddr) -> std::net::IpAddr {
+    use std::net::{IpAddr, Ipv6Addr};
+    match address {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !(u128::from(u64::MAX)))),
+        },
         v4 => v4,
     }
 }
