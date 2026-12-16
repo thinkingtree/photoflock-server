@@ -161,6 +161,32 @@ fn the_json_says_what_the_pass_is_doing() {
     assert_eq!(library.get("browseIndex").and_then(Json::as_str), Some("saved (3 new files)"));
     assert_eq!(body.get("nextPassAt").and_then(Json::as_i64), Some(NOW + 3600));
     assert_eq!(body.get("catalogFiles").and_then(Json::as_i64), Some(10));
+
+    // A pass over the Inbox alone: its line changes, the rest of the last pass and the next pass's time stand.
+    status.inbox(Some("watched in Dropbox: /Camera Uploads".into()), Some(NOW - 10));
+    status.begin_inbox_pass(NOW);
+    let body = json(respond(&server, "GET", "/api/status", Some("192.168.1.10:8787"), None).bytes());
+    assert_eq!(body.get("progress").and_then(|p| p.get("pass")).and_then(Json::as_i64), Some(0));
+    status.finish_folders(vec![FolderFinished {
+        folder: "/Camera Uploads".into(),
+        listed: 4,
+        indexed: 4,
+        downloaded: 2,
+        base: Some("saved (1 new files)".into()),
+        note: None,
+    }]);
+    let body = json(respond(&server, "GET", "/api/status", Some("192.168.1.10:8787"), None).bytes());
+    assert!(body.get("progress").is_none());
+    for last in ["lastPass", "lastWritten"] {
+        let folders = body.get(last).and_then(|l| l.get("folders")).and_then(Json::as_array).unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].get("indexed").and_then(Json::as_i64), Some(4), "{last}");
+    }
+    assert_eq!(body.get("lastPass").and_then(|l| l.get("files")).and_then(Json::as_i64), Some(10));
+    assert_eq!(body.get("nextPassAt").and_then(Json::as_i64), Some(NOW + 3600));
+    let inbox = body.get("inbox").unwrap();
+    assert_eq!(inbox.get("text").and_then(Json::as_str), Some("watched in Dropbox: /Camera Uploads"));
+    assert_eq!(inbox.get("changedAt").and_then(Json::as_i64), Some(NOW - 10));
 }
 
 #[test]

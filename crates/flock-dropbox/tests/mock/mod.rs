@@ -1,13 +1,15 @@
 //! A small in-memory Dropbox for tests: the token endpoint and the file calls `flock-dropbox` makes, with their
 //! refusals (`path/not_found`, `path/conflict`), revisions, case-insensitive paths, paged listings, and switches to
-//! make it ask for a retry (429) or call the access token expired (401).
+//! make it ask for a retry (429) or call the access token expired (401). Folders can be watched as Dropbox's are: a
+//! cursor from `get_latest_cursor`, a long poll on the notify endpoint (no token), and `continue` with what changed;
+//! switches make a long poll ask for a backoff or reset every cursor.
 
 use flock_dropbox::client::{Client, Endpoints, Retry};
 use flock_format::json::{Json, ObjectBuilder};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct File {
@@ -47,6 +49,18 @@ pub struct State {
     pub refresh_token: String,
     /// The code `oauth2/token` takes, and the challenge it was made for (the verifier sent must match it).
     pub code: Option<(String, String)>,
+    /// Counts changes: each put or delete is logged with the count it made (`changes`), which watch cursors hold.
+    pub seq: u64,
+    /// Every change: its count and lower-case path.
+    pub changes: Vec<(u64, String)>,
+    /// Cursors made before this count are reset (`reset/`).
+    pub reset_before: u64,
+    /// The backoff (seconds) the next long poll answers with.
+    pub backoff: Option<i64>,
+    /// The longest a long poll waits here, whatever it asks for (Dropbox's are minutes).
+    pub longpoll_wait: Duration,
+    /// When each long poll was asked, and the timeout it asked for.
+    pub longpolls: Vec<(Instant, i64)>,
 }
 
 pub struct Mock {
@@ -117,7 +131,32 @@ impl State {
         }
     }
 
+    fn changed(&mut self, lower: &str) {
+        self.seq += 1;
+        let seq = self.seq;
+        self.changes.push((seq, lower.to_string()));
+    }
+
+    /// Makes every watch cursor handed out so far invalid.
+    pub fn reset_cursors(&mut self) {
+        self.seq += 1;
+        self.reset_before = self.seq;
+    }
+
+    /// Changes past `seq` inside `folder` (lower case, "" for the top), oldest first, each path once.
+    fn changed_since(&self, seq: u64, folder: &str) -> Vec<String> {
+        let prefix = format!("{folder}/");
+        let mut paths: Vec<String> = Vec::new();
+        for (_, path) in self.changes.iter().filter(|(s, p)| *s > seq && p.starts_with(&prefix)) {
+            if !paths.contains(path) {
+                paths.push(path.clone());
+            }
+        }
+        paths
+    }
+
     pub fn put(&mut self, display: &str, data: &[u8]) {
+        self.changed(&display.to_lowercase());
         self.next_rev += 1;
         self.make_folders(display);
         let modified = self.clock;
@@ -165,24 +204,30 @@ impl Mock {
         let state = Arc::new(Mutex::new(State {
             page: 1000,
             clock: 1_800_000_000,
+            longpoll_wait: Duration::from_millis(300),
             app_key: "test-app".into(),
             refresh_token: "refresh-1".into(),
             ..Default::default()
         }));
         let requests = Arc::new(AtomicUsize::new(0));
-        for _ in 0..4 {
+        for _ in 0..8 {
             let (server, state, requests) = (server.clone(), state.clone(), requests.clone());
             std::thread::spawn(move || {
                 for mut request in server.incoming_requests() {
                     requests.fetch_add(1, Ordering::SeqCst);
                     let mut body = Vec::new();
                     let _ = request.as_reader().read_to_end(&mut body);
-                    let response = handle(&state, &request, &body);
+                    let response = if request.url() == "/2/files/list_folder/longpoll" {
+                        longpoll(&state, &request, &body)
+                    } else {
+                        handle(&state, &request, &body)
+                    };
                     let _ = request.respond(response);
                 }
             });
         }
-        Mock { state, endpoints: Endpoints { api: base.clone(), content: base.clone(), authorize: format!("{base}/oauth2/authorize") }, requests }
+        let endpoints = Endpoints { api: base.clone(), content: base.clone(), authorize: format!("{base}/oauth2/authorize"), notify: base.clone() };
+        Mock { state, endpoints, requests }
     }
 
     pub fn client(&self) -> Arc<Client> {
@@ -329,6 +374,7 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                 }
                 let meta = s.meta(&path).unwrap();
                 s.files.remove(&path);
+                s.changed(&path);
                 return json_answer(200, &ObjectBuilder::new().set("metadata", meta).build());
             }
             if s.folders.contains_key(&path) {
@@ -336,6 +382,7 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                 let prefix = format!("{path}/");
                 s.files.retain(|k, _| !k.starts_with(&prefix));
                 s.folders.retain(|k, _| k != &path && !k.starts_with(&prefix));
+                s.changed(&path);
                 return json_answer(200, &ObjectBuilder::new().set("metadata", meta).build());
             }
             refusal(409, "path_lookup/not_found/")
@@ -346,6 +393,37 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                 Some(meta) => json_answer(200, &meta),
                 None => refusal(409, "path/not_found/"),
             }
+        }
+        "2/files/list_folder/get_latest_cursor" => {
+            let path = rpc().unwrap().get("path").and_then(Json::as_str).unwrap().to_lowercase();
+            if !path.is_empty() && !s.folders.contains_key(&path) {
+                return refusal(409, "path/not_found/");
+            }
+            json_answer(200, &ObjectBuilder::new().set("cursor", watch_cursor(s.seq, &path)).build())
+        }
+        "2/files/list_folder/continue" if rpc().unwrap().get("cursor").and_then(Json::as_str).is_some_and(|c| c.starts_with("watch|")) => {
+            let (seq, path) = parse_watch_cursor(rpc().unwrap().get("cursor").and_then(Json::as_str).unwrap());
+            if seq < s.reset_before {
+                return refusal(409, "reset/");
+            }
+            let entries: Vec<Json> = s
+                .changed_since(seq, &path)
+                .iter()
+                .map(|lower| {
+                    s.meta(lower).unwrap_or_else(|| {
+                        ObjectBuilder::new()
+                            .set(".tag", "deleted")
+                            .set("name", lower.rsplit('/').next().unwrap())
+                            .set("path_lower", lower.as_str())
+                            .set("path_display", lower.as_str())
+                            .build()
+                    })
+                })
+                .collect();
+            json_answer(
+                200,
+                &ObjectBuilder::new().set("entries", Json::Array(entries)).set("has_more", false).set("cursor", watch_cursor(s.seq, &path)).build(),
+            )
         }
         "2/files/list_folder" | "2/files/list_folder/continue" => {
             let arg = rpc().unwrap();
@@ -400,6 +478,53 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
             tiny_http::Response::from_data(b"null".to_vec())
         }
         _ => refusal(404, "unknown route"),
+    }
+}
+
+fn watch_cursor(seq: u64, folder: &str) -> String {
+    format!("watch|{seq}|{folder}")
+}
+
+fn parse_watch_cursor(cursor: &str) -> (u64, String) {
+    let mut parts = cursor.splitn(3, '|').skip(1);
+    (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().to_string())
+}
+
+/// `list_folder/longpoll`, on the notify endpoint: no token taken, the lock held only to look. Answers when something
+/// changed in the cursor's folder, or after the shorter of the wait asked and `longpoll_wait`.
+fn longpoll(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let arg = Json::parse(body).ok();
+    let cursor = arg.as_ref().and_then(|a| a.get("cursor")).and_then(Json::as_str).map(String::from);
+    let timeout = arg.as_ref().and_then(|a| a.get("timeout")).and_then(Json::as_i64).unwrap_or(30);
+    let wait = {
+        let mut s = state.lock().unwrap();
+        s.calls.push("2/files/list_folder/longpoll".into());
+        s.longpolls.push((Instant::now(), timeout));
+        if request.headers().iter().any(|h| h.field.equiv("Authorization")) {
+            return refusal(400, "the long poll takes no token");
+        }
+        if !(30..=480).contains(&timeout) {
+            return refusal(400, "timeout: 30 to 480");
+        }
+        s.longpoll_wait.min(Duration::from_secs(timeout as u64))
+    };
+    let Some((seq, path)) = cursor.filter(|c| c.starts_with("watch|")).map(|c| parse_watch_cursor(&c)) else {
+        return refusal(400, "not a cursor");
+    };
+    let until = Instant::now() + wait;
+    loop {
+        {
+            let mut s = state.lock().unwrap();
+            if seq < s.reset_before {
+                return refusal(409, "reset/");
+            }
+            let changes = !s.changed_since(seq, &path).is_empty();
+            if changes || Instant::now() >= until {
+                let backoff = s.backoff.take();
+                return json_answer(200, &ObjectBuilder::new().set("changes", changes).maybe("backoff", backoff).build());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

@@ -11,6 +11,7 @@ pub mod config;
 pub mod db;
 pub mod dropbox;
 pub mod http;
+pub mod inbox;
 pub mod keys;
 pub mod library;
 pub mod owner;
@@ -43,6 +44,7 @@ use std::fs;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -208,8 +210,23 @@ pub struct Helper {
     pub library: Arc<library::Library>,
     /// The Dropbox connection, when the library is in Dropbox.
     pub link: Option<Arc<dropbox::Link>>,
+    /// The Inbox's watch (`inbox.rs`), with the library in Dropbox and `PHOTOFLOCK_WATCH_INBOX` on: passes tell it
+    /// what to watch, and it tells [`Helper::wait`] when a pass over the Inbox is due. Started by
+    /// [`Helper::watch_inbox`].
+    pub inbox: Option<Arc<inbox::InboxWatch>>,
     /// The library's generation the last pass started with (`library_changed`).
     library_used: u64,
+}
+
+/// What [`Helper::wait`] waited for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    /// A full pass: the interval passed, or the library changed.
+    Pass,
+    /// A pass over these folders, which Dropbox said changed (the Inbox).
+    Folders(Vec<String>),
+    /// Asked to stop.
+    Stop,
 }
 
 /// The clock every time written is read from: the system's, or fixed with `--now` (for tests).
@@ -257,6 +274,8 @@ impl Helper {
             false => None,
         };
         let library_used = library.generation();
+        let inbox =
+            (config.uses_dropbox() && config.watch_inbox).then(|| Arc::new(inbox::InboxWatch::new(inbox::Timing::default(), clock_for(&config))));
         Ok(Helper {
             config,
             id,
@@ -270,6 +289,7 @@ impl Helper {
             thumbnails,
             library,
             link,
+            inbox,
             library_used,
         })
     }
@@ -332,15 +352,65 @@ impl Helper {
         if let Some(link) = &self.link {
             link.retry();
         }
-        // One library for the whole pass, whatever's chosen on the page meanwhile (`Library::pinned`).
+        // This pass reads the Inbox too: the changes seen so far need no pass of their own.
+        if let Some(inbox) = &self.inbox {
+            inbox.forget_changes();
+        }
         self.library_used = self.library.generation();
+        self.on_pinned(|helper, writing| helper.pass_on(writing))
+    }
+
+    /// Runs `body` with one library (`writing`: there is one) whatever's chosen on the page meanwhile
+    /// (`Library::pinned`).
+    fn on_pinned<T>(&mut self, body: impl FnOnce(&mut Self, bool) -> T) -> T {
         let pinned = self.library.pinned();
         let writing = pinned.is_some();
         let library: Arc<dyn Store> = self.library.clone();
         self.store = pinned.unwrap_or_else(|| library.clone());
-        let result = self.pass_on(writing);
+        let result = body(self, writing);
         self.store = library;
         result
+    }
+
+    /// A pass over only `folders` (the Inbox, which Dropbox said changed): each is listed, what's new downloaded
+    /// while a pass's budget lasts, and its base layer published, as a full pass does with it. The Archive, the
+    /// library's photos and thumbnails wait for the timed pass. The report has only `folders` and `problems`.
+    pub fn pass_folders(&mut self, folders: &[String]) -> Report {
+        if let Some(link) = &self.link {
+            link.retry();
+        }
+        self.status.begin_inbox_pass(self.now());
+        let mut report = Report::default();
+        self.on_pinned(|helper, writing| {
+            let mut budget = Budget::new(helper.config.dropbox_read_bytes);
+            helper.index_folders(folders, writing, &mut budget, &mut report);
+        });
+        report
+    }
+
+    /// Waits for what comes next: a full pass at `until` (or once the library changes), a pass over the Inbox once
+    /// a change there has settled, or the helper stopping.
+    pub fn wait(&self, until: Instant) -> Next {
+        loop {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Next::Stop;
+            }
+            if self.library_changed() || Instant::now() >= until {
+                return Next::Pass;
+            }
+            if let Some(folders) = self.inbox.as_ref().and_then(|inbox| inbox.due()) {
+                return Next::Folders(folders);
+            }
+            std::thread::sleep(until.saturating_duration_since(Instant::now()).min(std::time::Duration::from_millis(100)));
+        }
+    }
+
+    /// Starts watching the Inbox (`inbox.rs`), when the library is in Dropbox and the watch is on. `log` gets a line
+    /// as each folder's watch starts or stops.
+    pub fn watch_inbox(&self, log: fn(&str)) {
+        if let (Some(inbox), Some(link)) = (&self.inbox, &self.link) {
+            inbox.start(link.clone(), self.library.clone(), self.status.clone(), self.stop.clone(), log);
+        }
     }
 
     /// Whether the library changed since the last pass started (Dropbox connected or disconnected, or another folder
@@ -359,6 +429,9 @@ impl Helper {
             // The devices as they are now, for the page while the scan runs.
             if let Ok(others) = devices::others(self.store.as_ref(), &self.id) {
                 self.status.devices(self.seen(&others, None, clock()));
+                if let Some(inbox) = &self.inbox {
+                    inbox.set_targets(inbox::targets(&others, &self.config.other_folders, clock()));
+                }
             }
         }
         let pass = self.catalog.next_pass().map_err(|e| e.to_string())?;
@@ -410,14 +483,8 @@ impl Helper {
                 report.problems.extend(library.1);
                 report.library = Some(library.0);
             }
-            for folder in self.config.other_folders.clone() {
-                if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
-                }
-                let (folder, problems) = self.index_folder(&folder, writing, &mut budget);
-                report.problems.extend(problems);
-                report.folders.push(folder);
-            }
+            let folders = self.config.other_folders.clone();
+            self.index_folders(&folders, writing, &mut budget, &mut report);
             self.cloud_reads.forget_unused(clock());
             self.status.restore_progress(archive_progress);
         }
@@ -635,6 +702,18 @@ impl Helper {
         );
         let paired = if fetched.read > 0 { pairing::pair(cloud, read, rules, &from_cloud) } else { paired };
         (paired, Some(fetched))
+    }
+
+    /// Indexes each of `folders` ([`index_folder`](Self::index_folder)) into `report`, until asked to stop.
+    fn index_folders(&mut self, folders: &[String], writing: bool, budget: &mut Budget, report: &mut Report) {
+        for folder in folders {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let (folder, problems) = self.index_folder(folder, writing, budget);
+            report.problems.extend(problems);
+            report.folders.push(folder);
+        }
     }
 
     /// Indexes another folder of the library's cloud account (`Config::other_folders`, such as `/Camera Uploads`),

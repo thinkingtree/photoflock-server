@@ -17,6 +17,9 @@ pub struct Config {
     /// Other folders of the library's cloud account the phone shows beside the library (Dropbox's `/Camera Uploads`),
     /// indexed into base layers of their own, read entirely through the cloud. Empty: none.
     pub other_folders: Vec<String>,
+    /// Whether the Inbox is watched for changes in Dropbox, so a pass over it starts soon after photos arrive rather
+    /// than at the next interval (`inbox.rs`). Only with the library in Dropbox and the helper running passes.
+    pub watch_inbox: bool,
     /// How many bytes a pass may download from the cloud to read photos no folder on the NAS holds; 0 downloads none.
     pub dropbox_read_bytes: u64,
     /// The helper's own state: its identity and catalog. Never shared.
@@ -144,6 +147,7 @@ photoflock-server --health    (exits 0 when the status page answers on this mach
                  the folder holding --library when it holds more than hidden names),
                PHOTOFLOCK_OTHER_FOLDERS (Dropbox folders indexed beside the library, comma separated, default /Camera Uploads; \"off\"),
                PHOTOFLOCK_DROPBOX_READ_GB (gigabytes a pass may download to read photos no local folder holds, default 10; 0 for none),
+               PHOTOFLOCK_WATCH_INBOX (on/off, default on: with the library in Dropbox, a change in the Inbox starts a pass over it),
                PHOTOFLOCK_DROPBOX_APP_KEY (the Dropbox app the helper signs in as; it has its own by default),
                PHOTOFLOCK_REMOTE (on/off, default off: the API over iroh, for devices away from home),
                PHOTOFLOCK_REMOTE_RELAYS (relay URLs, comma separated, default https://relay.photoflock.app),
@@ -167,6 +171,7 @@ impl Config {
                 Some(list) => folders(list),
                 None => OTHER_FOLDERS.iter().map(|f| f.to_string()).collect(),
             },
+            watch_inbox: switch("PHOTOFLOCK_WATCH_INBOX", env("PHOTOFLOCK_WATCH_INBOX"), true)?,
             dropbox_read_bytes: gigabytes("PHOTOFLOCK_DROPBOX_READ_GB", env("PHOTOFLOCK_DROPBOX_READ_GB").as_deref())?,
             data: "/data".into(),
             name: env("PHOTOFLOCK_NAME").unwrap_or_else(|| "NAS".into()),

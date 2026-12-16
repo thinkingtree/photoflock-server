@@ -340,6 +340,15 @@ impl Link {
         Ok(())
     }
 
+    /// The client to watch the library's account with, while it's connected, not refused, and the library is in
+    /// place; with the connection's generation, which changes when it's connected again or ended (a watch started
+    /// with another stops).
+    pub fn watch_client(&self) -> Option<(Arc<Client>, u64)> {
+        let state = self.lock();
+        let client = state.client.clone().filter(|c| !c.is_refused() && self.library.is_ready())?;
+        Some((client, state.generation))
+    }
+
     /// For the status page: who's connected and which library, never a token. Never waits on Dropbox.
     pub fn snapshot(&self) -> Json {
         let state = self.lock();

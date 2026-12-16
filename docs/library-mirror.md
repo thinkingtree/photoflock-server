@@ -81,7 +81,8 @@ Each folder in `PHOTOFLOCK_OTHER_FOLDERS` (default `/Camera Uploads`, `off` for 
 path checked as `.photoflock` paths are, read entirely through Dropbox by the same budget and cache, and published as
 a base layer only, under the library's `.photoflock`, with the same lease and shrink rules as the others. It has no
 digest list, since no Mac pairs one with that folder. A folder Dropbox doesn't have, or a library with no cloud
-listing, is a note on the status page.
+listing, is a note on the status page. A folder that is a Mac's Inbox is also watched between passes, and passed over
+on its own soon after it changes ([dropbox.md](dropbox.md#watching-the-inbox)).
 
 The layer's ID is `folder-` and the first 16 hex digits of the SHA-256 of the folder's path in lower case, with one
 leading `/` and none trailing (`/camera uploads`). It's written at `index/<id>.base/`, its manifest has `role`
@@ -98,7 +99,8 @@ against the same literal values.
 
 ## Order within a pass
 
-The Archive (scan, publish), then the library and other folders, then the Archive's thumbnails. A failure in the
+The Archive (scan, publish), then the library and other folders, then the Archive's thumbnails. A pass started by a
+change in the Inbox does only that folder's part. A failure in the
 library's part is a note on the status page and in the log, never a failed pass; likewise a failure publishing the
 Archive no longer stops the library's part.
 

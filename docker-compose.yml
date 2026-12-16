@@ -32,6 +32,8 @@ services:
       # up to this many gigabytes a pass ("0": none), and Camera Uploads gets a base layer of its own.
       # PHOTOFLOCK_DROPBOX_READ_GB: "10"
       # PHOTOFLOCK_OTHER_FOLDERS: "/Camera Uploads"
+      # A Mac's Inbox in Dropbox that's one of those folders is watched, and passed over within seconds of new photos.
+      # PHOTOFLOCK_WATCH_INBOX: "off"
       # The library in Dropbox, read and written through Dropbox's API: connect it on the status page, signed in as
       # its owner. With no library mounted below, that's the default; with a mirror of the library mounted
       # (below), set it.

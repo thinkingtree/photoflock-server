@@ -81,6 +81,50 @@ libraries.
 The storage also carries a generation, bumped whenever it changes. The wait between passes ends when it moves, so
 connecting Dropbox, disconnecting or choosing another folder publishes within minutes rather than after the interval.
 
+## Watching the Inbox
+
+Passes run hourly; the Inbox (the folder new photos arrive in, Camera Uploads often) changes far more often than the
+rest. So between passes the helper watches that one folder through Dropbox, and passes over it soon after it changes.
+Watching every folder would cost a long poll per folder and passes over folders that rarely change; the timed pass
+covers those.
+
+**Where the Inbox is.** Each Mac records its folders in its own device file (`devices/<mac-id>.json`, `folders`, by
+role), never as an absolute path: the Archive always, and the Inbox (role `unsorted`) and Documents folder only on a
+NAS or in cloud storage, where another device could reach them. A Dropbox Inbox reads
+`{"kind": "cloud", "provider": "Dropbox", "path": "Camera Uploads", "samples": [...]}`, its path from the top of the
+Dropbox folder. A full pass reads the device files anyway; it takes the Dropbox Inboxes of active Macs that are also
+in `PHOTOFLOCK_OTHER_FOLDERS` (matched ignoring case, as Dropbox's paths do) and hands them to the watch. An Inbox the
+helper doesn't index isn't watched (a pass would read nothing new), and the status page says so. No format change: the
+helper reads what the Macs already write.
+
+**The watch.** A thread per folder takes a cursor for it as it is now (`files/list_folder/get_latest_cursor`,
+recursive), then long polls `notify.dropboxapi.com/2/files/list_folder/longpoll` with it: no access token (Dropbox
+refuses one there), a wait of 5 minutes (Dropbox takes 30 seconds to 8 minutes, and may answer up to 90 seconds late,
+so the call allows 2 minutes more). When it says something changed, `files/list_folder/continue` says what and moves
+the cursor on; a change only to hidden files (a sync client's own) starts nothing. Dropbox's `backoff` is waited out
+before the next poll, and a poll that says nothing changed sooner than a second waits out the second, so a misbehaving
+answer can't make it spin. A cursor Dropbox resets (`reset`) is taken afresh, and the folder counts as changed, since
+what changed meanwhile isn't known. Other failures wait 5 seconds, then twice as long each time, up to 5 minutes, and
+show on the status page. A supervising thread starts and stops the folders' watches as a pass finds them, and stops
+them all when Dropbox is disconnected, its token refused, or the library's folder changed (a new library's watches
+start from fresh cursors).
+
+**The pass it starts.** Changes are debounced: the pass starts once the folder has been quiet for 5 seconds, or a
+minute after the first change while uploads keep coming, so a burst of uploads is one pass. That pass is scoped to the
+folders that changed: each is listed (one recursive `list_folder`), the photos with no read of their content yet are
+downloaded and read (newest first, within a fresh `PHOTOFLOCK_DROPBOX_READ_GB` budget, kept by content hash in
+`/data/cloud.sqlite` as in a full pass), and its base layer is published under its lease. Nothing else is read: not the
+Archive, not the library's photos, no thumbnails. Its cost is one listing of the Inbox plus the new photos' bytes; the
+listing is whole rather than only what changed, because the base layer is rewritten from every row and the listing is
+small next to the downloads. The timed pass keeps its time; a full pass forgets changes seen before it starts, since
+it reads the Inbox too.
+
+The budget is per pass, so passes over the Inbox can download more in an hour than one timed pass would. That's bounded
+by what arrives: each photo's content is downloaded once.
+
+With the library in a mounted folder, or the Inbox on a NAS share or a Mac's own disk, nothing is watched and only the
+timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` runs no watch either.
+
 ## Not connected, or down
 
 - Until Dropbox is connected, passes still read the photos and make thumbnails, and write nothing to the library.
@@ -99,10 +143,14 @@ working, one without uses Dropbox, and a mount that's briefly empty stays the fo
 ## Testing
 
 `flock-dropbox` is tested against an in-memory Dropbox (`crates/flock-dropbox/tests/mock`) with its refusals,
-revisions, paging, throttling and token expiry. The end-to-end test runs a pass through that mock and checks the files
+revisions, paging, throttling and token expiry, and folder cursors with a long poll (its backoff and reset).
+`crates/photoflock-server/tests/inbox.rs` runs the Inbox's watch against it: a change there starts a pass over it once
+it settles, changes elsewhere don't, and nothing is watched with the watch off or Dropbox disconnected. The end-to-end test runs a pass through that mock and checks the files
 it writes are byte for byte those the folder backend writes (`conformance/format/rust-output/`), and nothing else.
 
 ## Not yet
 
 - Other providers. The store is behind `flock-store`'s `Store` trait, so each is one more backend.
-- Reading the library's changes with `list_folder/longpoll` or a cursor, instead of a full listing each pass.
+- Reading the library's changes with a cursor, instead of a full listing each pass. Only the Inbox is watched, and a
+  pass over it still lists it whole.
+- Watching an Inbox on a NAS share (inotify): only a Dropbox Inbox is watched.

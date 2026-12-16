@@ -1,4 +1,5 @@
-//! Dropbox's HTTP API, as much of it as a `.photoflock` folder needs: download, upload, delete, list, metadata.
+//! Dropbox's HTTP API, as much of it as a `.photoflock` folder needs: download, upload, delete, list, metadata, and
+//! watching a folder for changes (a cursor, then `list_folder/longpoll` on `notify.dropboxapi.com`).
 //!
 //! **Tokens.** The client holds the long-lived refresh token and asks for a short-lived access token when it has
 //! none or the one it has is about to run out (or Dropbox calls it expired), then retries once. A refresh Dropbox
@@ -23,6 +24,8 @@ pub struct Endpoints {
     pub content: String,
     /// The page a person signs in on: `https://www.dropbox.com/oauth2/authorize`.
     pub authorize: String,
+    /// Long polls for a folder's changes (no token sent): `https://notify.dropboxapi.com`.
+    pub notify: String,
 }
 
 impl Default for Endpoints {
@@ -31,6 +34,7 @@ impl Default for Endpoints {
             api: "https://api.dropboxapi.com".into(),
             content: "https://content.dropboxapi.com".into(),
             authorize: "https://www.dropbox.com/oauth2/authorize".into(),
+            notify: "https://notify.dropboxapi.com".into(),
         }
     }
 }
@@ -144,6 +148,21 @@ impl std::io::Write for Stoppable<'_> {
     }
 }
 
+/// What a long poll answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Poll {
+    /// Something changed past the cursor: [`Client::changes`] says what.
+    pub changes: bool,
+    /// How long Dropbox asks to wait before polling again.
+    pub backoff: Option<Duration>,
+}
+
+/// The shortest and longest wait a long poll may ask Dropbox for, in seconds.
+pub const LONGPOLL_SHORTEST: u64 = 30;
+pub const LONGPOLL_LONGEST: u64 = 480;
+/// Dropbox may answer a long poll this much later than the wait asked for; the call waits that long more.
+const LONGPOLL_JITTER: Duration = Duration::from_secs(120);
+
 /// What a download asked to stop says.
 pub const STOPPED: &str = "stopped";
 /// An access token is renewed this long before Dropbox says it runs out.
@@ -238,7 +257,9 @@ impl Answer {
             409 => {
                 let tags = self.error_tags();
                 let has = |tag: &str| tags.iter().any(|t| t == tag);
-                if has("not_found") {
+                if has("reset") {
+                    Error::Reset
+                } else if has("not_found") {
                     Error::NotFound
                 } else if has("conflict") {
                     Error::Conflict(summary)
@@ -266,6 +287,8 @@ struct Call<'a> {
     /// For a download: where a successful answer's body goes, written from the start on each attempt, rather than
     /// into memory. Its answer's `body` is then empty.
     sink: Option<Sink<'a>>,
+    /// How long the whole call may take, when not the agent's: a long poll waits for minutes by design.
+    timeout: Option<Duration>,
 }
 
 pub struct Client {
@@ -338,6 +361,8 @@ impl Client {
                 // A large photo or video takes as long as its size allows at a slow rate.
                 request =
                     request.config().timeout_global(None).timeout_recv_body(Some(sink.wait())).timeout_recv_response(Some(DOWNLOAD_WAIT)).build();
+            } else if let Some(timeout) = call.timeout {
+                request = request.config().timeout_global(Some(timeout)).build();
             }
             let response = if call.body.is_empty() && call.content_type.is_none() { request.send_empty() } else { request.send(call.body) };
             let mut response = match response {
@@ -396,6 +421,7 @@ impl Client {
             content_type: Some("application/x-www-form-urlencoded"),
             body: body.as_bytes(),
             sink: None,
+            timeout: None,
         };
         let answer = Self::send(&self.agent, self.retry, &call, None)?;
         if answer.status == 400 || answer.status == 401 {
@@ -445,6 +471,7 @@ impl Client {
             content_type: body.as_ref().map(|_| "application/json"),
             body: body.as_deref().map(str::as_bytes).unwrap_or(&[]),
             sink: None,
+            timeout: None,
         };
         let answer = self.authorized(&call)?;
         if answer.status != 200 {
@@ -464,6 +491,7 @@ impl Client {
             content_type: None,
             body: &[],
             sink: None,
+            timeout: None,
         };
         let answer = self.authorized(&call)?;
         match answer.status {
@@ -491,6 +519,7 @@ impl Client {
             content_type: None,
             body: &[],
             sink: Some(to),
+            timeout: None,
         };
         let answer = self.authorized(&call)?;
         match answer.status {
@@ -524,6 +553,7 @@ impl Client {
             content_type: Some("application/octet-stream"),
             body: data,
             sink: None,
+            timeout: None,
         };
         let answer = self.authorized(&call)?;
         if answer.status != 200 {
@@ -560,22 +590,70 @@ impl Client {
     /// Everything in the folder at `path` (and under it, when `recursive`) as Dropbox lists it, which for a recursive
     /// listing includes the folder itself; nil when there's no folder. A file at `path` is [`Error::WrongKind`].
     pub fn list(&self, path: &str, recursive: bool) -> Result<Option<Vec<Metadata>>> {
-        let arg = ObjectBuilder::new().set("path", path).set("recursive", recursive).set("include_deleted", false).set("limit", 2000).build();
-        let mut page = match self.rpc("files/list_folder", Some(&arg)) {
+        let page = match self.rpc("files/list_folder", Some(&list_arg(path, recursive))) {
             Ok(page) => page,
             Err(Error::NotFound) => return Ok(None),
             Err(e) => return Err(e),
         };
+        let (entries, _) = self.pages(page)?;
+        Ok(Some(entries.iter().filter_map(Metadata::from_json).collect()))
+    }
+
+    /// Every entry of a listing that starts with `page`, following its cursor while Dropbox has more; and the cursor
+    /// that lists what changes after.
+    fn pages(&self, mut page: Json) -> Result<(Vec<Json>, String)> {
         let mut found = Vec::new();
         loop {
             let entries = page.get("entries").and_then(Json::as_array).ok_or(Error::Malformed("list without entries".into()))?;
-            found.extend(entries.iter().filter_map(Metadata::from_json));
+            found.extend(entries.iter().cloned());
+            let cursor = page.get("cursor").and_then(Json::as_str).ok_or(Error::Malformed("a listing without a cursor".into()))?.to_string();
             if page.get("has_more").and_then(Json::as_bool) != Some(true) {
-                return Ok(Some(found));
+                return Ok((found, cursor));
             }
-            let cursor = page.get("cursor").and_then(Json::as_str).ok_or(Error::Malformed("more without a cursor".into()))?.to_string();
             page = self.rpc("files/list_folder/continue", Some(&ObjectBuilder::new().set("cursor", cursor).build()))?;
         }
+    }
+
+    /// A cursor for the folder at `path` (and under it, when `recursive`) as it is now, listing nothing: what changes
+    /// after is [`changes`](Self::changes)'. [`Error::NotFound`] when there's no folder.
+    pub fn latest_cursor(&self, path: &str, recursive: bool) -> Result<String> {
+        let answer = self.rpc("files/list_folder/get_latest_cursor", Some(&list_arg(path, recursive)))?;
+        answer.get("cursor").and_then(Json::as_str).map(String::from).ok_or(Error::Malformed("no cursor".into()))
+    }
+
+    /// What changed since `cursor`: each entry's `path_display` (files and folders added or changed, and what was
+    /// deleted), and the cursor to watch from next. [`Error::Reset`] when the cursor is no longer valid.
+    pub fn changes(&self, cursor: &str) -> Result<(Vec<String>, String)> {
+        let page = self.rpc("files/list_folder/continue", Some(&ObjectBuilder::new().set("cursor", cursor).build()))?;
+        let (entries, cursor) = self.pages(page)?;
+        let paths = entries.iter().filter_map(|e| e.get("path_display").and_then(Json::as_str).map(String::from)).collect();
+        Ok((paths, cursor))
+    }
+
+    /// Waits until something changes past `cursor` or `timeout` passes (Dropbox takes 30 to 480 seconds, and may
+    /// answer up to 90 seconds later than asked): whether something changed, and how long Dropbox asks to wait before
+    /// the next poll. Sent to `notify.dropboxapi.com` without the access token, as Dropbox asks. [`Error::Reset`] when
+    /// the cursor is no longer valid.
+    pub fn longpoll(&self, cursor: &str, timeout: Duration) -> Result<Poll> {
+        let seconds = timeout.as_secs().clamp(LONGPOLL_SHORTEST, LONGPOLL_LONGEST);
+        let body = ObjectBuilder::new().set("cursor", cursor).set("timeout", seconds as i64).build().to_compact();
+        let call = Call {
+            url: format!("{}/2/files/list_folder/longpoll", self.endpoints.notify),
+            arg: None,
+            content_type: Some("application/json"),
+            body: body.as_bytes(),
+            sink: None,
+            timeout: Some(Duration::from_secs(seconds) + LONGPOLL_JITTER),
+        };
+        let answer = Self::send(&self.agent, self.retry, &call, None)?;
+        if answer.status != 200 {
+            return Err(answer.error());
+        }
+        let json = answer.json()?;
+        Ok(Poll {
+            changes: json.get("changes").and_then(Json::as_bool).ok_or(Error::Malformed("a long poll without changes".into()))?,
+            backoff: json.get("backoff").and_then(Json::as_i64).map(|s| Duration::from_secs(s.max(0) as u64)),
+        })
     }
 
     /// The signed-in account's name and email, for the status page.
@@ -589,6 +667,11 @@ impl Client {
     pub fn revoke(&self) -> Result<()> {
         self.rpc("auth/token/revoke", None).map(|_| ())
     }
+}
+
+/// `list_folder`'s argument (and `get_latest_cursor`'s, the same): deleted entries left out.
+fn list_arg(path: &str, recursive: bool) -> Json {
+    ObjectBuilder::new().set("path", path).set("recursive", recursive).set("include_deleted", false).set("limit", 2000).build()
 }
 
 fn with_tag(json: Json, tag: &str) -> Json {
@@ -615,6 +698,7 @@ pub fn exchange_code(agent: &ureq::Agent, endpoints: &Endpoints, app_key: &str, 
         content_type: Some("application/x-www-form-urlencoded"),
         body: body.as_bytes(),
         sink: None,
+        timeout: None,
     };
     // One attempt: a code works once, so a retry after an answer lost on the way would only be refused.
     let answer = Client::send(agent, Retry { attempts: 1, ..Retry::default() }, &call, None)?;

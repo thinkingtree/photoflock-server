@@ -1,8 +1,8 @@
 //! A library's `.photoflock` folder in Dropbox, read and written through Dropbox's API: for a NAS helper that has the
 //! photos but no synced copy of the library.
 //!
-//! - [`client`]: the HTTP API (download, upload, delete, list), with the access token refreshed as it runs out and
-//!   retries when Dropbox asks for them (429, 5xx).
+//! - [`client`]: the HTTP API (download, upload, delete, list, and a folder's changes through a cursor and a long
+//!   poll), with the access token refreshed as it runs out and retries when Dropbox asks for them (429, 5xx).
 //! - [`oauth`]: connecting an account on a machine with no browser: the code flow with PKCE and no redirect, where the
 //!   person pastes the code Dropbox shows them. The app's key is public; there's no app secret.
 //! - [`store`]: `DropboxStore`, a `flock_store::Store` over a folder in Dropbox, so the helper's writers (manifested
@@ -12,7 +12,7 @@ pub mod client;
 pub mod oauth;
 pub mod store;
 
-pub use client::{Client, Endpoints, Metadata, WriteMode};
+pub use client::{Client, Endpoints, Metadata, Poll, WriteMode};
 pub use oauth::Pkce;
 pub use store::DropboxStore;
 
@@ -35,6 +35,9 @@ pub enum Error {
     Refused(u16, String),
     /// An answer that isn't what Dropbox's API says it sends.
     Malformed(String),
+    /// A folder's cursor is no longer valid (Dropbox's `reset`): take a fresh one, and read the folder again, since
+    /// changes may have been missed.
+    Reset,
 }
 
 impl fmt::Display for Error {
@@ -47,6 +50,7 @@ impl fmt::Display for Error {
             Error::Unavailable(why) => write!(f, "Dropbox unavailable: {why}"),
             Error::Refused(status, why) => write!(f, "Dropbox refused ({status}): {why}"),
             Error::Malformed(why) => write!(f, "Dropbox answered unexpectedly: {why}"),
+            Error::Reset => write!(f, "Dropbox reset the folder's cursor"),
         }
     }
 }

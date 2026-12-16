@@ -135,6 +135,7 @@ fn config(sample: &Sample, id: &str, now: i64) -> Config {
         library_photos: None,
         library_photos_setting: LibraryPhotos::Off,
         other_folders: vec![],
+        watch_inbox: false,
         dropbox_read_bytes: 0,
     }
 }

@@ -140,6 +140,8 @@ struct State {
     catalog_files: Option<i64>,
     /// When the last complete pass finished.
     indexed_at: Option<i64>,
+    /// Whether the Inbox is watched for changes, and where, or why not; and when it last changed.
+    inbox: Option<(String, Option<i64>)>,
 }
 
 /// Shared between the pass and the status server.
@@ -216,6 +218,36 @@ impl Status {
             s.catalog_files = catalog_files;
             s.next_pass_at = next_pass_at;
         });
+    }
+
+    /// Starts a pass over only the Inbox (Dropbox said it changed): no pass number, the timed pass's time unchanged.
+    pub fn begin_inbox_pass(&self, now: i64) {
+        self.with(|s| s.progress = Some(Progress { started_at: now, ..Default::default() }));
+    }
+
+    /// Finishes a pass over only some folders: their lines in the last pass are replaced (or added), and the rest of
+    /// what it says stands.
+    pub fn finish_folders(&self, folders: Vec<FolderFinished>) {
+        self.with(|s| {
+            for (last, wrote) in [(s.last.as_mut(), false), (s.last_written.as_mut(), true)] {
+                let Some(last) = last else { continue };
+                for folder in &folders {
+                    if wrote && !folder.base.as_deref().is_some_and(|b| b.starts_with("saved")) {
+                        continue;
+                    }
+                    match last.folders.iter_mut().find(|f| f.folder == folder.folder) {
+                        Some(line) => *line = folder.clone(),
+                        None => last.folders.push(folder.clone()),
+                    }
+                }
+            }
+            s.progress = None;
+        });
+    }
+
+    /// What the page says about watching the Inbox (nil says nothing), and when Dropbox last said it changed.
+    pub fn inbox(&self, text: Option<String>, changed_at: Option<i64>) {
+        self.with(|s| s.inbox = text.map(|text| (text, changed_at)));
     }
 
     pub fn problem(&self, at: i64, text: String) {
@@ -346,6 +378,10 @@ impl Status {
                 .set("devices", devices)
                 .set("problems", problems)
                 .maybe("nextPassAt", s.next_pass_at)
+                .maybe(
+                    "inbox",
+                    s.inbox.as_ref().map(|(text, changed_at)| ObjectBuilder::new().set("text", text).maybe("changedAt", *changed_at).build()),
+                )
                 .maybe("catalogFiles", s.catalog_files)
                 .maybe("indexedAt", s.indexed_at)
                 .build()

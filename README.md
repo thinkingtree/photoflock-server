@@ -39,6 +39,15 @@ Each pass (hourly by default) it:
 5. Makes a 384 px grid thumbnail for each Archive file that lacks one, kept in `/data/thumbs.sqlite` by content
    (SHA-256).
 
+Between passes, with the library in Dropbox, it watches the Inbox (the folder new photos arrive in; the apps also call
+it Unsorted) for changes, through Dropbox's long poll. A Mac records where its Inbox is in its device file; the helper
+watches those in Dropbox that it indexes anyway (`PHOTOFLOCK_OTHER_FOLDERS`, Camera Uploads by default). When photos
+arrive there, a pass over that folder alone starts a few seconds after the uploads settle: it lists the folder,
+downloads what's new (step 4's budget and cache) and publishes its base layer. The Archive, the library's photos and
+thumbnails wait for the timed pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the Mac's own
+disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status page says what's watched
+([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
+
 Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only.
 
 The library's `.photoflock` is either a folder mounted at `/library/.photoflock` (a library that lives on the same
@@ -131,6 +140,7 @@ the helper only records itself and logs that it's waiting.
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
+| | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there (one of the other folders) starts a pass over it within seconds |
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | | `/data` |
@@ -158,7 +168,8 @@ page answers (the image's `HEALTHCHECK`).
 
 A page on port 8787: what the helper is doing now (listing, reading, publishing, making thumbnails or idle), this pass's
 progress (files listed, changed files read of those to read, bytes hashed, the hashing rate and time left), the last
-pass and what it wrote to `.photoflock`, the lease, the devices in `devices/` (Macs and helpers, when each was last
+pass and what it wrote to `.photoflock`, whether the Inbox is watched for changes (and when it last changed), the
+lease, the devices in `devices/` (Macs and helpers, when each was last
 seen, how many digests each lists, which Mac records this Archive), recent problems, and the catalog's size.
 
 `GET /` is the page, `GET /api/status` the same as JSON, `GET /healthz` the health check. Those, and the page's own
@@ -283,7 +294,8 @@ limited in the helper, beneath every writer, to its own files listed above. How 
   shards are uploaded before the manifest that lists them.
 
 Apart from remote access's relays, this is the only network connection the helper makes: to `api.dropboxapi.com`,
-`content.dropboxapi.com`, and Dropbox's sign-in page in your browser. [docs/dropbox.md](docs/dropbox.md) explains the
+`content.dropboxapi.com`, `notify.dropboxapi.com` (the Inbox's long poll, which carries a folder cursor and no token),
+and Dropbox's sign-in page in your browser. [docs/dropbox.md](docs/dropbox.md) explains the
 design.
 
 ## With a Cloud Sync mirror
@@ -315,6 +327,8 @@ task can stay download-only. The helper then keeps the library's index current w
   get keys without a download), and the phone fills in from the base layer wherever the Mac's index has no row.
 - **The first pass** reads and hashes the whole mirror (at the Archive's rate, about 19 MB/s on an older Intel NAS); after
   that, only what changed. Thumbnails aren't made for the library or Camera Uploads yet.
+- **The Inbox doesn't wait for the hour.** When a Mac's Inbox is one of these folders, the helper watches it and passes
+  over it soon after photos arrive ("What a pass does", above).
 
 Never write under the mirror on the NAS, by hand or from a container. Even a download-only Cloud Sync task has been
 seen to carry changes made there up to Dropbox: when the NAS's own copy of a file differed from Dropbox's, Cloud Sync

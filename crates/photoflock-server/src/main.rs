@@ -1,7 +1,7 @@
 use photoflock_server::config::Config;
 use photoflock_server::server::{check_health, Server};
 use photoflock_server::status::{Finished, Phase};
-use photoflock_server::Helper;
+use photoflock_server::{Helper, Next};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -118,96 +118,124 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(200));
     });
+    if helper.config.interval.is_some() {
+        helper.watch_inbox(log);
+    }
+    // The first pass starts at once; then each waits for the next full pass, or a change in the Inbox.
+    let mut next = Next::Pass;
+    let mut due: Option<Instant> = None;
     loop {
-        let started = Instant::now();
-        let outcome = helper.pass();
-        // With the library changed meanwhile, the next pass is now (the wait below ends at once).
-        let next = helper.config.interval.map(|interval| helper.now() + if helper.library_changed() { 0 } else { interval as i64 });
-        let mut finished = Finished { at: helper.now(), seconds: started.elapsed().as_secs_f64(), ..Default::default() };
-        match outcome {
-            Ok(report) => {
-                for problem in &report.problems {
-                    helper.status.problem(helper.now(), problem.clone());
-                }
-                for problem in report.problems.iter().take(20) {
-                    log(&format!("problem: {problem}"));
-                }
-                let describe = |o: &Option<photoflock_server::publish::Outcome>| o.as_ref().map(|o| o.describe());
-                log(&format!(
-                    "pass: {} files ({} read, {} unchanged, {} unreadable, {} changing), {:.1} MB hashed in {:.1}s; archive {}; facts {}; browse index {}; thumbnails {}{}",
-                    report.files,
-                    report.read,
-                    report.reused,
-                    report.unreadable,
-                    report.in_flux,
-                    report.bytes_hashed as f64 / 1e6,
-                    finished.seconds,
-                    report.archive.as_deref().unwrap_or("none"),
-                    describe(&report.facts).unwrap_or_else(|| "-".into()),
-                    describe(&report.base).unwrap_or_else(|| "-".into()),
-                    report.thumbnails.as_ref().map(|t| format!("{} made, {} with none, {} forgotten", t.made, t.missing, t.forgotten)).unwrap_or_else(|| "-".into()),
-                    report.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
-                ));
-                if let Some(library) = &report.library {
-                    log(&format!(
-                        "library: {} {} files ({} read), {} photos indexed from it, {} through Dropbox ({} downloaded), {} not read yet; facts {}; browse index {}{}",
-                        library.id.as_deref().unwrap_or("-"),
-                        library.files,
-                        library.read,
-                        library.mirrored,
-                        library.from_dropbox,
-                        library.downloaded.as_ref().map_or(0, |d| d.read),
-                        library.not_read,
-                        describe(&library.facts).unwrap_or_else(|| "-".into()),
-                        describe(&library.base).unwrap_or_else(|| "-".into()),
-                        library.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
-                    ));
-                }
-                finished.files = report.files;
-                finished.read = report.read;
-                finished.complete = report.complete;
-                finished.archive = report.archive;
-                finished.facts = describe(&report.facts);
-                finished.base = describe(&report.base);
-                for folder in &report.folders {
-                    log(&format!(
-                        "{}: {} of {} photos indexed ({} downloaded); browse index {}{}",
-                        folder.folder,
-                        folder.indexed,
-                        folder.listed,
-                        folder.downloaded.as_ref().map_or(0, |d| d.read),
-                        describe(&folder.base).unwrap_or_else(|| "-".into()),
-                        folder.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
-                    ));
-                }
-                finished.library = report.library.as_ref().map(|l| l.finished());
-                finished.folders = report.folders.iter().map(|f| f.finished()).collect();
-                finished.note = report.note;
-            }
-            Err(message) => {
-                log(&format!("pass failed: {message}"));
-                helper.status.problem(helper.now(), format!("pass failed: {message}"));
-                finished.note = Some(format!("pass failed: {message}"));
-            }
+        match next {
+            Next::Stop => break,
+            Next::Pass => due = full_pass(&mut helper),
+            Next::Folders(folders) => inbox_pass(&mut helper, &folders),
         }
-        let stopping = helper.stop.load(Ordering::SeqCst);
-        helper.status.finish_pass(finished, helper.catalog.count().ok(), if stopping { None } else { next });
-        let Some(interval) = helper.config.interval else { break };
-        if stopping {
-            break;
-        }
+        let (Some(until), false) = (due, helper.stop.load(Ordering::SeqCst)) else { break };
         helper.status.phase(Phase::Idle);
-        let until = Instant::now() + Duration::from_secs(interval);
-        while Instant::now() < until && !helper.stop.load(Ordering::SeqCst) && !helper.library_changed() {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        if helper.library_changed() && !helper.stop.load(Ordering::SeqCst) {
+        next = helper.wait(until);
+        if next == Next::Pass && helper.library_changed() && !helper.stop.load(Ordering::SeqCst) {
             log("the library changed (connected or chosen on the page): passing now");
-        }
-        if helper.stop.load(Ordering::SeqCst) {
-            break;
         }
     }
     helper.status.phase(Phase::Stopping);
     log("stopped");
+}
+
+/// A pass over everything, logged and shown on the page: when the next is due, unless the helper runs one pass only.
+fn full_pass(helper: &mut Helper) -> Option<Instant> {
+    let started = Instant::now();
+    let outcome = helper.pass();
+    // With the library changed meanwhile, the next pass is now (the wait ends at once).
+    let next = helper.config.interval.map(|interval| helper.now() + if helper.library_changed() { 0 } else { interval as i64 });
+    let mut finished = Finished { at: helper.now(), seconds: started.elapsed().as_secs_f64(), ..Default::default() };
+    match outcome {
+        Ok(report) => {
+            for problem in &report.problems {
+                helper.status.problem(helper.now(), problem.clone());
+            }
+            for problem in report.problems.iter().take(20) {
+                log(&format!("problem: {problem}"));
+            }
+            let describe = |o: &Option<photoflock_server::publish::Outcome>| o.as_ref().map(|o| o.describe());
+            log(&format!(
+                "pass: {} files ({} read, {} unchanged, {} unreadable, {} changing), {:.1} MB hashed in {:.1}s; archive {}; facts {}; browse index {}; thumbnails {}{}",
+                report.files,
+                report.read,
+                report.reused,
+                report.unreadable,
+                report.in_flux,
+                report.bytes_hashed as f64 / 1e6,
+                finished.seconds,
+                report.archive.as_deref().unwrap_or("none"),
+                describe(&report.facts).unwrap_or_else(|| "-".into()),
+                describe(&report.base).unwrap_or_else(|| "-".into()),
+                report.thumbnails.as_ref().map(|t| format!("{} made, {} with none, {} forgotten", t.made, t.missing, t.forgotten)).unwrap_or_else(|| "-".into()),
+                report.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
+            ));
+            if let Some(library) = &report.library {
+                log(&format!(
+                    "library: {} {} files ({} read), {} photos indexed from it, {} through Dropbox ({} downloaded), {} not read yet; facts {}; browse index {}{}",
+                    library.id.as_deref().unwrap_or("-"),
+                    library.files,
+                    library.read,
+                    library.mirrored,
+                    library.from_dropbox,
+                    library.downloaded.as_ref().map_or(0, |d| d.read),
+                    library.not_read,
+                    describe(&library.facts).unwrap_or_else(|| "-".into()),
+                    describe(&library.base).unwrap_or_else(|| "-".into()),
+                    library.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
+                ));
+            }
+            finished.files = report.files;
+            finished.read = report.read;
+            finished.complete = report.complete;
+            finished.archive = report.archive;
+            finished.facts = describe(&report.facts);
+            finished.base = describe(&report.base);
+            log_folders(&report.folders);
+            finished.library = report.library.as_ref().map(|l| l.finished());
+            finished.folders = report.folders.iter().map(|f| f.finished()).collect();
+            finished.note = report.note;
+        }
+        Err(message) => {
+            log(&format!("pass failed: {message}"));
+            helper.status.problem(helper.now(), format!("pass failed: {message}"));
+            finished.note = Some(format!("pass failed: {message}"));
+        }
+    }
+    let stopping = helper.stop.load(Ordering::SeqCst);
+    helper.status.finish_pass(finished, helper.catalog.count().ok(), if stopping { None } else { next });
+    helper.config.interval.map(|interval| Instant::now() + Duration::from_secs(interval))
+}
+
+/// A pass over only the folders Dropbox said changed (the Inbox). The timed pass's time stands.
+fn inbox_pass(helper: &mut Helper, folders: &[String]) {
+    log(&format!("the Inbox changed in Dropbox ({}): passing over it", folders.join(", ")));
+    let started = Instant::now();
+    let report = helper.pass_folders(folders);
+    for problem in &report.problems {
+        helper.status.problem(helper.now(), problem.clone());
+    }
+    for problem in report.problems.iter().take(20) {
+        log(&format!("problem: {problem}"));
+    }
+    log_folders(&report.folders);
+    log(&format!("inbox pass: {:.1}s", started.elapsed().as_secs_f64()));
+    helper.status.finish_folders(report.folders.iter().map(|f| f.finished()).collect());
+}
+
+fn log_folders(folders: &[photoflock_server::FolderReport]) {
+    let describe = |o: &Option<photoflock_server::publish::Outcome>| o.as_ref().map(|o| o.describe());
+    for folder in folders {
+        log(&format!(
+            "{}: {} of {} photos indexed ({} downloaded); browse index {}{}",
+            folder.folder,
+            folder.indexed,
+            folder.listed,
+            folder.downloaded.as_ref().map_or(0, |d| d.read),
+            describe(&folder.base).unwrap_or_else(|| "-".into()),
+            folder.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
+        ));
+    }
 }

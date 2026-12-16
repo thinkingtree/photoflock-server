@@ -41,6 +41,9 @@ Each pass, hourly by default:
    ([library-mirror.md](library-mirror.md)).
 5. Makes grid thumbnails for the Archive.
 
+Between passes, with the library in Dropbox, it watches a Mac's Inbox there and passes over that folder alone soon
+after photos arrive ([dropbox.md](dropbox.md#watching-the-inbox)).
+
 Alongside, it serves the Archive to the apps over HTTPS on the LAN ([connecting-apps.md](connecting-apps.md)) and,
 when turned on, over iroh from anywhere ([remote-access.md](remote-access.md)). A status page shows what it's doing
 and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
@@ -91,4 +94,4 @@ and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
 
 - **A snapshot of `.photoflock` on a writable Archive**, so a NAS-only setup could start from the Archive alone.
 - **Writes through the helper**, so the Mac wouldn't need its own access to the share.
-- **Reading Dropbox's changes with a cursor** instead of a full listing each pass.
+- **Reading Dropbox's changes with a cursor** instead of a full listing each pass (only the Inbox is watched today).

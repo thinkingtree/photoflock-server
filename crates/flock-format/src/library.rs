@@ -1,5 +1,6 @@
 //! The library files the helper reads to know what it indexes: other devices' device files (`devices/<id>.json`, with
-//! their Archive IDs and folder samples) and `collection.json`'s date settings. Also the helper's own device file.
+//! their Archive IDs, where their folders are, and folder samples) and `collection.json`'s date settings. Also the
+//! helper's own device file.
 
 use crate::envelope::Envelope;
 use crate::json::{Json, ObjectBuilder};
@@ -65,7 +66,7 @@ impl RecordedArchive {
         if !is_valid_id(archive_id) {
             return None;
         }
-        let folder = envelope.value.get("folders")?.get("archive")?;
+        let folder = recorded_folder(envelope, ARCHIVE_ROLE)?;
         folder.get("kind")?.as_str()?;
         let samples = folder
             .get("samples")
@@ -84,6 +85,51 @@ impl RecordedArchive {
             })
             .unwrap_or_default();
         Some(RecordedArchive { device: envelope.id.clone(), archive_id: archive_id.into(), since, samples })
+    }
+}
+
+/// The roles a Mac's device file records folders under (`folders.<role>`). The Archive is recorded wherever it is;
+/// the Inbox (the folder new photos arrive in, which the apps also call Unsorted) only when it's on a NAS or in cloud
+/// storage, where another device could reach it.
+pub const ARCHIVE_ROLE: &str = "archive";
+pub const INBOX_ROLE: &str = "unsorted";
+
+fn recorded_folder<'a>(envelope: &'a Envelope, role: &str) -> Option<&'a Json> {
+    envelope.value.get("folders")?.get(role)
+}
+
+/// Where a device file says one of that Mac's folders is (`folders.<role>`): what kind of place (`network`, `cloud`,
+/// `external`, `local`), a cloud folder's provider (`Dropbox`), and the path inside the share or the provider's folder,
+/// `/`-separated with no leading `/` ("" at its top). Never an absolute path on that Mac.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedPlace {
+    pub kind: String,
+    pub provider: Option<String>,
+    pub path: String,
+}
+
+impl RecordedPlace {
+    /// The folder the device file records for `role`; nil without one.
+    pub fn from_device(envelope: &Envelope, role: &str) -> Option<RecordedPlace> {
+        let folder = recorded_folder(envelope, role)?;
+        Some(RecordedPlace {
+            kind: folder.get("kind")?.as_str()?.to_string(),
+            provider: folder.get("provider").and_then(Json::as_str).map(String::from),
+            path: folder.get("path").and_then(Json::as_str).unwrap_or("").to_string(),
+        })
+    }
+
+    /// The folder's path from the top of the Dropbox account (`/Camera Uploads`), when it's a Dropbox folder; nil for
+    /// anywhere else, or a path with `.` or `..` in it.
+    pub fn dropbox_path(&self) -> Option<String> {
+        if self.kind != "cloud" || self.provider.as_deref() != Some("Dropbox") {
+            return None;
+        }
+        let components: Vec<&str> = self.path.split('/').filter(|c| !c.is_empty()).collect();
+        if components.iter().any(|c| *c == "." || *c == ".." || c.contains('\0')) {
+            return None;
+        }
+        Some(crate::browse_index::normal_folder(&components.join("/")))
     }
 }
 
@@ -149,4 +195,31 @@ pub fn helper_device_envelope(
         envelope.extra = previous.extra.clone();
     }
     envelope
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(folders: &str) -> Envelope {
+        Envelope::new(DEVICE_KIND, "mac", 1, 0, "mac", Json::parse(format!(r#"{{"name":"Mac","folders":{folders}}}"#).as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn a_macs_inbox_is_read_from_its_device_file() {
+        let mac = device(
+            r#"{"unsorted":{"kind":"cloud","provider":"Dropbox","path":"Camera Uploads","samples":[]},"archive":{"kind":"network","path":"Archive"}}"#,
+        );
+        let inbox = RecordedPlace::from_device(&mac, INBOX_ROLE).unwrap();
+        assert_eq!(inbox, RecordedPlace { kind: "cloud".into(), provider: Some("Dropbox".into()), path: "Camera Uploads".into() });
+        assert_eq!(inbox.dropbox_path().as_deref(), Some("/Camera Uploads"));
+        assert_eq!(RecordedPlace::from_device(&mac, ARCHIVE_ROLE).unwrap().dropbox_path(), None, "on a NAS");
+        assert_eq!(RecordedPlace::from_device(&device("{}"), INBOX_ROLE), None);
+
+        let place = |provider: &str, path: &str| RecordedPlace { kind: "cloud".into(), provider: Some(provider.into()), path: path.into() };
+        assert_eq!(place("Dropbox", "").dropbox_path().as_deref(), Some("/"));
+        assert_eq!(place("Dropbox", "Family/Inbox/").dropbox_path().as_deref(), Some("/Family/Inbox"));
+        assert_eq!(place("iCloud Drive", "Inbox").dropbox_path(), None);
+        assert_eq!(place("Dropbox", "a/../b").dropbox_path(), None);
+    }
 }

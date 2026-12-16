@@ -62,6 +62,12 @@ function folderName(folder, capital) {
   return capital ? name[0].toUpperCase() + name.slice(1) : name;
 }
 
+// Whether the Inbox is watched for changes (with the library in Dropbox), and when it last changed.
+function inboxLine(s) {
+  if (!s.inbox) return null;
+  return ["Inbox", s.inbox.text + (s.inbox.changedAt ? ` · last change ${ago(s.inbox.changedAt, s.now)}` : "")];
+}
+
 // `sent`: the session the request for `s` carried.
 function render(s, sent) {
   $("name").textContent = s.name;
@@ -81,7 +87,7 @@ function render(s, sent) {
       ? `Listing the ${folderName(p.folder)}: ${count(p.listed)} files, ${bytes(p.listedBytes)} so far`
       : `${folderName(p.folder, true)}: ${count(p.read)} of ${count(p.toRead)} changed files read · ${bytes(p.readBytes)} of ${bytes(p.toReadBytes)}`;
     facts($("progress-facts"), [
-      ["Pass", `#${p.pass}, started ${ago(p.startedAt, s.now)}`],
+      ["Pass", p.pass ? `#${p.pass}, started ${ago(p.startedAt, s.now)}` : `the Inbox changed: started ${ago(p.startedAt, s.now)}`],
       ["Files in the folder", `${count(p.listed)} (${bytes(p.listedBytes)})`],
       ["Unchanged since last read", count(p.reused)],
       ["Hashing rate", p.bytesPerSecond ? `${bytes(p.bytesPerSecond)}/s` : "—"],
@@ -116,7 +122,8 @@ function render(s, sent) {
       f.browseIndex ? outcomeClass(f.browseIndex) : "wait",
     ]),
     ["Next pass", s.nextPassAt ? ago(s.nextPassAt, s.now) : s.progress ? "running now" : "—"],
-  ] : [["Finished", "no pass yet"]]);
+    inboxLine(s),
+  ] : [["Finished", "no pass yet"], inboxLine(s)]);
   $("last-note").hidden = !(l && l.note);
   $("last-note").textContent = (l && l.note) || "";
 

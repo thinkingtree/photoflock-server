@@ -349,3 +349,42 @@ fn tempfile() -> std::fs::File {
     let path = std::env::temp_dir().join(format!("dropbox-unused-{}", std::process::id()));
     std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap()
 }
+
+/// Watching a folder: a cursor for it as it is, a long poll (sent with no token, its wait kept within what Dropbox
+/// takes) that answers when something inside changes and not for changes elsewhere, the changes since the cursor,
+/// Dropbox's backoff passed on, and a reset cursor reported as such.
+#[test]
+fn a_folder_is_watched_through_a_cursor_and_a_long_poll() {
+    use flock_dropbox::Poll;
+    use std::time::Duration;
+    let mock = Mock::start();
+    mock.state.lock().unwrap().put("/Camera Uploads/old.jpg", b"old");
+    let client = mock.client();
+    assert_eq!(client.latest_cursor("/Nowhere", true), Err(Error::NotFound));
+    let cursor = client.latest_cursor("/Camera Uploads", true).unwrap();
+    // Nothing changed: the poll waits, then says so.
+    assert_eq!(client.longpoll(&cursor, Duration::from_secs(1)).unwrap(), Poll { changes: false, backoff: None });
+    mock.state.lock().unwrap().put("/Photos/elsewhere.jpg", b"x");
+    assert!(!client.longpoll(&cursor, Duration::from_secs(30)).unwrap().changes, "a change outside the folder");
+    {
+        let state = mock.state.lock().unwrap();
+        // Asked for 1 second: Dropbox's shortest is 30.
+        assert_eq!(state.longpolls.iter().map(|(_, t)| *t).collect::<Vec<_>>(), vec![30, 30]);
+    }
+    mock.state.lock().unwrap().put("/Camera Uploads/Sub/new.jpg", b"new");
+    mock.state.lock().unwrap().backoff = Some(2);
+    assert_eq!(client.longpoll(&cursor, Duration::from_secs(600)).unwrap(), Poll { changes: true, backoff: Some(Duration::from_secs(2)) });
+    assert_eq!(mock.state.lock().unwrap().longpolls.last().unwrap().1, 480);
+    let (changed, next) = client.changes(&cursor).unwrap();
+    assert_eq!(changed, vec!["/Camera Uploads/Sub/new.jpg"]);
+    assert!(!client.longpoll(&next, Duration::from_secs(30)).unwrap().changes, "nothing since the new cursor");
+    client.delete("/Camera Uploads/old.jpg", None).unwrap();
+    let (changed, next) = client.changes(&next).unwrap();
+    assert_eq!(changed, vec!["/camera uploads/old.jpg"], "a deleted file");
+
+    mock.state.lock().unwrap().reset_cursors();
+    assert_eq!(client.longpoll(&next, Duration::from_secs(30)), Err(Error::Reset));
+    assert_eq!(client.changes(&next), Err(Error::Reset));
+    let fresh = client.latest_cursor("/Camera Uploads", true).unwrap();
+    assert!(!client.longpoll(&fresh, Duration::from_secs(30)).unwrap().changes);
+}
