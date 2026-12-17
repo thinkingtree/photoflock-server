@@ -1,0 +1,54 @@
+{
+  "about": "FileKey (Swift) and paths::file_key / FileKeys (Rust): keys, and lookups of a path among files",
+  "keys": [
+    "2024/IMG_0001.JPG",
+    "Café/a.jpg",
+    "Café/a.jpg",
+    "Ångström.HEIC",
+    "ΟΔΟΣ/ΣΟΦΙΑ.jpg",
+    "İstanbul/x.jpg",
+    "Straße/IMG.jpg",
+    "ＡＢ.jpg",
+    "Camera Uploads/2024-01-01 12.00.00.jpg"
+  ],
+  "lookups": [
+    {
+      "files": [
+        "Photos/A.jpg"
+      ],
+      "path": "Photos/A.jpg"
+    },
+    {
+      "files": [
+        "Photos/A.jpg"
+      ],
+      "path": "photos/a.JPG"
+    },
+    {
+      "files": [
+        "Café/a.jpg"
+      ],
+      "path": "Café/A.jpg"
+    },
+    {
+      "files": [
+        "x/A.jpg",
+        "x/a.jpg"
+      ],
+      "path": "x/a.jpg"
+    },
+    {
+      "files": [
+        "x/A.jpg",
+        "x/a.jpg"
+      ],
+      "path": "X/A.JPG"
+    },
+    {
+      "files": [
+        "x/A.jpg"
+      ],
+      "path": "x/B.jpg"
+    }
+  ]
+}

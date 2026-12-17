@@ -25,9 +25,9 @@ use flock_format::browse_index::Row;
 use flock_format::digest_list::DigestRecord;
 use flock_format::hashes::hex;
 use flock_format::media_kind::{kind_of_path, path_is_ignored, MediaKind};
+use flock_format::paths::FileKeys;
 use flock_media::row::{row, FileFacts, RowRules};
 use flock_store::CloudFile;
-use std::collections::HashMap;
 
 const NANOS: i64 = 1_000_000_000;
 
@@ -110,16 +110,12 @@ pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &Ro
         }
         return paired;
     };
-    let exact: HashMap<&str, &Known> = read.iter().map(|(k, _)| (k.path.as_str(), k)).collect();
-    // Another case of a path, only where one file has it.
-    let mut folded: HashMap<String, Option<&Known>> = HashMap::new();
-    for (known, _) in read {
-        folded.entry(known.path.to_lowercase()).and_modify(|k| *k = None).or_insert(Some(known));
-    }
+    // The same file in another case or normalization, where only one file has it (`paths::FileKeys`).
+    let keys = FileKeys::new(read.iter().map(|(known, _)| known), |known| known.path.as_str());
     for file in cloud {
         let Some(kind) = media(&file.path) else { continue };
         paired.listed += 1;
-        let copy = exact.get(file.path.as_str()).copied().or_else(|| folded.get(&file.path.to_lowercase()).copied().flatten());
+        let copy = keys.get(&file.path);
         let Some(hash) = file.content_hash.as_deref() else { continue };
         if let Some(copy) = copy {
             if hash == hex(&copy.hashes.dropbox) {

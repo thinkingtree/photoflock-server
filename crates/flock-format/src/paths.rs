@@ -1,6 +1,9 @@
 //! Path text as the apps treat it: names split at their last dot, and the order shards list paths in.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use unicode_normalization::UnicodeNormalization;
 
 /// A file name's stem and extension, split at its last dot; a leading dot starts no extension (`.hidden`).
 pub fn split_name(name: &str) -> (&str, &str) {
@@ -25,6 +28,38 @@ pub fn extension(path: &str) -> &str {
 /// depend on the order; only byte-for-byte equality with the Mac's shards differs for such names.
 pub fn path_order(a: &str, b: &str) -> Ordering {
     a.cmp(b)
+}
+
+/// A path as devices compare it (`FileKey.key` in the apps; docs/format/encodings.md, "Matching a file across devices"):
+/// composed (NFC), then lower-cased by Unicode's default mapping one character at a time, as Swift's `lowercased()`
+/// does (so a final sigma stays `σ`).
+pub fn file_key(path: &str) -> String {
+    path.nfc().flat_map(char::to_lowercase).collect()
+}
+
+/// Values found by path: the exact path first, then another spelling of it (case, normalization) when only one value
+/// has that key. The twin of the apps' `FileKey.Index`.
+pub struct FileKeys<'a, T> {
+    exact: HashMap<&'a str, &'a T>,
+    /// None where two values share a key: which one is meant can't be told.
+    folded: HashMap<String, Option<&'a T>>,
+}
+
+impl<'a, T> FileKeys<'a, T> {
+    pub fn new(values: impl IntoIterator<Item = &'a T>, path: impl Fn(&'a T) -> &'a str) -> Self {
+        let mut exact = HashMap::new();
+        let mut folded: HashMap<String, Option<&'a T>> = HashMap::new();
+        for value in values {
+            let path = path(value);
+            exact.entry(path).or_insert(value);
+            folded.entry(file_key(path)).and_modify(|found| *found = None).or_insert(Some(value));
+        }
+        FileKeys { exact, folded }
+    }
+
+    pub fn get(&self, path: &str) -> Option<&'a T> {
+        self.exact.get(path).copied().or_else(|| self.folded.get(&file_key(path)).copied().flatten())
+    }
 }
 
 #[cfg(test)]

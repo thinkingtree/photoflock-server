@@ -1,0 +1,48 @@
+{
+  "found" : [
+    "Photos/A.jpg",
+    "Photos/A.jpg",
+    "Café/a.jpg",
+    "x/a.jpg",
+    null,
+    null
+  ],
+  "keys" : [
+    [
+      "2024/IMG_0001.JPG",
+      "2024/img_0001.jpg"
+    ],
+    [
+      "Café/a.jpg",
+      "café/a.jpg"
+    ],
+    [
+      "Café/a.jpg",
+      "café/a.jpg"
+    ],
+    [
+      "Ångström.HEIC",
+      "ångström.heic"
+    ],
+    [
+      "ΟΔΟΣ/ΣΟΦΙΑ.jpg",
+      "οδοσ/σοφια.jpg"
+    ],
+    [
+      "İstanbul/x.jpg",
+      "i̇stanbul/x.jpg"
+    ],
+    [
+      "Straße/IMG.jpg",
+      "straße/img.jpg"
+    ],
+    [
+      "ＡＢ.jpg",
+      "ａｂ.jpg"
+    ],
+    [
+      "Camera Uploads/2024-01-01 12.00.00.jpg",
+      "camera uploads/2024-01-01 12.00.00.jpg"
+    ]
+  ]
+}

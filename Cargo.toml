@@ -10,6 +10,7 @@ repository = "https://github.com/thinkingtree/photoflock-server"
 publish = false
 
 [workspace.dependencies]
+unicode-normalization = "0.1"
 flock-format = { path = "crates/flock-format" }
 flock-media = { path = "crates/flock-media" }
 flock-store = { path = "crates/flock-store" }

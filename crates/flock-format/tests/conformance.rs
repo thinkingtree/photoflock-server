@@ -11,7 +11,7 @@ use flock_format::hashes::{digest, hex, stable_hash, ContentHasher};
 use flock_format::json::Json;
 use flock_format::lease::Lease;
 use flock_format::manifest::Manifest;
-use flock_format::{compression, time};
+use flock_format::{compression, paths, time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -168,6 +168,24 @@ fn months_match_swift() {
     for (case, want) in cases.get("cases").unwrap().as_array().unwrap().iter().zip(expected.as_array().unwrap()) {
         let month = browse_index::month(case.get("date").and_then(Json::as_f64), case.get("offset").and_then(Json::as_i64));
         assert_eq!(month, want.as_str().unwrap(), "{case:?}");
+    }
+}
+
+#[test]
+fn file_keys_match_swift() {
+    let cases = input("file-keys.json");
+    let expected = golden_json("file-keys.json");
+    for (path, want) in cases.get("keys").unwrap().as_array().unwrap().iter().zip(expected.get("keys").unwrap().as_array().unwrap()) {
+        let path = path.as_str().unwrap();
+        let want = want.as_array().unwrap();
+        assert_eq!(want[0].as_str().unwrap(), path);
+        assert_eq!(paths::file_key(path), want[1].as_str().unwrap(), "{path:?}");
+    }
+    for (case, want) in cases.get("lookups").unwrap().as_array().unwrap().iter().zip(expected.get("found").unwrap().as_array().unwrap()) {
+        let files: Vec<String> = case.get("files").unwrap().as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+        let keys = paths::FileKeys::new(&files, |f| f.as_str());
+        let found = keys.get(case.get("path").and_then(Json::as_str).unwrap()).map(String::as_str);
+        assert_eq!(found, want.as_str(), "{case:?}");
     }
 }
 

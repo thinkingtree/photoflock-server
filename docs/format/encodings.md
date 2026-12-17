@@ -188,3 +188,17 @@ The Mac app also asks macOS about other extensions, so a Mac's index may list a 
 system and NAS software add (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `@eaDir`, `#recycle`, `#snapshot`, `@Recycle`,
 `__MACOSX` and the like) are skipped, with everything under them. A screenshot is a photo whose name starts
 `screenshot` or `screen shot`, case-insensitive.
+
+## Matching a file across devices
+
+Devices spell one file's path differently: Dropbox and the cloud services keep the case each device first wrote, macOS
+hands out decomposed names (NFD) on some volumes, and a case-sensitive SMB share can even hold two files whose names
+differ only in case. Wherever one device's path is looked up among another's (digest records, browse index rows, the
+helper pairing its catalog with the cloud's listing), the lookup is:
+
+1. the exact path, if a file has it;
+2. otherwise the path's **key**, if exactly one file has that key. Two files with one key match neither.
+
+The key is the path composed to NFC, then lower-cased by Unicode's default mapping one character at a time, with no
+locale and no context (`İ` becomes `i̇`, a final `Σ` becomes `σ`, `ß` stays). Apps: `FileKey`; helper:
+`flock_format::paths::file_key` and `FileKeys`. Golden: `file-keys.json`.
