@@ -2,7 +2,7 @@
 # Fill in the paths and the user below; see README.md for how to find them.
 services:
   photoflock-server:
-    image: ghcr.io/thinkingtree/photoflock-server:0.8.1
+    image: ghcr.io/thinkingtree/photoflock-server:0.9.0
     container_name: photoflock-server
     restart: unless-stopped
     # The DSM user that owns the shared folders (`id <user>` over SSH, or 1026:100 for the first user DSM made).
@@ -34,6 +34,13 @@ services:
       # PHOTOFLOCK_OTHER_FOLDERS: "/Camera Uploads"
       # A Mac's Inbox in Dropbox that's one of those folders is watched, and passed over within seconds of new photos.
       # PHOTOFLOCK_WATCH_INBOX: "off"
+      # Previews, larger than grid thumbnails, for the Mac's face detection and the phone away from home (README.md:
+      # "Previews"). "reuse" (the default) serves Synology Photos' own 1280 px thumbnails and stores nothing;
+      # "generate" makes 2048 px ones and keeps them in the data folder (about 0.5 MB a photo: 35 GB for 70,000
+      # photos), optionally up to a limit; "off": none.
+      # PHOTOFLOCK_PREVIEWS: "generate"
+      # PHOTOFLOCK_PREVIEW_SIZE: "2048"
+      # PHOTOFLOCK_PREVIEW_LIMIT_GB: "40"
       # The library in Dropbox, read and written through Dropbox's API: connect it on the status page, signed in as
       # its owner. With no library mounted below, that's the default; with a mirror of the library mounted
       # (below), set it.
@@ -51,8 +58,8 @@ services:
       # - /volume1/CloudSync/Dropbox/Photos:/library:ro
       # Or, for a library that lives on the NAS (no cloud): its .photoflock folder, read-write.
       # - /volume1/PhotoFlock/.photoflock:/library/.photoflock
-      # The helper's own identity, catalog, thumbnails, certificate, key and access list. Keep it: a new one rereads and
-      # rehashes every photo, and every app has to connect again.
+      # The helper's own identity, catalog, thumbnails, previews, certificate, key and access list. Keep it: a new one
+      # rereads and rehashes every photo, and every app has to connect again.
       - /volume1/docker/photoflock-server:/data
     read_only: true
     tmpfs:

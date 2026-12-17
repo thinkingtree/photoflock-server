@@ -52,6 +52,8 @@ pub struct Config {
     pub bonjour: bool,
     /// Whether passes make grid thumbnails.
     pub thumbnails: bool,
+    /// Previews (`previews.rs`): the NAS's own larger thumbnails, ones the helper makes and keeps, or none.
+    pub previews: crate::previews::Mode,
     /// Where the library's `.photoflock` is: the folder at `library`, or Dropbox through its API.
     pub library_source: LibrarySource,
     /// The Dropbox app the helper signs in as (`dropbox::DEFAULT_APP_KEY` unless `PHOTOFLOCK_DROPBOX_APP_KEY` names another).
@@ -140,6 +142,9 @@ photoflock-server --health    (exits 0 when the status page answers on this mach
                PHOTOFLOCK_AUTO_CONNECT (on/off, default on: devices that read the library may connect),
                PHOTOFLOCK_KEY_ROTATION (seconds, default 86400), PHOTOFLOCK_KEY_GRACE (seconds, default 3600),
                PHOTOFLOCK_BONJOUR (on/off, default on), PHOTOFLOCK_THUMBNAILS (on/off, default on),
+               PHOTOFLOCK_PREVIEWS (reuse, the default: serve the NAS's own larger thumbnails; generate: make and keep
+                 previews; off), PHOTOFLOCK_PREVIEW_SIZE (generate's long edge, default 2048),
+               PHOTOFLOCK_PREVIEW_LIMIT_GB (generate's most kept, whole gigabytes; unset: no limit),
                PHOTOFLOCK_LIBRARY (\"dropbox\": the library through Dropbox's API, connected on the status page;
                  \"folder\": the folder mounted at --library; unset: that folder when it holds a library, else Dropbox),
                PHOTOFLOCK_DROPBOX_LIBRARY (the library's folder in Dropbox to start with, e.g. /Photos),
@@ -202,6 +207,11 @@ impl Config {
             key_grace: seconds("PHOTOFLOCK_KEY_GRACE", env("PHOTOFLOCK_KEY_GRACE"), KEY_GRACE)?,
             bonjour: switch("PHOTOFLOCK_BONJOUR", env("PHOTOFLOCK_BONJOUR"), true)?,
             thumbnails: switch("PHOTOFLOCK_THUMBNAILS", env("PHOTOFLOCK_THUMBNAILS"), true)?,
+            previews: crate::previews::Mode::parse(
+                env("PHOTOFLOCK_PREVIEWS").as_deref(),
+                env("PHOTOFLOCK_PREVIEW_SIZE").as_deref(),
+                env("PHOTOFLOCK_PREVIEW_LIMIT_GB").as_deref(),
+            )?,
             library_source: match env("PHOTOFLOCK_LIBRARY").map(|v| v.to_ascii_lowercase()).as_deref() {
                 None | Some("auto") => LibrarySource::Auto,
                 Some("dropbox") => LibrarySource::Dropbox,

@@ -113,6 +113,15 @@ so:
   changes. Thumbnails the NAS made itself (Synology Photos' `@eaDir`) are upright already. The apps show them as sent.
 - **Batches.** Thumbnails are asked for in batches (the Mac asks for 64 at a time) with the answer framed in one
   response (`thumbnails-request.json` and `thumbnails-response.bin` in `conformance/protocol/`).
+- **Previews.** A helper whose `Hello` (and `Info`) lists `"features":["previews"]` serves previews: `POST
+  /v1/previews` with up to 16 digests (`PreviewsRequest`), answered in the same frame as thumbnails with two items
+  per digest, in order: a JSON `PreviewHeader` (`sha256`; then `width`, `height`, `originalWidth`, `originalHeight`
+  and `source`, `generated` or `nas`; or `"missing":true`), then the JPEG, empty when missing. The sizes are upright
+  pixels, so a box found in the preview maps onto the original by proportion; the original's size is left out when
+  the helper doesn't know it. Each listing entry has `preview`, the long edge of the one the helper has, absent when
+  it has none, so an app chooses without asking. A helper without the feature answers `not-found` to
+  `/v1/previews` and lists no `preview`; protocol 1 is unchanged (`hello-features.json`, `info-features.json`,
+  `listing-page-previews.json`, `previews-request.json`, `preview-header*.json`, `previews-response.bin`).
 - **Failing fast.** Small answers (info, a batch of thumbnails) get a few seconds. A helper that keeps failing is left
   alone longer each time (30 s, 2 min, 5 min); requests failing together count once, and any answer resets it. A
   cancelled request is a cancellation, not an outage.
@@ -126,4 +135,4 @@ so:
 - Using Bonjour when the helper's address changed (the apps use the device file's addresses only).
 - Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
 - Ranged reads with `If-Range`, so a file changed between two ranges isn't stitched together.
-- Thumbnails larger than 384 px.
+- Previews of the library's own photos and Camera Uploads (only the Archive's).

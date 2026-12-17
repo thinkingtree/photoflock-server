@@ -19,6 +19,8 @@ pub enum Phase {
     Publishing,
     /// Making grid thumbnails of what has none.
     Thumbnails,
+    /// Making previews of what has none, or finding the NAS's (`previews.rs`).
+    Previews,
     /// Between passes.
     Idle,
     Stopping,
@@ -32,6 +34,7 @@ impl Phase {
             Phase::Reading => "reading",
             Phase::Publishing => "publishing",
             Phase::Thumbnails => "thumbnails",
+            Phase::Previews => "previews",
             Phase::Idle => "idle",
             Phase::Stopping => "stopping",
         }
@@ -60,6 +63,8 @@ pub struct Progress {
     pub reading_since: Option<Instant>,
     pub thumbnails_to_make: usize,
     pub thumbnails_made: usize,
+    pub previews_to_make: usize,
+    pub previews_made: usize,
 }
 
 /// What a finished pass did.
@@ -142,6 +147,8 @@ struct State {
     indexed_at: Option<i64>,
     /// Whether the Inbox is watched for changes, and where, or why not; and when it last changed.
     inbox: Option<(String, Option<i64>)>,
+    /// What the previews store holds (`previews::Summary::to_json`), when previews are on.
+    previews: Option<Json>,
 }
 
 /// Whether an outcome (`Outcome::describe`) says something was written.
@@ -267,6 +274,11 @@ impl Status {
         });
     }
 
+    /// What the previews store holds now.
+    pub fn previews(&self, summary: Json) {
+        self.with(|s| s.previews = Some(summary));
+    }
+
     pub fn lease(&self, text: Option<String>) {
         self.with(|s| s.lease = text);
     }
@@ -303,6 +315,8 @@ impl Status {
                     .set("inFlux", p.in_flux as i64)
                     .set("thumbnailsToMake", p.thumbnails_to_make as i64)
                     .set("thumbnailsMade", p.thumbnails_made as i64)
+                    .set("previewsToMake", p.previews_to_make as i64)
+                    .set("previewsMade", p.previews_made as i64)
                     .maybe("bytesPerSecond", rate.map(|r| r.round()))
                     .maybe("etaSeconds", eta)
                     .build()
@@ -391,6 +405,7 @@ impl Status {
                     s.inbox.as_ref().map(|(text, changed_at)| ObjectBuilder::new().set("text", text).maybe("changedAt", *changed_at).build()),
                 )
                 .maybe("catalogFiles", s.catalog_files)
+                .maybe("previews", s.previews.clone())
                 .maybe("indexedAt", s.indexed_at)
                 .build()
         })

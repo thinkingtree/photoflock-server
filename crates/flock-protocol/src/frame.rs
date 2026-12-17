@@ -1,4 +1,4 @@
-//! Binary answers that carry many items (`/v1/thumbnails`): each item is a 4-byte big-endian length and its bytes, in
+//! Binary answers that carry many items (`/v1/thumbnails`, `/v1/previews`): each item is a 4-byte big-endian length and its bytes, in
 //! the order asked; length 0 means the helper has none for it.
 
 use crate::{ProtocolError, Result};

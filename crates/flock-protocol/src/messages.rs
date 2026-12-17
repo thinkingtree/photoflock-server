@@ -31,6 +31,16 @@ fn strings(json: &Json, key: &str) -> Result<Vec<String>> {
         .collect()
 }
 
+/// An optional list of strings: empty when absent (an older helper's message).
+fn optional_strings(json: &Json, key: &str) -> Vec<String> {
+    json.get(key).and_then(Json::as_array).map(|items| items.iter().filter_map(|i| i.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// A list of strings, or nothing when it's empty, so a message with none encodes as it did before the key existed.
+fn nonempty(list: &[String]) -> Option<Json> {
+    (!list.is_empty()).then(|| list.to_vec().into())
+}
+
 fn parse(bytes: &[u8]) -> Result<Json> {
     Json::parse(bytes).map_err(|e| ProtocolError(e.to_string()))
 }
@@ -176,12 +186,15 @@ pub struct Hello {
     pub nonce: String,
     /// Whether devices may enrol with the library key now.
     pub auto_connect: bool,
+    /// What this helper offers beyond protocol 1 (`FEATURE_PREVIEWS`); empty from an older helper.
+    pub features: Vec<String>,
 }
 
 impl Hello {
     pub fn to_json(&self) -> Json {
         ObjectBuilder::new()
             .set("autoConnect", self.auto_connect)
+            .maybe("features", nonempty(&self.features))
             .set("helper", self.helper.as_str())
             .set("name", self.name.as_str())
             .set("nonce", self.nonce.as_str())
@@ -198,6 +211,7 @@ impl Hello {
             protocol: int(&json, "protocol")?,
             nonce: string(&json, "nonce")?,
             auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
+            features: optional_strings(&json, "features"),
         })
     }
 }
@@ -405,12 +419,15 @@ pub struct Info {
     pub generation: i64,
     /// The device this token belongs to.
     pub device: String,
+    /// What this helper offers beyond protocol 1, as in `Hello`.
+    pub features: Vec<String>,
 }
 
 impl Info {
     pub fn to_json(&self) -> Json {
         ObjectBuilder::new()
             .set("device", self.device.as_str())
+            .maybe("features", nonempty(&self.features))
             .set("files", self.files)
             .set("generation", self.generation)
             .set("helper", self.helper.as_str())
@@ -429,6 +446,7 @@ impl Info {
             files: int(&json, "files")?,
             generation: int(&json, "generation")?,
             device: string(&json, "device")?,
+            features: optional_strings(&json, "features"),
         })
     }
 }
@@ -480,6 +498,9 @@ pub struct ListingEntry {
     /// EXIF orientation 1–8 (a RAW's sidecar's when it has one): how to turn the original and its previews.
     /// Thumbnails come upright.
     pub orientation: Option<u16>,
+    /// The long edge of the preview the helper has for it (`POST /v1/previews`), in pixels; nil when it has none (or,
+    /// from a helper without `FEATURE_PREVIEWS`, doesn't say).
+    pub preview: Option<u32>,
 }
 
 impl ListingEntry {
@@ -490,6 +511,7 @@ impl ListingEntry {
             .set("modified", self.modified)
             .maybe("orientation", self.orientation.map(i64::from))
             .set("path", self.path.as_str())
+            .maybe("preview", self.preview.map(i64::from))
             .set("sha256", self.sha256.as_str())
             .set("size", self.size)
             .maybe("width", self.width.map(i64::from))
@@ -506,6 +528,7 @@ impl ListingEntry {
             width: small("width"),
             height: small("height"),
             orientation: small("orientation").and_then(|o| u16::try_from(o).ok()),
+            preview: small("preview"),
         })
     }
 }
@@ -554,13 +577,146 @@ impl ThumbnailsRequest {
         ObjectBuilder::new().set("digests", self.digests.clone()).build()
     }
     pub fn decode(bytes: &[u8]) -> Result<ThumbnailsRequest> {
-        let json = parse(bytes)?;
-        let digests = strings(&json, "digests")?;
-        if digests.len() > Self::MAX || !digests.iter().all(|d| is_digest(d)) {
-            return Err(missing("digests"));
-        }
-        Ok(ThumbnailsRequest { digests })
+        Ok(ThumbnailsRequest { digests: digests(bytes, Self::MAX)? })
     }
+}
+
+/// A request's `digests`: at most `max`, each a SHA-256 in lowercase hex.
+fn digests(bytes: &[u8], max: usize) -> Result<Vec<String>> {
+    let digests = strings(&parse(bytes)?, "digests")?;
+    if digests.len() > max || !digests.iter().all(|d| is_digest(d)) {
+        return Err(missing("digests"));
+    }
+    Ok(digests)
+}
+
+/// `Hello.features`/`Info.features`: the helper serves previews (`POST /v1/previews`) and the listing says which
+/// photos have one (`ListingEntry.preview`).
+pub const FEATURE_PREVIEWS: &str = "previews";
+
+/// `POST /v1/previews`: previews by content (SHA-256), larger than grid thumbnails (up to the helper's
+/// `PHOTOFLOCK_PREVIEW_SIZE`, 2048 px by default, or the NAS's own 1280 px thumbnail), upright, with no metadata. The
+/// answer is a frame (`frame.rs`) with two items per digest, in order: its `PreviewHeader` (JSON), then the JPEG, empty
+/// when the header says there's none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewsRequest {
+    pub digests: Vec<String>,
+}
+
+impl PreviewsRequest {
+    /// The most asked for at once (a preview is up to a megabyte or so).
+    pub const MAX: usize = 16;
+
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("digests", self.digests.clone()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<PreviewsRequest> {
+        Ok(PreviewsRequest { digests: digests(bytes, Self::MAX)? })
+    }
+}
+
+/// Where a preview came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewSource {
+    /// Made by the helper from the photo (a JPEG, or a RAW's embedded JPEG).
+    Generated,
+    /// The NAS's own thumbnail (Synology Photos' `SYNOPHOTO_THUMB_XL`, 1280 px), turned upright when needed.
+    Nas,
+}
+
+impl PreviewSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PreviewSource::Generated => "generated",
+            PreviewSource::Nas => "nas",
+        }
+    }
+    pub fn parse(text: &str) -> Option<PreviewSource> {
+        [PreviewSource::Generated, PreviewSource::Nas].into_iter().find(|s| s.as_str() == text)
+    }
+}
+
+/// A preview's facts: its pixel size, and the original's upright pixel size, to map what's found in it (a face's box)
+/// onto the original by proportion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewFacts {
+    pub width: u32,
+    pub height: u32,
+    /// The original's pixel size, upright (its orientation applied); nil when the helper doesn't know it.
+    pub original_width: Option<u32>,
+    pub original_height: Option<u32>,
+    pub source: PreviewSource,
+}
+
+/// The header before each preview in `/v1/previews`' answer: the digest asked for, and the preview's facts, or none
+/// (`"missing":true`, followed by an empty item).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewHeader {
+    pub sha256: String,
+    pub preview: Option<PreviewFacts>,
+}
+
+impl PreviewHeader {
+    pub fn to_json(&self) -> Json {
+        let builder = ObjectBuilder::new();
+        match &self.preview {
+            None => builder.set("missing", true).set("sha256", self.sha256.as_str()).build(),
+            Some(p) => builder
+                .set("height", p.height as i64)
+                .maybe("originalHeight", p.original_height.map(i64::from))
+                .maybe("originalWidth", p.original_width.map(i64::from))
+                .set("sha256", self.sha256.as_str())
+                .set("source", p.source.as_str())
+                .set("width", p.width as i64)
+                .build(),
+        }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<PreviewHeader> {
+        let json = parse(bytes)?;
+        let sha256 = string(&json, "sha256")?;
+        if !is_digest(&sha256) {
+            return Err(missing("sha256"));
+        }
+        if json.get("missing").and_then(Json::as_bool) == Some(true) {
+            return Ok(PreviewHeader { sha256, preview: None });
+        }
+        let pixels = |key: &str| json.get(key).and_then(Json::as_i64).and_then(|v| u32::try_from(v).ok());
+        let source = PreviewSource::parse(&string(&json, "source")?).ok_or_else(|| missing("source"))?;
+        let preview = PreviewFacts {
+            width: pixels("width").ok_or_else(|| missing("width"))?,
+            height: pixels("height").ok_or_else(|| missing("height"))?,
+            original_width: pixels("originalWidth"),
+            original_height: pixels("originalHeight"),
+            source,
+        };
+        Ok(PreviewHeader { sha256, preview: Some(preview) })
+    }
+}
+
+/// `/v1/previews`' answer: a header and a JPEG (or an empty item) per digest asked for.
+pub fn encode_previews(previews: &[(PreviewHeader, Option<Vec<u8>>)]) -> Vec<u8> {
+    let items: Vec<Option<Vec<u8>>> =
+        previews.iter().flat_map(|(header, jpeg)| [Some(header.to_json().to_compact().into_bytes()), jpeg.clone()]).collect();
+    crate::frame::encode(&items)
+}
+
+/// Reads `/v1/previews`' answer: each header with its JPEG (nil when missing).
+pub fn decode_previews(data: &[u8]) -> Result<Vec<(PreviewHeader, Option<Vec<u8>>)>> {
+    let items = crate::frame::decode(data)?;
+    if items.len() % 2 != 0 {
+        return Err(ProtocolError("previews: a header without its item".into()));
+    }
+    items
+        .chunks(2)
+        .map(|pair| {
+            let header = PreviewHeader::decode(pair[0].as_deref().ok_or_else(|| missing("header"))?)?;
+            if header.preview.is_some() != pair[1].is_some() {
+                return Err(ProtocolError("previews: the header and its item disagree".into()));
+            }
+            Ok((header, pair[1].clone()))
+        })
+        .collect()
 }
 
 #[cfg(test)]

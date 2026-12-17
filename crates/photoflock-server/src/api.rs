@@ -1,5 +1,5 @@
 //! The API devices use, over TLS (`tls.rs`): enrolment with the library key, then, with the device's own token, the
-//! listing, grid thumbnails, RAW previews and originals. Every route only reads: nothing here can change a photo, and
+//! listing, grid thumbnails, previews (`previews.rs`), RAW previews and originals. Every route only reads: nothing here can change a photo, and
 //! a file is served only when the catalog lists it, so no request reaches anything outside the photo folder.
 
 use crate::access::Access;
@@ -7,12 +7,14 @@ use crate::catalog::Catalog;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
 use crate::keys::Keys;
 use crate::photos;
+use crate::previews::Previews;
 use crate::status::Status;
 use crate::thumbs::Thumbnails;
 use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_protocol::{
-    frame, paths, ApiError, EnrolRequest, Enrolled, ErrorCode, FileKind, Hello, Info, ListingEntry, ListingPage, ThumbnailsRequest, PROTOCOL,
+    encode_previews, frame, paths, ApiError, EnrolRequest, Enrolled, ErrorCode, FileKind, Hello, Info, ListingEntry, ListingPage, PreviewHeader,
+    PreviewsRequest, ThumbnailsRequest, FEATURE_PREVIEWS, PROTOCOL,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -22,8 +24,10 @@ use std::time::Duration;
 pub const PAGE: usize = 2000;
 /// The most asked for in one page.
 pub const PAGE_LIMIT: usize = 10_000;
-/// Previews made at once: each holds an embedded JPEG (up to `photos::PREVIEW_LIMIT`) in memory.
-const PREVIEWS_AT_ONCE: usize = 2;
+/// RAW previews made at once: each holds an embedded JPEG (up to `photos::PREVIEW_LIMIT`) in memory.
+const RAW_PREVIEWS_AT_ONCE: usize = 2;
+/// `/v1/previews` answered at once: each holds up to `PreviewsRequest::MAX` previews in memory.
+const PREVIEW_BATCHES_AT_ONCE: usize = 4;
 
 pub const LIMITS: http::Limits =
     http::Limits { connections: 32, head_deadline: Duration::from_secs(10), idle: Duration::from_secs(60), body: 64 * 1024, keep_alive: true };
@@ -34,11 +38,15 @@ pub struct Api {
     pub photos: PathBuf,
     pub catalog: Mutex<Catalog>,
     pub thumbnails: Arc<Thumbnails>,
+    /// Nil with previews off.
+    pub previews: Option<Arc<Previews>>,
     pub access: Arc<Access>,
     pub keys: Arc<Keys>,
     pub status: Arc<Status>,
-    /// Previews being made now.
-    pub previews: http::Gate,
+    /// RAW previews (`/v1/preview`) being made now.
+    pub raw_previews: http::Gate,
+    /// `/v1/previews` answers being put together now.
+    pub preview_batches: http::Gate,
     /// The status page, when it's on: an app opens it signed in (`POST /v1/console`).
     pub console: Option<Console>,
 }
@@ -95,6 +103,11 @@ pub fn is_local(peer: Peer) -> bool {
 }
 
 impl Api {
+    /// What this helper offers beyond protocol 1, for `Hello` and `Info`.
+    fn features(&self) -> Vec<String> {
+        self.previews.iter().map(|_| FEATURE_PREVIEWS.to_string()).collect()
+    }
+
     fn catalog(&self) -> std::sync::MutexGuard<'_, Catalog> {
         crate::db::lock(&self.catalog)
     }
@@ -110,6 +123,7 @@ impl Api {
                     protocol: PROTOCOL,
                     nonce,
                     auto_connect: self.keys.auto_connect,
+                    features: self.features(),
                 }
                 .to_json(),
             ),
@@ -143,6 +157,7 @@ impl Api {
             files: catalog.count().unwrap_or(0),
             generation: catalog.generation(),
             device,
+            features: self.features(),
         };
         Response::json(200, &info.to_json())
     }
@@ -170,6 +185,11 @@ impl Api {
         drop(catalog);
         // The cursor is the last file read, listed or not, so a page never repeats or skips.
         let next = (files.len() > limit).then(|| files[limit - 1].0.clone());
+        // Which have a preview, and its long edge: a device chooses between it and the original without asking.
+        let edges = match &self.previews {
+            Some(previews) => previews.edges(&files.iter().take(limit).filter_map(|(_, f)| Some(f.as_ref()?.hashes.sha256)).collect::<Vec<_>>()),
+            None => Default::default(),
+        };
         let entries: Vec<ListingEntry> = files
             .into_iter()
             .take(limit)
@@ -183,6 +203,7 @@ impl Api {
                     width: file.facts.width,
                     height: file.facts.height,
                     orientation: file.facts.orientation,
+                    preview: edges.get(&file.hashes.sha256).copied(),
                     path: file.path,
                 })
             })
@@ -196,6 +217,28 @@ impl Api {
         };
         let items: Vec<Option<Vec<u8>>> = asked.digests.iter().map(|d| digest(d).and_then(|d| self.thumbnails.get(&d))).collect();
         Response::new(200, "application/octet-stream", frame::encode(&items))
+    }
+
+    /// Previews by content: a header and the JPEG (or an empty item) for each digest, in order.
+    fn previews(&self, request: &Request) -> Response {
+        let Some(previews) = &self.previews else { return error(ErrorCode::NotFound, "previews are off on this helper") };
+        let Ok(asked) = PreviewsRequest::decode(&request.body) else {
+            return error(ErrorCode::BadRequest, &format!("not a previews request (at most {} SHA-256 digests)", PreviewsRequest::MAX));
+        };
+        let Some(_pass) = self.preview_batches.enter() else {
+            return error(ErrorCode::Busy, "sending other previews: try again shortly").with("Retry-After", "1");
+        };
+        let now = flock_format::time::now();
+        let answer: Vec<(PreviewHeader, Option<Vec<u8>>)> = asked
+            .digests
+            .into_iter()
+            .map(|sha256| {
+                let served = digest(&sha256).and_then(|d| previews.get(&d, now));
+                let preview = served.as_ref().map(|s| s.facts);
+                (PreviewHeader { sha256, preview }, served.map(|s| s.jpeg))
+            })
+            .collect();
+        Response::new(200, "application/octet-stream", encode_previews(&answer))
     }
 
     /// The file a request names, if the catalog lists it and it's a plain file inside the photo folder, with its
@@ -245,7 +288,7 @@ impl Api {
         if kind_of_path(&path) != Some(MediaKind::Raw) {
             return error(ErrorCode::NotFound, "no preview: fetch the original");
         }
-        let Some(_pass) = self.previews.enter() else {
+        let Some(_pass) = self.raw_previews.enter() else {
             return error(ErrorCode::Busy, "making other previews: try again shortly").with("Retry-After", "1");
         };
         let preview = flock_media::thumbnail::preview(&file, photos::PREVIEW_LIMIT);
@@ -277,7 +320,9 @@ impl Api {
         }
         let route = matches!(
             (method, path),
-            ("GET", paths::INFO | paths::LISTING | paths::PREVIEW) | ("GET" | "HEAD", paths::ORIGINAL) | ("POST", paths::THUMBNAILS | paths::CONSOLE)
+            ("GET", paths::INFO | paths::LISTING | paths::PREVIEW)
+                | ("GET" | "HEAD", paths::ORIGINAL)
+                | ("POST", paths::THUMBNAILS | paths::PREVIEWS | paths::CONSOLE)
         );
         if !route {
             return error(ErrorCode::NotFound, "no such route");
@@ -290,6 +335,7 @@ impl Api {
             paths::INFO => self.info(known),
             paths::LISTING => self.listing(request),
             paths::THUMBNAILS => self.thumbnails(request),
+            paths::PREVIEWS => self.previews(request),
             paths::PREVIEW => self.preview(request),
             // The status page is on the LAN only: its sign-in link is no use over iroh.
             paths::CONSOLE if matches!(request.peer, Some(Peer::Key(_))) => {
@@ -359,10 +405,12 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         photos: config.photos.clone(),
         catalog: std::sync::Mutex::new(catalog),
         thumbnails,
+        previews: helper.previews.clone(),
         access: access.clone(),
         keys: keys.clone(),
         status: helper.status.clone(),
-        previews: http::Gate::new(PREVIEWS_AT_ONCE),
+        raw_previews: http::Gate::new(RAW_PREVIEWS_AT_ONCE),
+        preview_batches: http::Gate::new(PREVIEW_BATCHES_AT_ONCE),
         console,
     });
     let bound = start(api.clone(), identity.config.clone(), address).map_err(|e| format!("{address}: {e}"))?;

@@ -110,6 +110,31 @@ fn the_json_says_what_the_pass_is_doing() {
     assert_eq!(body.get("devices").and_then(Json::as_array).map(Vec::len), Some(1));
     assert_eq!(body.get("devices").unwrap().as_array().unwrap()[0].get("digests").and_then(Json::as_i64), Some(42));
     assert_eq!(body.get("problems").unwrap().as_array().unwrap()[0].get("text").and_then(Json::as_str), Some("Camera/x.jpg: Permission denied"));
+    assert!(body.get("previews").is_none(), "previews off: nothing said");
+
+    // Previews: the mode, what the store holds, and why photos have none; the phase's progress.
+    let summary = photoflock_server::previews::Summary {
+        generated: 5,
+        nas: 3,
+        bytes: 2_500_000,
+        missing: vec![("format".into(), 2), ("no-nas-thumbnail".into(), 1)],
+        held_out: 1,
+    };
+    status.previews(summary.to_json(photoflock_server::previews::Mode::Generate { edge: 2048, limit: Some(1 << 30) }));
+    status.phase(Phase::Previews);
+    status.progress(|p| {
+        p.previews_to_make = 9;
+        p.previews_made = 4;
+    });
+    let body = json(respond(&server, "GET", "/api/status", Some("192.168.1.10:8787"), None).bytes());
+    assert_eq!(body.get("phase").and_then(Json::as_str), Some("previews"));
+    let progress = body.get("progress").unwrap();
+    assert_eq!((progress.get("previewsToMake").and_then(Json::as_i64), progress.get("previewsMade").and_then(Json::as_i64)), (Some(9), Some(4)));
+    let previews = body.get("previews").unwrap();
+    assert_eq!(
+        previews.to_compact(),
+        r#"{"bytes":2500000,"edge":2048,"generated":5,"heldOut":1,"limitBytes":1073741824,"missing":{"format":2,"no-nas-thumbnail":1},"mode":"generate","nas":3}"#
+    );
 
     // A finished pass: progress gone, the last pass and what it wrote kept.
     status.finish_pass(

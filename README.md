@@ -7,7 +7,7 @@ PhotoFlock apps, on the LAN and, optionally, away from home. No face detection, 
 Today it runs in a container on a NAS, and a Synology (Container Manager) is the documented target. The daemon itself
 isn't tied to a NAS: the same binary is meant to run natively on a Mac or Windows PC later.
 
-Version 0.8.1. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
+Version 0.9.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
 are in [`docs/`](docs/README.md).
 
 The `.photoflock` library format is documented in full in [`docs/format/`](docs/format/README.md): every file the
@@ -38,6 +38,9 @@ Each pass (hourly by default) it:
    lacks, and other Dropbox folders such as Camera Uploads, are read through Dropbox's API within a budget per pass.
 5. Makes a 384 px grid thumbnail for each Archive file that lacks one, kept in `/data/thumbs.sqlite` by content
    (SHA-256).
+6. Then, at a lower priority, decides each Archive photo's preview (`PHOTOFLOCK_PREVIEWS`, "Previews" below): finds
+   the NAS's own larger thumbnail, or makes one and keeps it. This phase gives way to a pass over the Inbox and to the
+   next pass after 30 minutes, which goes on where it stopped.
 
 Between passes, with the library in Dropbox, it watches the Inbox (the folder new photos arrive in; the apps also call
 it Unsorted) for changes, through Dropbox's long poll. A Mac records where its Inbox is in its device file; the helper
@@ -83,8 +86,8 @@ apps, not in this repository).
 cargo test --workspace                      # includes the conformance and protocol goldens
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-docker buildx build --platform linux/amd64 -t photoflock-server:0.8.1 --load .         # an Intel NAS
-docker buildx build --platform linux/arm64 -t photoflock-server:0.8.1-arm64 --load .
+docker buildx build --platform linux/amd64 -t photoflock-server:0.9.0 --load .         # an Intel NAS
+docker buildx build --platform linux/arm64 -t photoflock-server:0.9.0-arm64 --load .
 ```
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
@@ -106,7 +109,7 @@ repository syncs them from a tagged release of this one.
     from those photos. The Swift app reads it back through its own readers, so a Mac is shown to read what the helper
     writes. After a format change, write it again with `FORMAT_CONFORMANCE_REGENERATE=1 cargo test --workspace`;
     otherwise the test fails when its output differs from what's stored.
-- **`conformance/protocol/`**: golden messages of the app/helper protocol (`hello`, enrolment, listings, thumbnails,
+- **`conformance/protocol/`**: golden messages of the app/helper protocol (`hello`, enrolment, listings, thumbnails, previews,
   the device file's `connection`, the status page link). `flock-protocol` tests against them, and so does the Swift
   client.
 
@@ -115,9 +118,9 @@ release.
 
 ## On a Synology (Container Manager)
 
-1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.8.1`, or build it (above) and copy it over:
-   `docker save photoflock-server:0.8.1 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
-   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.8.1`.
+1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.9.0`, or build it (above) and copy it over:
+   `docker save photoflock-server:0.9.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
+   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.9.0`.
 2. Make a folder for its data, e.g. `/volume1/docker/photoflock-server`, owned by the user that will run it.
 3. Find that user's IDs: Control Panel → User; or `id <user>` over SSH (the first user DSM made is usually 1026, group
    `users` is 100). Put them in `user:` in `docker-compose.yml`.
@@ -157,6 +160,9 @@ the helper only records itself and logs that it's waiting.
 | | `PHOTOFLOCK_KEY_GRACE` | `3600`: seconds the key before a replacement is still accepted |
 | | `PHOTOFLOCK_BONJOUR` | `on`: advertise `_photoflock._tcp` (reaches the LAN only with host networking) |
 | | `PHOTOFLOCK_THUMBNAILS` | `on`: make grid thumbnails each pass |
+| | `PHOTOFLOCK_PREVIEWS` | `reuse`: serve the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
+| | `PHOTOFLOCK_PREVIEW_SIZE` | `2048`: with `generate`, the previews' long edge in pixels (512 to 4096; never larger than the photo) |
+| | `PHOTOFLOCK_PREVIEW_LIMIT_GB` | unset (no limit): with `generate`, the most gigabytes of previews kept |
 | | `PHOTOFLOCK_REMOTE` | `off`: `on` serves the API over iroh for apps away from home ([docs/remote-access.md](docs/remote-access.md)) |
 | | `PHOTOFLOCK_REMOTE_RELAYS` | `https://relay.photoflock.app`: relay URLs, comma separated |
 | | `PHOTOFLOCK_REMOTE_PORT` | `8789`: the UDP port (`0` for any) |
@@ -165,13 +171,46 @@ the helper only records itself and logs that it's waiting.
 `--now` and `--device-id` fix the clock and identity, for tests. `photoflock-server --health` exits 0 when the status
 page answers (the image's `HEALTHCHECK`).
 
+## Previews
+
+A preview is a picture of a photo larger than its grid thumbnail (the Mac's face detection works on it, and a phone
+away from home shows it instead of fetching the original), upright, served by content like thumbnails
+(`POST /v1/previews`). The listing tells the apps which photos have one and its long edge.
+
+- **`reuse`** (the default) stores nothing new. A pass notes which photos have Synology Photos' own 1280 px thumbnail
+  (`@eaDir/<name>/SYNOPHOTO_THUMB_XL.jpg`) newer than the photo, with its size, and the API reads it from there when
+  asked. Synology's thumbnails are upright by the photo's own orientation; a RAW whose XMP sidecar turns it otherwise
+  is turned by the difference. A NAS without Synology Photos (or a folder it doesn't index) has none: the apps read
+  the originals as before.
+- **`generate`** makes previews `PHOTOFLOCK_PREVIEW_SIZE` (2048) px on the long edge, JPEG quality 85, from JPEGs
+  (decoded at a reduced DCT scale) and from TIFF-based RAWs' largest embedded JPEG (CR2, NEF, ARW, RW2, DNG; none
+  from one under 1600 px). They're kept in `/data/previews/` (one file each, about 0.5 MB, so 100,000 photos take
+  about 50 GB), indexed in `/data/previews.sqlite`. HEIC, PNG, CR3, videos and RAWs with only a small preview get
+  the NAS's thumbnail as with `reuse`. With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
+  made before this pass) are removed to make room; when nothing is left to remove, the rest aren't made. Either way
+  the photo is held out: it gets the NAS's thumbnail and isn't made again until the limit is raised. Lowering the
+  limit removes what's over it at the next pass.
+- **`off`**: none, and `/data/previews*` is left as it is.
+
+Going from `generate` to `reuse` keeps the previews already made and serves them, makes no more, and still removes
+those whose photo left the folder. To take the space back, delete `/data/previews/` (with the helper running or not):
+the next pass forgets them. The previews phase works on two threads, niced on Linux. On a Celeron NAS (a DS916+) expect
+`generate` to make about 4 previews a second from JPEGs (more from RAWs), so a 70,000-photo Archive takes about 5 hours
+of previews phases, spread over the passes of a day or so; `reuse` decides thousands a minute.
+
+The status page shows the mode, how many photos have a preview by source (made, or the NAS's), the bytes kept, how
+many have none and why (no NAS thumbnail, a format the helper can't decode, a RAW's small preview, the limit), how
+many are held out by the size limit, and the phase's progress. The count of the NAS's own thumbnails is what the helper found in
+`@eaDir` (hidden over SMB, so it's the only place to see it).
+
 ## Status page
 
-A page on port 8787: what the helper is doing now (listing, reading, publishing, making thumbnails or idle), this pass's
+A page on port 8787: what the helper is doing now (listing, reading, publishing, making thumbnails or previews, or idle), this pass's
 progress (files listed, changed files read of those to read, bytes hashed, the hashing rate and time left), the last
 pass and what it wrote to `.photoflock`, whether the Inbox is watched for changes (and when it last changed), the
 lease, the devices in `devices/` (Macs and helpers, when each was last
-seen, how many digests each lists, which Mac records this Archive), recent problems, and the catalog's size.
+seen, how many digests each lists, which Mac records this Archive), recent problems, the catalog's size, and the
+previews ("Previews", above).
 
 `GET /` is the page, `GET /api/status` the same as JSON, `GET /healthz` the health check. Those, and the page's own
 script and style, are all it serves: no request names a file, so none can read one. Its only actions manage the apps
@@ -211,7 +250,7 @@ port on the LAN.
 ## Connecting the apps
 
 The helper serves the Archive to the PhotoFlock apps on its HTTPS API (port 8788), read-only: listings, grid
-thumbnails, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
+thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
 are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.md) explains the design.
 
 - **Finding it.** The helper's device file records `helper.connection`: the addresses apps reach it at

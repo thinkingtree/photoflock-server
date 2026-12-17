@@ -164,6 +164,11 @@ impl InboxWatch {
         });
     }
 
+    /// Whether a change is waiting for a pass over the Inbox (settled or not): long work gives way to it.
+    pub fn waiting(&self) -> bool {
+        self.with(|s| !s.pending.is_empty())
+    }
+
     /// The folders that changed in the library of `generation`, once their changes have settled ([`Timing`]); they're
     /// taken, for the pass that follows. Changes in folders no longer watched are dropped: the timed pass reads them.
     pub fn due(&self, generation: u64) -> Option<Vec<String>> {

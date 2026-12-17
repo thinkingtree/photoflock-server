@@ -153,7 +153,7 @@ fn full_pass(helper: &mut Helper) -> Option<Instant> {
             report_problems(helper, &report.problems);
             let describe = |o: &Option<photoflock_server::publish::Outcome>| o.as_ref().map(|o| o.describe());
             log(&format!(
-                "pass: {} files ({} read, {} unchanged, {} unreadable, {} changing), {:.1} MB hashed in {:.1}s; archive {}; facts {}; browse index {}; thumbnails {}{}",
+                "pass: {} files ({} read, {} unchanged, {} unreadable, {} changing), {:.1} MB hashed in {:.1}s; archive {}; facts {}; browse index {}; thumbnails {}; previews {}{}",
                 report.files,
                 report.read,
                 report.reused,
@@ -165,6 +165,14 @@ fn full_pass(helper: &mut Helper) -> Option<Instant> {
                 describe(&report.facts).unwrap_or_else(|| "-".into()),
                 describe(&report.base).unwrap_or_else(|| "-".into()),
                 report.thumbnails.as_ref().map(|t| format!("{} made, {} with none, {} forgotten", t.made, t.missing, t.forgotten)).unwrap_or_else(|| "-".into()),
+                report
+                    .previews
+                    .as_ref()
+                    .map(|p| format!(
+                        "{} made, {} the NAS's, {} with none, {} evicted, {} forgotten, {} left for the next pass",
+                        p.made, p.nas, p.missing, p.evicted, p.forgotten, p.left
+                    ))
+                    .unwrap_or_else(|| "-".into()),
                 report.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
             ));
             if let Some(library) = &report.library {

@@ -127,6 +127,7 @@ fn config(sample: &Sample, id: &str, now: i64) -> Config {
         key_grace: 3600,
         bonjour: false,
         thumbnails: false,
+        previews: photoflock_server::previews::Mode::Off,
         library_source: LibrarySource::Folder,
         dropbox_app_key: "test-app".into(),
         dropbox_library: None,

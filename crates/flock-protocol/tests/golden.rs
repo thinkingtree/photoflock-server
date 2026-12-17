@@ -76,10 +76,17 @@ fn hello() {
         protocol: PROTOCOL,
         nonce: NONCE.into(),
         auto_connect: true,
+        features: vec![],
     };
     let bytes = hello.to_json().to_compact().into_bytes();
     check("hello.json", &bytes);
     assert_eq!(Hello::decode(&bytes).unwrap(), hello);
+
+    // A helper that serves previews says so; one that doesn't reads as none.
+    let with = Hello { features: vec![FEATURE_PREVIEWS.into()], ..hello };
+    let bytes = with.to_json().to_compact().into_bytes();
+    check("hello-features.json", &bytes);
+    assert_eq!(Hello::decode(&bytes).unwrap(), with);
 }
 
 #[test]
@@ -123,10 +130,16 @@ fn info() {
         files: 74_187,
         generation: 42,
         device: DEVICE.into(),
+        features: vec![],
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
     assert_eq!(Info::decode(&bytes).unwrap(), info);
+
+    let with = Info { features: vec![FEATURE_PREVIEWS.into()], ..info };
+    let bytes = with.to_json().to_compact().into_bytes();
+    check("info-features.json", &bytes);
+    assert_eq!(Info::decode(&bytes).unwrap(), with);
 }
 
 #[test]
@@ -143,6 +156,7 @@ fn listing() {
                 width: Some(4032),
                 height: Some(3024),
                 orientation: Some(6),
+                preview: None,
             },
             ListingEntry {
                 path: "2024/Summer/clip.mov".into(),
@@ -153,6 +167,7 @@ fn listing() {
                 width: None,
                 height: None,
                 orientation: None,
+                preview: None,
             },
         ],
         next: Some("2024/Summer/clip.mov".into()),
@@ -160,6 +175,13 @@ fn listing() {
     let bytes = page.to_json().to_compact().into_bytes();
     check("listing-page.json", &bytes);
     assert_eq!(ListingPage::decode(&bytes).unwrap(), page);
+
+    // From a helper with previews: the photo has one 2048 px on its long edge, the video none.
+    let mut with = page.clone();
+    with.entries[0].preview = Some(2048);
+    let bytes = with.to_json().to_compact().into_bytes();
+    check("listing-page-previews.json", &bytes);
+    assert_eq!(ListingPage::decode(&bytes).unwrap(), with);
 }
 
 #[test]
@@ -173,4 +195,48 @@ fn thumbnails() {
     let bytes = frame::encode(&items);
     check("thumbnails-response.bin", &bytes);
     assert_eq!(frame::decode(&bytes).unwrap(), items);
+}
+
+#[test]
+fn previews() {
+    let request = PreviewsRequest { digests: vec!["a".repeat(64), "b".repeat(64), "c".repeat(64)] };
+    let bytes = request.to_json().to_compact().into_bytes();
+    check("previews-request.json", &bytes);
+    assert_eq!(PreviewsRequest::decode(&bytes).unwrap(), request);
+    let too_many = PreviewsRequest { digests: vec!["a".repeat(64); PreviewsRequest::MAX + 1] };
+    assert!(PreviewsRequest::decode(&too_many.to_json().to_compact().into_bytes()).is_err());
+
+    // A made preview of a photo turned 90°, the NAS's own of another, and none for the third.
+    let answer = vec![
+        (
+            PreviewHeader {
+                sha256: "a".repeat(64),
+                preview: Some(PreviewFacts {
+                    width: 1536,
+                    height: 2048,
+                    original_width: Some(3024),
+                    original_height: Some(4032),
+                    source: PreviewSource::Generated,
+                }),
+            },
+            Some(vec![0xff, 0xd8, 0xff, 0xd9]),
+        ),
+        (
+            PreviewHeader {
+                sha256: "b".repeat(64),
+                preview: Some(PreviewFacts { width: 1280, height: 853, original_width: None, original_height: None, source: PreviewSource::Nas }),
+            },
+            Some(vec![0xff, 0xd8, 0x00, 0xff, 0xd9]),
+        ),
+        (PreviewHeader { sha256: "c".repeat(64), preview: None }, None),
+    ];
+    let header = answer[0].0.to_json().to_compact().into_bytes();
+    check("preview-header.json", &header);
+    check("preview-header-missing.json", &answer[2].0.to_json().to_compact().into_bytes());
+    let bytes = encode_previews(&answer);
+    check("previews-response.bin", &bytes);
+    assert_eq!(decode_previews(&bytes).unwrap(), answer);
+    // An answer cut after a header, or whose header and item disagree, doesn't read.
+    assert!(decode_previews(&frame::encode(&[Some(header.clone())])).is_err());
+    assert!(decode_previews(&frame::encode(&[Some(header), None])).is_err());
 }

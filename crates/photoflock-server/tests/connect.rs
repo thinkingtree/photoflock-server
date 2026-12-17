@@ -295,6 +295,10 @@ fn jpeg(w: u16, h: u16) -> Vec<u8> {
 }
 
 fn helper(root: &Path) -> Helper {
+    helper_with(root, photoflock_server::previews::Mode::Off)
+}
+
+fn helper_with(root: &Path, previews: photoflock_server::previews::Mode) -> Helper {
     let config = Config {
         photos: root.join("photos"),
         library: root.join("library/.photoflock"),
@@ -313,6 +317,7 @@ fn helper(root: &Path) -> Helper {
         key_grace: 3600,
         bonjour: false,
         thumbnails: true,
+        previews,
         library_source: LibrarySource::Folder,
         dropbox_app_key: "test-app".into(),
         dropbox_library: None,
@@ -379,6 +384,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     // Enrolment: wrong proofs, reused and unknown nonces and unknown keys are refused, each with its own code.
     let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
     assert_eq!((hello.helper.as_str(), hello.protocol, hello.auto_connect), (HELPER, PROTOCOL, true));
+    assert!(hello.features.is_empty(), "previews off: no features");
     let mut wrong = EnrolRequest::new(&key, &hello.nonce, DEVICE, "Phone");
     wrong.proof = "0".repeat(64);
     assert_eq!(code(&client.post(paths::ENROL, None, &wrong.to_json())), ErrorCode::Proof);
@@ -426,6 +432,10 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert_eq!(flock_media::thumbnail::jpeg_size(items[0].as_ref().unwrap()), Some((384, 256)));
     assert_eq!((items[1].is_none(), items[2].is_none()), (true, true));
     assert_eq!(client.post(paths::THUMBNAILS, Some(&token), &Json::parse(br#"{"digests":["../x"]}"#).unwrap()).code, 400);
+    // Previews are off on this helper: the listing says nothing of them, and asking gets not-found.
+    assert_eq!(first.entries[0].preview, None);
+    let asked = PreviewsRequest { digests: vec![sha256_hex(&big)] };
+    assert_eq!(code(&client.post(paths::PREVIEWS, Some(&token), &asked.to_json())), ErrorCode::NotFound);
 
     // Originals, whole and in ranges.
     let target = format!("{}?path={}", paths::ORIGINAL, encode("2024/Summer/IMG 1+2.jpg"));
@@ -495,6 +505,60 @@ fn walk(root: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn previews_are_listed_and_served_by_content_to_enrolled_devices() {
+    let temp = temp("previews");
+    let photos = temp.0.join("photos");
+    let big = jpeg(2400, 1600);
+    std::fs::write(photos.join("big.jpg"), &big).unwrap();
+    std::fs::write(photos.join("clip.mov"), vec![7u8; 5000]).unwrap();
+    let mut helper = helper_with(&temp.0, photoflock_server::previews::Mode::Generate { edge: 2048, limit: None });
+    let report = helper.pass().unwrap();
+    let made = report.previews.unwrap();
+    assert_eq!((made.made, made.nas, made.missing), (1, 0, 1));
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let client = Client::new(running.address, &running.fingerprint);
+    let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
+    assert_eq!(hello.features, vec![FEATURE_PREVIEWS.to_string()]);
+
+    // Only for a device holding a token.
+    let asked = PreviewsRequest { digests: vec![sha256_hex(&big), sha256_hex(&vec![7u8; 5000]), "c".repeat(64)] };
+    let answer = client.post(paths::PREVIEWS, None, &asked.to_json());
+    assert_eq!((answer.code, code(&answer)), (401, ErrorCode::Token));
+    let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
+    let token = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
+    let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
+    assert_eq!(info.features, vec![FEATURE_PREVIEWS.to_string()]);
+
+    // The listing says which photos have one, and its long edge.
+    let page = ListingPage::decode(&client.get(paths::LISTING, Some(&token)).body).unwrap();
+    let edges: Vec<(&str, Option<u32>)> = page.entries.iter().map(|e| (e.path.as_str(), e.preview)).collect();
+    assert_eq!(edges, vec![("big.jpg", Some(2048)), ("clip.mov", None)]);
+
+    // A header and a JPEG for each digest, in order: the photo's with its size and the original's, none for the rest.
+    let answer = client.post(paths::PREVIEWS, Some(&token), &asked.to_json());
+    assert_eq!(answer.code, 200);
+    let previews = decode_previews(&answer.body).unwrap();
+    assert_eq!(previews.len(), 3);
+    let (header, jpeg) = &previews[0];
+    assert_eq!(header.sha256, sha256_hex(&big));
+    assert_eq!(
+        header.preview,
+        Some(PreviewFacts { width: 2048, height: 1365, original_width: Some(2400), original_height: Some(1600), source: PreviewSource::Generated })
+    );
+    assert_eq!(flock_media::thumbnail::jpeg_size(jpeg.as_ref().unwrap()), Some((2048, 1365)));
+    for (header, jpeg) in &previews[1..] {
+        assert_eq!((header.preview, jpeg.is_none()), (None, true), "{}", header.sha256);
+    }
+    let too_many = PreviewsRequest { digests: vec!["a".repeat(64); PreviewsRequest::MAX + 1] };
+    assert_eq!(code(&client.post(paths::PREVIEWS, Some(&token), &too_many.to_json())), ErrorCode::BadRequest);
+    // Nothing was written among the photos: the previews are in /data.
+    let mut names = walk(&photos);
+    names.sort();
+    assert_eq!(names, vec!["big.jpg", "clip.mov"]);
+    assert!(walk(&temp.0.join("data/previews")).iter().any(|n| n.ends_with(&format!("{}.jpg", sha256_hex(&big)))));
 }
 
 #[test]

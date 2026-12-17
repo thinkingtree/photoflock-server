@@ -6,6 +6,7 @@
 //! and QuickTime's `mdta` keys. Pixel sizes come from the `imagesize` crate, except videos, whose track header gives
 //! them. Every read is bounded, so a damaged file gives fewer fields, never a hang or a huge allocation.
 
+pub mod preview;
 pub mod row;
 pub mod sidecar;
 pub mod thumbnail;

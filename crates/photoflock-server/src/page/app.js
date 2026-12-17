@@ -79,10 +79,13 @@ function render(s, sent) {
   $("progress-card").hidden = !p;
   if (p) {
     const done = s.phase === "thumbnails" ? (p.thumbnailsToMake ? p.thumbnailsMade / p.thumbnailsToMake : 1)
+      : s.phase === "previews" ? (p.previewsToMake ? p.previewsMade / p.previewsToMake : 1)
       : p.toReadBytes ? p.readBytes / p.toReadBytes : s.phase === "listing" ? 0 : 1;
     $("bar-fill").style.width = `${Math.min(100, done * 100).toFixed(1)}%`;
     $("progress-line").textContent = s.phase === "thumbnails"
       ? `Making grid thumbnails: ${count(p.thumbnailsMade)} of ${count(p.thumbnailsToMake)}`
+      : s.phase === "previews"
+      ? `Previews: ${count(p.previewsMade)} of ${count(p.previewsToMake)} photos decided`
       : s.phase === "listing"
       ? `Listing the ${folderName(p.folder)}: ${count(p.listed)} files, ${bytes(p.listedBytes)} so far`
       : `${folderName(p.folder, true)}: ${count(p.read)} of ${count(p.toRead)} changed files read · ${bytes(p.readBytes)} of ${bytes(p.toReadBytes)}`;
@@ -156,7 +159,30 @@ function render(s, sent) {
     li.append(time, document.createTextNode(p.text));
     return li;
   }));
+  renderPreviews(s);
   $("footer").textContent = `Catalog: ${count(s.catalogFiles)} files · updated ${new Date().toLocaleTimeString()}`;
+}
+
+// What the previews store holds: made ones, the NAS's own thumbnails found, and photos with none by why.
+function renderPreviews(s) {
+  const v = s.previews;
+  $("previews-card").hidden = !v;
+  if (!v) return;
+  const why = {
+    "no-nas-thumbnail": "no NAS thumbnail newer than the photo", format: "a format the helper can't decode (HEIC, PNG, CR3, video) and no NAS thumbnail",
+    "small-preview": "a RAW with only a small embedded preview, and no NAS thumbnail", undecodable: "couldn't be decoded, and no NAS thumbnail",
+    "too-large": "too large to read, and no NAS thumbnail", limit: "over the size limit, and no NAS thumbnail", unwritable: "couldn't be written",
+  };
+  const mode = v.mode === "generate"
+    ? `made by the helper, ${v.edge} px${v.limitBytes ? `, at most ${bytes(v.limitBytes)}` : ""}; the NAS's own thumbnails otherwise`
+    : "the NAS's own thumbnails (Synology Photos' 1280 px), nothing stored";
+  facts($("previews"), [
+    ["Previews", mode],
+    v.generated || v.mode === "generate" ? ["Made by the helper", `${count(v.generated)} (${bytes(v.bytes)})`] : null,
+    ["The NAS's thumbnails", count(v.nas)],
+    v.heldOut ? ["Held out by the size limit", count(v.heldOut), "wait"] : null,
+    ...Object.entries(v.missing || {}).map(([reason, n]) => [`None: ${why[reason] || reason}`, count(n), "wait"]),
+  ]);
 }
 
 function renderConnect(s) {

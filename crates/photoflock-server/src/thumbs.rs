@@ -49,6 +49,39 @@ pub struct Wanted {
     pub modified_ns: i64,
     /// The photo's EXIF orientation (its sidecar's for a RAW that has one), 1 when it has none.
     pub orientation: u16,
+    /// Its pixel size as stored (before orientation), when read.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl Wanted {
+    /// Its pixel size upright (orientation applied), when read.
+    pub fn upright_size(&self) -> Option<(u32, u32)> {
+        Some(thumbnail::upright_size((self.width?, self.height?), self.orientation))
+    }
+
+    /// The file, opened read-only under `root`.
+    pub fn open(&self, root: &Path) -> std::io::Result<std::fs::File> {
+        photos::open(&root.join(&self.path))
+    }
+
+    /// Whether the open file is still as the catalog read it: a picture of anything else is never kept under this
+    /// content's digest.
+    pub fn is_as_read(&self, file: &std::fs::File) -> bool {
+        photos::stamp(file) == Some((self.size, self.modified_ns))
+    }
+
+    /// What a picture can be cut from the file itself as: a TIFF-based RAW's embedded JPEGs, or a JPEG; nil for
+    /// anything else (HEIC, PNG, videos). A RAW whose embedded JPEGs aren't found here (CR3) still says `Raw`: the
+    /// cut finds none, and the NAS's thumbnail is used.
+    pub fn input(&self) -> Option<flock_media::preview::Input> {
+        use flock_media::preview::Input;
+        match (self.kind, flock_format::paths::extension(&self.path).to_ascii_lowercase().as_str()) {
+            (MediaKind::Raw, _) => Some(Input::Raw),
+            (MediaKind::Image, "jpg" | "jpeg") => Some(Input::Jpeg),
+            _ => None,
+        }
+    }
 }
 
 /// What became of one file.
@@ -186,23 +219,21 @@ impl Thumbnails {
 /// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
 fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
     let full = root.join(&wanted.path);
-    let Ok(file) = photos::open(&full) else { return Outcome::None };
-    let as_read = |file: &std::fs::File| photos::stamp(file) == Some((wanted.size, wanted.modified_ns));
-    if !as_read(&file) {
+    let Ok(file) = wanted.open(root) else { return Outcome::None };
+    if !wanted.is_as_read(&file) {
         return Outcome::Changed;
     }
-    let ext = flock_format::paths::extension(&wanted.path).to_ascii_lowercase();
     // Cut from the file: stored as the camera did, so turned upright here.
-    let made = match wanted.kind == MediaKind::Raw || matches!(ext.as_str(), "jpg" | "jpeg") {
-        true => thumbnail::grid(&file, GRID_EDGE, QUALITY, WHOLE_READ_LIMIT)
+    let made = match wanted.input() {
+        Some(input) => thumbnail::grid(&file, GRID_EDGE, QUALITY, WHOLE_READ_LIMIT)
             .and_then(|t| thumbnail::upright(&t, wanted.orientation, QUALITY))
-            .map(|t| (t, if wanted.kind == MediaKind::Raw { "raw" } else { "jpeg" }, wanted.orientation)),
-        false => None,
+            .map(|t| (t, if input == flock_media::preview::Input::Raw { "raw" } else { "jpeg" }, wanted.orientation)),
+        None => None,
     };
     // Synology Photos makes its thumbnails upright.
     let made = made.or_else(|| synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0)));
     match made {
-        _ if !as_read(&file) => Outcome::Changed,
+        _ if !wanted.is_as_read(&file) => Outcome::Changed,
         Some((jpeg, source, orientation)) => Outcome::Made(jpeg, source, orientation),
         None => Outcome::None,
     }
@@ -210,23 +241,41 @@ fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
 
 /// Synology Photos' thumbnail of a file, if it's newer than the file: its XL one made grid-sized, else its M one.
 fn synology(full: &Path, modified_ns: i64) -> Option<Vec<u8>> {
-    let folder = full.parent()?.join("@eaDir").join(full.file_name()?);
-    for (name, resize) in [("SYNOPHOTO_THUMB_XL.jpg", true), ("SYNOPHOTO_THUMB_M.jpg", false)] {
-        let path = folder.join(name);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        let stamp = photos::modified_ns(&meta);
-        if !meta.is_file() || stamp < modified_ns || meta.len() > 16 << 20 {
-            continue;
-        }
-        let Some(data) = photos::read_limited(&path, 16 << 20) else { continue };
-        if !resize {
-            return thumbnail::jpeg_size(&data).map(|_| data);
-        }
+    if let Some(data) = synology_thumbnail(full, modified_ns, SYNOLOGY_XL) {
         if let Some((thumb, _, _)) = thumbnail::make(&data, GRID_EDGE, QUALITY) {
             return Some(thumb);
         }
     }
-    None
+    synology_thumbnail(full, modified_ns, SYNOLOGY_M).filter(|data| thumbnail::jpeg_size(data).is_some())
+}
+
+/// Synology Photos' largest thumbnail (1280 px on its long edge), made upright by the photo's own orientation.
+pub const SYNOLOGY_XL: &str = "SYNOPHOTO_THUMB_XL.jpg";
+/// Its 320 px one.
+const SYNOLOGY_M: &str = "SYNOPHOTO_THUMB_M.jpg";
+/// The largest Synology thumbnail read.
+const SYNOLOGY_LIMIT: u64 = 16 << 20;
+
+/// Where Synology Photos keeps a file's thumbnail `name`: `@eaDir/<file name>/` beside it.
+fn synology_path(full: &Path, name: &str) -> Option<std::path::PathBuf> {
+    Some(full.parent()?.join("@eaDir").join(full.file_name()?).join(name))
+}
+
+/// Synology Photos' thumbnail `name` of the file at `full`, only when it's newer than the file (whose modification
+/// time is `modified_ns`), so a replaced photo never shows its old picture.
+pub fn synology_thumbnail(full: &Path, modified_ns: i64, name: &str) -> Option<Vec<u8>> {
+    let path = synology_path(full, name)?;
+    // `@eaDir` and the file's folder in it must be folders, not links out of the photo folder (opening the thumbnail
+    // refuses only a link in its last part).
+    let folder = path.parent()?;
+    if [folder, folder.parent()?].iter().any(|f| !std::fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_dir())) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || photos::modified_ns(&meta) < modified_ns || meta.len() > SYNOLOGY_LIMIT {
+        return None;
+    }
+    photos::read_limited(&path, SYNOLOGY_LIMIT)
 }
 
 #[cfg(test)]
@@ -252,9 +301,26 @@ mod tests {
         let stop = AtomicBool::new(false);
         let stamp = |name: &str| photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
         let ((a_size, a_time), (clip_size, clip_time)) = (stamp("a.jpg"), stamp("clip.mov"));
-        let a = Wanted { path: "a.jpg".into(), sha256: [1; 32], kind: MediaKind::Image, size: a_size, modified_ns: a_time, orientation: 1 };
-        let clip =
-            Wanted { path: "clip.mov".into(), sha256: [2; 32], kind: MediaKind::Video, size: clip_size, modified_ns: clip_time, orientation: 1 };
+        let a = Wanted {
+            path: "a.jpg".into(),
+            sha256: [1; 32],
+            kind: MediaKind::Image,
+            size: a_size,
+            modified_ns: a_time,
+            orientation: 1,
+            width: None,
+            height: None,
+        };
+        let clip = Wanted {
+            path: "clip.mov".into(),
+            sha256: [2; 32],
+            kind: MediaKind::Video,
+            size: clip_size,
+            modified_ns: clip_time,
+            orientation: 1,
+            width: None,
+            height: None,
+        };
         // A file that changed since the catalog read it gets nothing, and isn't marked as having none.
         let changed = Wanted { size: a_size + 1, sha256: [3; 32], ..a.clone() };
         let made = thumbs.make(&photos, std::slice::from_ref(&changed), false, 1000, &status, &stop).unwrap();
@@ -283,7 +349,8 @@ mod tests {
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
         let (status, stop) = (Status::new("h", "NAS", 0), AtomicBool::new(false));
         let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join("p.jpg")).unwrap()).unwrap();
-        let p = Wanted { path: "p.jpg".into(), sha256: [4; 32], kind: MediaKind::Image, size, modified_ns, orientation: 6 };
+        let p =
+            Wanted { path: "p.jpg".into(), sha256: [4; 32], kind: MediaKind::Image, size, modified_ns, orientation: 6, width: None, height: None };
         assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((288, 384)));
         assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);

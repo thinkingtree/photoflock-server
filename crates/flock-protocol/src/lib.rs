@@ -17,6 +17,7 @@ pub mod messages;
 pub use messages::*;
 
 /// The protocol version both ends speak. A helper answers `Hello` with its own; a device that doesn't know it stops.
+/// What's added without changing a message a device already reads is named in `Hello.features` instead.
 pub const PROTOCOL: i64 = 1;
 
 /// The folder under `.photoflock` the helper writes its connection files to.
@@ -34,6 +35,9 @@ pub mod paths {
     pub const INFO: &str = "/v1/info";
     pub const LISTING: &str = "/v1/listing";
     pub const THUMBNAILS: &str = "/v1/thumbnails";
+    /// `POST /v1/previews`: previews by content (`PreviewsRequest`), from a helper whose `Hello` lists
+    /// `FEATURE_PREVIEWS`. An older helper answers `not-found`.
+    pub const PREVIEWS: &str = "/v1/previews";
     /// `GET /v1/preview?path=<percent-encoded relative path>`: a RAW's largest embedded JPEG.
     pub const PREVIEW: &str = "/v1/preview";
     /// `GET /v1/original?path=<percent-encoded relative path>`, with `Range` honoured.

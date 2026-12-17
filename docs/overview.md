@@ -40,6 +40,7 @@ Each pass, hourly by default:
    list and base layer, and base layers for other Dropbox folders such as Camera Uploads
    ([library-mirror.md](library-mirror.md)).
 5. Makes grid thumbnails for the Archive.
+6. Decides the Archive's previews: the NAS's own larger thumbnails, or ones it makes (`PHOTOFLOCK_PREVIEWS`).
 
 Between passes, with the library in Dropbox, it watches a Mac's Inbox there and passes over that folder alone soon
 after photos arrive ([dropbox.md](dropbox.md#watching-the-inbox)).
@@ -84,7 +85,7 @@ and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
 - **One static binary in a `scratch` image**, so it runs on any NAS with Docker and no per-vendor packaging. The
   container runs as a non-root user with a read-only root, all capabilities dropped, a memory cap and low CPU shares,
   so the NAS's own services come first.
-- **Disposable state.** Everything in `/data` (catalogs, thumbnails, the cache of what was read through Dropbox) can be
+- **Disposable state.** Everything in `/data` (catalogs, thumbnails, previews, the cache of what was read through Dropbox) can be
   rebuilt by reading the photos again. The exceptions worth keeping are the helper's identity, its TLS certificate, its
   connection key and access list, and its iroh key: lose them and every app has to connect again.
 - **Not tied to a NAS.** Nothing in the daemon depends on the NAS; the same binary could run natively on a Mac or PC

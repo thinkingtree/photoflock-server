@@ -176,47 +176,97 @@ pub fn jpeg_size(d: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// A `long_edge` thumbnail of a JPEG: decoded at the smallest DCT scale that still covers it, area-averaged down,
-/// encoded at `quality`.
-pub fn make(jpeg: &[u8], long_edge: u32, quality: u8) -> Option<(Vec<u8>, u32, u32)> {
+/// Decoded pixels: rows of `channels` bytes a pixel (1: gray, 3: RGB).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pixels {
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+}
+
+/// A JPEG's pixels, decoded at the smallest DCT scale at least the size `at_least` asks for (given the stored size),
+/// or nil for one that doesn't decode or isn't gray or RGB (CMYK).
+fn decode_with(jpeg: &[u8], at_least: impl FnMut(u32, u32) -> (u32, u32)) -> Option<Pixels> {
     let mut decoder = Decoder::new(Cursor::new(jpeg));
     decoder.read_info().ok()?;
     let info = decoder.info()?;
-    let (w, h) = (info.width as u32, info.height as u32);
-    let long = w.max(h);
-    let target = long_edge.min(long);
-    let (rw, rh) = ((w * target).div_ceil(long) as u16, (h * target).div_ceil(long) as u16);
-    let (sw, sh) = decoder.scale(rw, rh).ok()?;
-    let pixels = decoder.decode().ok()?;
-    let info = decoder.info()?;
-    let channels = match info.pixel_format {
+    let mut at_least = at_least;
+    let (rw, rh) = at_least(info.width as u32, info.height as u32);
+    let (sw, sh) = decoder.scale(rw.clamp(1, u16::MAX as u32) as u16, rh.clamp(1, u16::MAX as u32) as u16).ok()?;
+    let data = decoder.decode().ok()?;
+    let channels = match decoder.info()?.pixel_format {
         PixelFormat::L8 => 1,
         PixelFormat::RGB24 => 3,
         _ => return None,
     };
-    let (sw, sh) = (sw as u32, sh as u32);
-    let (ow, oh) = ((sw * target / sw.max(sh)).max(1), (sh * target / sw.max(sh)).max(1));
-    let out = area_resize(&pixels, sw, sh, channels, ow, oh);
-    let mut encoded = Vec::with_capacity(48 * 1024);
-    let color = if channels == 1 { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
-    jpeg_encoder::Encoder::new(&mut encoded, quality).encode(&out, ow as u16, oh as u16, color).ok()?;
-    Some((encoded, ow, oh))
+    Some(Pixels { data, width: sw as u32, height: sh as u32, channels })
 }
 
-/// `jpeg` turned by EXIF `orientation` (2–8; anything else gives it back as it is), encoded at `quality`.
-pub fn upright(jpeg: &[u8], orientation: u16, quality: u8) -> Option<Vec<u8>> {
-    if !(2..=8).contains(&orientation) {
-        return Some(jpeg.to_vec());
+/// A JPEG's pixels made `long_edge` on their long edge (never larger than stored): decoded at the smallest DCT scale
+/// that still covers it, then area-averaged down.
+pub fn decode_scaled(jpeg: &[u8], long_edge: u32) -> Option<Pixels> {
+    let (pixels, (w, h)) = decode_at_least(jpeg, |_| long_edge)?;
+    Some(resize(pixels, long_edge.min(w.max(h))))
+}
+
+/// `pixels` area-averaged down so their long edge is `target` (as they are when it already is).
+pub fn resize(pixels: Pixels, target: u32) -> Pixels {
+    let (sw, sh) = (pixels.width, pixels.height);
+    let (ow, oh) = ((sw * target / sw.max(sh)).max(1), (sh * target / sw.max(sh)).max(1));
+    let data = area_resize(&pixels.data, sw, sh, pixels.channels, ow, oh);
+    Pixels { data, width: ow, height: oh, channels: pixels.channels }
+}
+
+/// A JPEG's pixels at the smallest DCT scale whose long edge is at least what `long_edge` asks for, given the stored
+/// long edge (and never more than stored), as decoded: not resized. With the stored size.
+pub fn decode_at_least(jpeg: &[u8], long_edge: impl Fn(u32) -> u32) -> Option<(Pixels, (u32, u32))> {
+    let mut stored = (0, 0);
+    let pixels = decode_with(jpeg, |w, h| {
+        stored = (w, h);
+        let long = w.max(h);
+        let target = long_edge(long).clamp(1, long.max(1));
+        ((w * target).div_ceil(long), (h * target).div_ceil(long))
+    })?;
+    Some((pixels, stored))
+}
+
+/// A JPEG's pixels at its full size.
+pub fn decode(jpeg: &[u8]) -> Option<Pixels> {
+    decode_with(jpeg, |w, h| (w, h))
+}
+
+/// Pixels encoded as a baseline JPEG at `quality`, with no metadata.
+pub fn encode(pixels: &Pixels, quality: u8) -> Option<Vec<u8>> {
+    let mut encoded = Vec::with_capacity(48 * 1024);
+    let color = if pixels.channels == 1 { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+    let (w, h) = (u16::try_from(pixels.width).ok()?, u16::try_from(pixels.height).ok()?);
+    jpeg_encoder::Encoder::new(&mut encoded, quality).encode(&pixels.data, w, h, color).ok()?;
+    Some(encoded)
+}
+
+/// A `long_edge` thumbnail of a JPEG: decoded at the smallest DCT scale that still covers it, area-averaged down,
+/// encoded at `quality`.
+pub fn make(jpeg: &[u8], long_edge: u32, quality: u8) -> Option<(Vec<u8>, u32, u32)> {
+    let pixels = decode_scaled(jpeg, long_edge)?;
+    Some((encode(&pixels, quality)?, pixels.width, pixels.height))
+}
+
+/// A stored pixel size as EXIF `orientation` shows it: 5–8 swap width and height.
+pub fn upright_size((width, height): (u32, u32), orientation: u16) -> (u32, u32) {
+    if (5..=8).contains(&orientation) {
+        (height, width)
+    } else {
+        (width, height)
     }
-    let mut decoder = Decoder::new(Cursor::new(jpeg));
-    let pixels = decoder.decode().ok()?;
-    let info = decoder.info()?;
-    let c = match info.pixel_format {
-        PixelFormat::L8 => 1,
-        PixelFormat::RGB24 => 3,
-        _ => return None,
-    };
-    let (w, h) = (info.width as usize, info.height as usize);
+}
+
+/// Pixels turned by EXIF `orientation` (2–8; anything else gives them back as they are).
+pub fn turn(pixels: Pixels, orientation: u16) -> Pixels {
+    if !(2..=8).contains(&orientation) {
+        return pixels;
+    }
+    let (w, h, c) = (pixels.width as usize, pixels.height as usize, pixels.channels);
     let swaps = orientation >= 5;
     let (ow, oh) = if swaps { (h, w) } else { (w, h) };
     let mut out = vec![0u8; w * h * c];
@@ -233,13 +283,41 @@ pub fn upright(jpeg: &[u8], orientation: u16, quality: u8) -> Option<Vec<u8>> {
                 _ => (y, w - 1 - x),
             };
             let (from, to) = ((y * w + x) * c, (dy * ow + dx) * c);
-            out[to..to + c].copy_from_slice(&pixels[from..from + c]);
+            out[to..to + c].copy_from_slice(&pixels.data[from..from + c]);
         }
     }
-    let mut encoded = Vec::with_capacity(48 * 1024);
-    let color = if c == 1 { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
-    jpeg_encoder::Encoder::new(&mut encoded, quality).encode(&out, ow as u16, oh as u16, color).ok()?;
-    Some(encoded)
+    Pixels { data: out, width: ow as u32, height: oh as u32, channels: c }
+}
+
+/// The orientation that turns an image already turned by EXIF `applied` as EXIF `wanted` would turn the stored one:
+/// for a picture made upright by the file's own orientation when a sidecar says otherwise.
+pub fn relative_orientation(applied: u16, wanted: u16) -> u16 {
+    // Each orientation as the matrix taking stored (x, y) to shown, about the centre.
+    fn matrix(o: u16) -> [i8; 4] {
+        match o {
+            2 => [-1, 0, 0, 1],
+            3 => [-1, 0, 0, -1],
+            4 => [1, 0, 0, -1],
+            5 => [0, 1, 1, 0],
+            6 => [0, -1, 1, 0],
+            7 => [0, -1, -1, 0],
+            8 => [0, 1, -1, 0],
+            _ => [1, 0, 0, 1],
+        }
+    }
+    let (a, b) = (matrix(wanted), matrix(applied));
+    // wanted × applied⁻¹ (an orthogonal matrix's inverse is its transpose).
+    let t = [b[0], b[2], b[1], b[3]];
+    let product = [a[0] * t[0] + a[1] * t[2], a[0] * t[1] + a[1] * t[3], a[2] * t[0] + a[3] * t[2], a[2] * t[1] + a[3] * t[3]];
+    (1..=8).find(|&o| matrix(o) == product).unwrap_or(1)
+}
+
+/// `jpeg` turned by EXIF `orientation` (2–8; anything else gives it back as it is), encoded at `quality`.
+pub fn upright(jpeg: &[u8], orientation: u16, quality: u8) -> Option<Vec<u8>> {
+    if !(2..=8).contains(&orientation) {
+        return Some(jpeg.to_vec());
+    }
+    encode(&turn(decode(jpeg)?, orientation), quality)
 }
 
 fn area_resize(src: &[u8], sw: u32, sh: u32, c: usize, ow: u32, oh: u32) -> Vec<u8> {
@@ -322,6 +400,20 @@ mod tests {
         let turned = upright(&stored, 8, 100).unwrap();
         let out = Decoder::new(Cursor::new(&turned)).decode().unwrap();
         assert!(out[0] > 192);
+    }
+
+    #[test]
+    fn the_relative_orientation_turns_one_turned_picture_into_another() {
+        // 3×2 distinct pixels: turned by `applied`, then by the relative turn, it's as turned by `wanted`.
+        let stored = Pixels { data: (0..6).collect(), width: 3, height: 2, channels: 1 };
+        for applied in 1..=8 {
+            for wanted in 1..=8 {
+                let relative = relative_orientation(applied, wanted);
+                assert_eq!(turn(turn(stored.clone(), applied), relative), turn(stored.clone(), wanted), "{applied} → {wanted}: {relative}");
+            }
+        }
+        assert_eq!(relative_orientation(6, 6), 1);
+        assert_eq!(relative_orientation(1, 6), 6);
     }
 
     fn jpeg(w: u16, h: u16) -> Vec<u8> {

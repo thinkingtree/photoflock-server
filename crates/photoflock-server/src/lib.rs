@@ -17,6 +17,7 @@ pub mod library;
 pub mod owner;
 pub mod pairing;
 pub mod photos;
+pub mod previews;
 pub mod publish;
 pub mod remote;
 pub mod scan;
@@ -113,6 +114,7 @@ pub struct Report {
     pub problems: Vec<String>,
     pub archive: Option<String>,
     pub thumbnails: Option<thumbs::Made>,
+    pub previews: Option<previews::Made>,
     pub facts: Option<Outcome>,
     pub base: Option<Outcome>,
     pub note: Option<String>,
@@ -206,6 +208,8 @@ pub struct Helper {
     pub connection: Option<Json>,
     /// Where passes keep grid thumbnails; nil with thumbnails off.
     pub thumbnails: Option<Arc<thumbs::Thumbnails>>,
+    /// Where passes decide previews (`previews.rs`); nil with previews off.
+    pub previews: Option<Arc<previews::Previews>>,
     /// The library's storage (`store` is this, as the writers see it): ready, or waiting for Dropbox to be connected.
     pub library: Arc<library::Library>,
     /// The Dropbox connection, when the library is in Dropbox.
@@ -275,6 +279,13 @@ impl Helper {
             true => Some(Arc::new(thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?)),
             false => None,
         };
+        let previews = match config.previews {
+            previews::Mode::Off => None,
+            mode => Some(Arc::new(previews::Previews::open(&config.data, &config.photos, mode).map_err(|e| format!("previews: {e}"))?)),
+        };
+        if let Some(previews) = &previews {
+            status.previews(previews.summary().to_json(previews.mode));
+        }
         let library_used = library.generation();
         let inbox =
             (config.uses_dropbox() && config.watch_inbox).then(|| Arc::new(inbox::InboxWatch::new(inbox::Timing::default(), clock_for(&config))));
@@ -289,6 +300,7 @@ impl Helper {
             stop: Arc::new(AtomicBool::new(false)),
             connection: None,
             thumbnails,
+            previews,
             library,
             link,
             inbox,
@@ -453,8 +465,8 @@ impl Helper {
         if scan.read > 0 || forgotten > 0 {
             let _ = self.catalog.set_state("generation", Some(&pass.to_string()));
         }
-        let wanted: Vec<thumbs::Wanted> = match &self.thumbnails {
-            Some(_) => scan
+        let wanted: Vec<thumbs::Wanted> = match self.thumbnails.is_some() || self.previews.is_some() {
+            true => scan
                 .files
                 .iter()
                 .map(|(file, kind)| thumbs::Wanted {
@@ -464,9 +476,11 @@ impl Helper {
                     size: file.size,
                     modified_ns: file.modified_ns,
                     orientation: file.facts.orientation.unwrap_or(1),
+                    width: file.facts.width,
+                    height: file.facts.height,
                 })
                 .collect(),
-            None => Vec::new(),
+            false => Vec::new(),
         };
         let (complete, stopped) = (scan.complete, scan.stopped);
         let published = if writing {
@@ -500,6 +514,17 @@ impl Helper {
                 Ok(made) => report.thumbnails = Some(made),
                 Err(e) => report.problems.push(format!("thumbnails: {e}")),
             }
+        }
+        // Previews after the thumbnails, so the grid never waits for them; they give way to a pass over the Inbox, and
+        // to the pass a library connected or chosen on the page wants.
+        if let Some(previews) = self.previews.clone().filter(|_| !stopped && !superseded && !self.stop.load(std::sync::atomic::Ordering::SeqCst)) {
+            let (inbox, library, used) = (self.inbox.clone(), self.library.clone(), self.library_used);
+            let give_way = move || inbox.as_ref().is_some_and(|inbox| inbox.waiting()) || library.changed_since(used);
+            match previews.make(&wanted, complete, self.now(), &self.status, &self.stop, previews::PHASE_BUDGET, &give_way) {
+                Ok(made) => report.previews = Some(made),
+                Err(e) => report.problems.push(format!("previews: {e}")),
+            }
+            self.status.previews(previews.summary().to_json(previews.mode));
         }
         // A failed publish is the pass's problem, and what it did with the library's photos still reaches the page.
         if let Err(e) = published {
