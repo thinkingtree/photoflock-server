@@ -102,8 +102,8 @@ refresh interval: then it is saved again with a new `writtenAt`, which shows the
 A reader holding an older manifest can still read every file it lists for at least the retiring delay.
 
 A save that would drop a folder to under half its rows or records is held back until the drop has lasted an hour:
-by the Mac for its browse indexes (not for its facts), and by the helper for both its base layers and its digest
-lists. A tool should do the same: a drop is far more often a folder that is briefly unreadable than photos that are
+by the Mac for its browse indexes and its digest lists in `facts/`, and by the helper for both its base layers and its
+digest lists. A tool should do the same: a drop is far more often a folder that is briefly unreadable than photos that are
 gone.
 
 ### File names

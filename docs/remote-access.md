@@ -52,7 +52,8 @@ for development.
 ## Security model
 
 Remote access is the same API with the same proof of access as on the LAN ([connecting-apps.md](connecting-apps.md)):
-an app needs the library's connection key to enrol, and a token for everything else. What remote access adds is
+an app needs the library's connection key to enrol, and a token for everything else. Enrolment itself is refused over
+remote access: a device enrols on the home network and brings its token. What remote access adds is
 exposure to anyone who can reach the helper's key, which a relay or a forwarded port makes possible. Making a key costs
 nothing, so the helper doesn't rely on keys being scarce:
 

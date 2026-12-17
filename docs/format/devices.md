@@ -33,11 +33,12 @@ hand-made file may leave it empty). Always take the ID from `value.libraryID`. A
 isn't a UUID.
 
 **How devices agree on the library ID.** The first Mac to share a library writes `library.json` with a new ID. Every
-device that joins later takes the ID from the file. A Mac that finds a different ID than it expected refuses to join
-("This folder contains a different shared library"). There is no further agreement rule: if two Macs create the
-library at the same moment, the file a sync client keeps at the proper name decides. After joining, a Mac keeps the
-library ID it recorded and never checks the file's ID again: if the file later names another ID, that Mac goes on
-using its own.
+device that joins later takes the ID from the file, and a writer never changes the ID once the file names one. A Mac
+that finds a different ID than it expected while joining refuses to finish ("This folder contains a different shared
+library"). The file at its proper name is the library's ID for every device; conflicted copies of it are never read.
+If two Macs create the library at the same moment, the sync client keeps one file: after joining, a Mac checks the
+file on every pass, and when it names another ID, takes that ID and deletes the browse index it published under its
+own (its digest lists under that ID are retired by its next publication).
 
 ## `collection.json`
 

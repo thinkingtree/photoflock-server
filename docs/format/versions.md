@@ -103,8 +103,6 @@ row. No row has one.
 
 ## Not verified
 
-- How two Macs settle on one library ID if both create `library.json` at once. The sync client's surviving file
-  decides; the code has no other rule.
 - How the Mac app spells negative zero in JSON (the Rust writes `-0`; no golden pins it).
 - The units of a face's `yaw`, `pitch` and `roll`.
 - The structure of design packs in `designs/`.

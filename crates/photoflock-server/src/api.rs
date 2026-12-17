@@ -77,6 +77,19 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// Whether a request came from this machine or the local network: a loopback, private (RFC 1918), link-local or
+/// unique local address, not a remote access key or a public address (a port forwarded from the internet).
+pub fn is_local(peer: Peer) -> bool {
+    match peer {
+        Peer::Key(_) => false,
+        Peer::Ip(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Peer::Ip(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_local(Peer::Ip(v4.into())),
+            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        },
+    }
+}
+
 impl Api {
     fn catalog(&self) -> std::sync::MutexGuard<'_, Catalog> {
         crate::db::lock(&self.catalog)
@@ -103,6 +116,11 @@ impl Api {
     fn enrol(&self, request: &Request) -> Response {
         if !self.keys.auto_connect {
             return error(ErrorCode::AutoConnectOff, "enrolling with the library key is switched off on this helper");
+        }
+        // Reading the library is enough to enrol, and a library folder can be shared with people outside the home: so
+        // it's done on the home network only, and away from home a device needs the token it got there.
+        if !request.peer.is_some_and(is_local) {
+            return error(ErrorCode::BadRequest, "connect on the home network once: devices enrol with the NAS there");
         }
         let Ok(enrol) = EnrolRequest::decode(&request.body) else { return error(ErrorCode::BadRequest, "not an enrolment request") };
         match self.access.enrol(&self.helper, &enrol, |key_id| self.keys.secret(key_id)) {
@@ -440,4 +458,21 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         tick(false);
     });
     Ok(Running { address: bound, fingerprint: identity.fingerprint, access, keys, bonjour, remote })
+}
+
+#[cfg(test)]
+mod local_peer_tests {
+    use super::*;
+
+    #[test]
+    fn only_this_machine_and_the_home_network_are_local() {
+        let ip = |a: &str| Peer::Ip(a.parse().unwrap());
+        for local in ["127.0.0.1", "10.0.0.5", "172.17.0.1", "192.168.1.20", "169.254.3.4", "::1", "fd12::1", "fe80::1", "::ffff:192.168.1.2"] {
+            assert!(is_local(ip(local)), "{local}");
+        }
+        for remote in ["8.8.8.8", "100.64.0.1", "2001:db8::1", "2606:4700::1", "::ffff:8.8.8.8"] {
+            assert!(!is_local(ip(remote)), "{remote}");
+        }
+        assert!(!is_local(Peer::Key([0; 32])), "remote access");
+    }
 }

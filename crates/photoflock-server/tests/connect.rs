@@ -557,6 +557,8 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
 
     let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
     let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
+    let (address, fingerprint) = (running.address, running.fingerprint.clone());
+    let enrol_at_home = move |key: &ConnectKey| enrol(&Client::new(address, &fingerprint), key, DEVICE);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let device = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
@@ -575,12 +577,20 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
         assert_eq!(refused.code, 401);
         assert_eq!(get(paths::INFO.into(), Some("f".repeat(64))).await.code, 401);
 
-        // Enrolment with the library's key, then the token works, on as many streams as the device opens.
+        // Enrolment with the library's key is for the home network: away, a device needs the token it got there,
+        // which then works on as many streams as the device opens.
         let hello = Hello::decode(&get(paths::HELLO.into(), None).await.body).unwrap();
         let enrol = EnrolRequest::new(&key, &hello.nonce, DEVICE, "Phone, away").to_json().to_compact();
-        let enrolled = exchange(&connection, "POST", paths::ENROL, None, enrol.as_bytes(), 1 << 16).await.unwrap();
-        assert_eq!(enrolled.code, 200, "{}", String::from_utf8_lossy(&enrolled.body));
-        let token = Enrolled::decode(&enrolled.body).unwrap().token;
+        let refused = exchange(&connection, "POST", paths::ENROL, None, enrol.as_bytes(), 1 << 16).await.unwrap();
+        assert_eq!(refused.code, 400, "{}", String::from_utf8_lossy(&refused.body));
+        let at_home = tokio::task::spawn_blocking({
+            let key = key.clone();
+            move || enrol_at_home(&key)
+        })
+        .await
+        .unwrap();
+        assert_eq!(at_home.code, 200, "{}", String::from_utf8_lossy(&at_home.body));
+        let token = Enrolled::decode(&at_home.body).unwrap().token;
         let info = Info::decode(&get(paths::INFO.into(), Some(token.clone())).await.body).unwrap();
         assert_eq!((info.files, info.device.as_str()), (1, DEVICE));
         // Two at once, on streams of their own.
