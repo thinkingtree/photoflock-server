@@ -8,7 +8,7 @@
   "value" : {
     "helper" : {
       "kind" : "nas",
-      "version" : "0.7.0"
+      "version" : "0.8.0"
     },
     "name" : "DiskStation",
     "seenAt" : "2026-12-13T23:56:32Z"
