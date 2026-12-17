@@ -77,12 +77,16 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-/// Whether a request came from this machine or the local network: a loopback, private (RFC 1918), link-local or
-/// unique local address, not a remote access key or a public address (a port forwarded from the internet).
+/// Whether a request came from this machine, the local network or a VPN into it: a loopback, private (RFC 1918),
+/// shared (100.64.0.0/10, Tailscale's), link-local or unique local address. Not a remote access key, and not a public
+/// address (a port forwarded from the internet).
 pub fn is_local(peer: Peer) -> bool {
     match peer {
         Peer::Key(_) => false,
-        Peer::Ip(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Peer::Ip(std::net::IpAddr::V4(v4)) => {
+            let shared = v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || shared
+        }
         Peer::Ip(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
             Some(v4) => is_local(Peer::Ip(v4.into())),
             None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
@@ -467,10 +471,22 @@ mod local_peer_tests {
     #[test]
     fn only_this_machine_and_the_home_network_are_local() {
         let ip = |a: &str| Peer::Ip(a.parse().unwrap());
-        for local in ["127.0.0.1", "10.0.0.5", "172.17.0.1", "192.168.1.20", "169.254.3.4", "::1", "fd12::1", "fe80::1", "::ffff:192.168.1.2"] {
+        for local in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.17.0.1",
+            "192.168.1.20",
+            "169.254.3.4",
+            "100.64.0.1",
+            "100.101.102.103",
+            "::1",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
             assert!(is_local(ip(local)), "{local}");
         }
-        for remote in ["8.8.8.8", "100.64.0.1", "2001:db8::1", "2606:4700::1", "::ffff:8.8.8.8"] {
+        for remote in ["8.8.8.8", "100.63.255.255", "100.128.0.1", "2001:db8::1", "2606:4700::1", "::ffff:8.8.8.8"] {
             assert!(!is_local(ip(remote)), "{remote}");
         }
         assert!(!is_local(Peer::Key([0; 32])), "remote access");

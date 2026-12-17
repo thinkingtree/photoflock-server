@@ -28,17 +28,18 @@ An envelope of kind `library`. It is what makes a `.photoflock` folder a library
 | `libraryID` | string, UUID | The library's ID. Names the library's browse index (`index/<libraryID>/`) and its digest lists. |
 | `archiveSamples` | array of strings, optional | Up to 5 names of non-hidden top-level folders (directories only) of the Archive of the Mac that wrote it, sorted. Written when the key is missing or empty, never refreshed otherwise; `[]` when that Mac has no Archive. A Mac whose Archive holds none of the names, in a file another Mac wrote, warns that it may be a different Archive. |
 
-The Mac writes its own recorded library ID as the envelope's `id`, which can differ from `value.libraryID` (and a
-hand-made file may leave it empty). Always take the ID from `value.libraryID`. A reader must refuse a `libraryID` that
+The Mac writes the ID the file names (or, for a new file, the one it made) as the envelope's `id`, but older files
+may carry another one there (and a hand-made file may leave it empty). Always take the ID from `value.libraryID`. A reader must refuse a `libraryID` that
 isn't a UUID.
 
 **How devices agree on the library ID.** The first Mac to share a library writes `library.json` with a new ID. Every
-device that joins later takes the ID from the file, and a writer never changes the ID once the file names one. A Mac
-that finds a different ID than it expected while joining refuses to finish ("This folder contains a different shared
-library"). The file at its proper name is the library's ID for every device; conflicted copies of it are never read.
-If two Macs create the library at the same moment, the sync client keeps one file: after joining, a Mac checks the
-file on every pass, and when it names another ID, takes that ID and deletes the browse index it published under its
-own (its digest lists under that ID are retired by its next publication).
+device that joins later takes the ID from the file, and a writer never changes the ID once the file names one. The file
+at its proper name is the library's ID for every device; conflicted copies of it are never read. A Mac that joined an
+existing library and finds the file naming another ID by the time it publishes refuses to finish ("This folder
+contains a different shared library"). If two Macs create the library at the same moment, the sync client keeps one
+file, and the Mac whose file lost finishes its join anyway. After joining, a Mac checks the file on every pass; when
+it names another ID, the Mac takes that ID and deletes the library browse indexes it wrote under any other ID. Its
+digest list under the old ID is retired by its next publication that can list every root it describes.
 
 ## `collection.json`
 

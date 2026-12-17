@@ -43,10 +43,16 @@ file is the proof: it's exactly the people who can already read the library.
    with a token of the app's own. It keeps only the token's hash (`/data/access.sqlite`).
 4. Every later request carries the token. A refused token makes the app enrol once more.
 
-Enrolment works only from the home network: from this machine or a loopback, private (RFC 1918), link-local or unique
-local address. Over remote access, or from a public address (a port forwarded from the internet), it's refused with
-`bad_request`, and a device needs the token it got at home. A library folder can be shared with people outside the
-home, and reading it shouldn't let them reach the Archive from anywhere.
+Enrolment works only from the home network or a VPN into it: from a loopback, private (RFC 1918), shared
+(100.64.0.0/10, which Tailscale uses), link-local or unique local address. Over remote access, or from a public address
+(a port forwarded from the internet), it's refused with `bad_request`, and a device needs the token it got at home; the
+apps don't ask over remote access at all, and say to connect at home once. A library folder can be shared with people
+outside the home, and reading it shouldn't let them reach the Archive from anywhere.
+
+The helper judges by the address a connection comes from, so anything that rewrites it weakens the rule: a reverse
+proxy in front of the API, or Docker's userland proxy (IPv6 to an IPv4-only container, rootless Docker or Podman),
+makes every client look like the proxy's private address. Publish the API port directly to reach it from outside the
+home only through remote access.
 
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same
