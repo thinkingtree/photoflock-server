@@ -23,7 +23,7 @@ use crate::status::Status;
 use flock_dropbox::watch::{pause, watch_folder, Watcher};
 use flock_format::envelope::Envelope;
 use flock_format::library::{is_active, seen_at, RecordedPlace, INBOX_ROLE};
-use flock_format::paths::file_key;
+use flock_format::paths::FileKeys;
 use flock_store::Clock;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +59,7 @@ pub struct Targets {
 }
 
 /// The Inboxes active Macs record in Dropbox (`others`: the device files a pass read) that the helper indexes
-/// (`indexed`: `Config::other_folders`). Dropbox's paths ignore case, so they're matched that way.
+/// (`indexed`: `Config::other_folders`), matched by `FileKeys` (Dropbox's paths ignore case).
 pub fn targets(others: &[Envelope], indexed: &[String], now: i64) -> Targets {
     let recorded: BTreeSet<String> = others
         .iter()
@@ -68,8 +68,10 @@ pub fn targets(others: &[Envelope], indexed: &[String], now: i64) -> Targets {
         .collect();
     let mut folders = Vec::new();
     let mut unread = Vec::new();
+    // By `FileKeys`: the exact folder, else the one folder spelled another way.
+    let keys = FileKeys::new(indexed.iter(), |folder| folder.as_str());
     for inbox in &recorded {
-        match indexed.iter().find(|f| file_key(f) == file_key(inbox)) {
+        match keys.get(inbox) {
             Some(folder) if !folders.contains(folder) => folders.push(folder.clone()),
             Some(_) => {}
             None => unread.push(inbox.as_str()),

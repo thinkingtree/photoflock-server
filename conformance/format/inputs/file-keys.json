@@ -49,6 +49,19 @@
         "x/A.jpg"
       ],
       "path": "x/B.jpg"
+    },
+    {
+      "files": [
+        "Café/a.jpg",
+        "Café/a.jpg"
+      ],
+      "path": "Café/a.jpg"
+    },
+    {
+      "files": [
+        "Café/a.jpg"
+      ],
+      "path": "Café/a.jpg"
     }
   ]
 }
