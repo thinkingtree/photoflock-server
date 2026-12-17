@@ -48,6 +48,12 @@ pub enum Outcome {
     },
     /// Another device's live lease holds it.
     Held(String),
+    /// A newer app wrote it, in a row format this build doesn't write: left alone, so the household's index is never
+    /// taken back to an older format.
+    NewerFormat {
+        writer: String,
+        format: i64,
+    },
 }
 
 impl Outcome {
@@ -59,6 +65,7 @@ impl Outcome {
             Outcome::ShrinkWaiting { now, listed } => format!("waiting: {now} found where {listed} are listed (a drop to under half waits an hour)"),
             Outcome::FullerElsewhere { writer, listed, now } => format!("left alone: {writer}'s fuller index lists {listed}, this pass found {now}"),
             Outcome::Held(by) => format!("held by {by}"),
+            Outcome::NewerFormat { writer, format } => format!("left alone: {writer} writes it in row format {format}, newer than this helper's"),
         }
     }
 }
@@ -140,11 +147,13 @@ pub struct Writers<'a> {
     pub active: &'a dyn Fn(&str) -> bool,
 }
 
-/// Writes the base layer of `id`'s browse index (`role` says whether `id` is an Archive's or the library's): `rows` by month, under the folder's lease, which is taken
+/// Writes the base layer of `id`'s browse index (`role` says whether `id` is an Archive's or the library's, or another
+/// folder's, `folder`, which the manifest names so readers find the layer by it): `rows` by month, under the folder's
+/// lease, which is taken
 /// for this write and given back after it on every path. Left alone when another device's live lease holds it, when
 /// another writer that is still writing lists more rows than this pass found (a helper that has scanned less never
 /// replaces a fuller one; a writer that stopped saving its layer two days ago, such as a helper whose `/data` was lost,
-/// only gets the shrink wait), or
+/// only gets the shrink wait), when a newer app wrote it in a newer row format, or
 /// while a drop to under half waits. Every time written is read from `clock` when it's written.
 #[allow(clippy::too_many_arguments)]
 pub fn publish_base(
@@ -156,17 +165,33 @@ pub fn publish_base(
     device_name: &str,
     role: Role,
     id: &str,
+    layer_folder: Option<&str>,
     time_zone: &str,
     rows: &[Row],
 ) -> flock_store::Result<Outcome> {
     let path = base_path(id);
-    let holder = match LeaseHolder::hold(store.clone(), &format!("{path}/{}", lease::FILE_NAME), device, device_name, LEASE_OPERATION, clock.clone())?
-    {
+    let folder = ManifestedFolder::new(store.as_ref(), &path, &[lease::FILE_NAME]);
+    // A layer a newer app writes in a newer row format is left to it, before taking its lease, so this helper never
+    // holds a lease the newer writer waits on. Checked again under the lease.
+    if let Some(outcome) = newer_format(&folder.manifest()?) {
+        return Ok(outcome);
+    }
+    let holder = match LeaseHolder::hold(
+        store.clone(),
+        &format!("{path}/{}", lease::FILE_NAME),
+        device,
+        device_name,
+        LEASE_OPERATION,
+        lease::Timing::BROWSE_INDEX,
+        clock.clone(),
+    )? {
         Holding::Taken(holder) => holder,
         Holding::Held(other) => return Ok(Outcome::Held(other.map(|l| l.device_name).unwrap_or_else(|| "another device".into()))),
     };
-    let folder = ManifestedFolder::new(store.as_ref(), &path, &[lease::FILE_NAME]);
     let manifest = folder.manifest()?;
+    if let Some(outcome) = newer_format(&manifest) {
+        return Ok(outcome);
+    }
     let listed = listed(&manifest, browse_index::ROWS_FOLDER);
     let writer = manifest.as_ref().and_then(|m| m.attributes.as_ref()?.get("writer").cloned());
     if let (Some(writer), Some(listed)) = (&writer, listed) {
@@ -190,7 +215,10 @@ pub fn publish_base(
         writer_name: Some(device_name.into()),
         includes_people: false,
         calendar_time_zone: Some(time_zone.into()),
-        extra: [(BASE_LAYER.0.to_string(), BASE_LAYER.1.to_string())].into(),
+        extra: [(BASE_LAYER.0.to_string(), BASE_LAYER.1.to_string())]
+            .into_iter()
+            .chain(layer_folder.map(|f| (browse_index::FOLDER_ATTRIBUTE.to_string(), browse_index::normal_folder(f))))
+            .collect(),
     };
     let files: Vec<_> = months
         .iter()
@@ -202,6 +230,14 @@ pub fn publish_base(
     }
     let (update, written) = folder.replace_with(clock(), INDEX_REFRESH, INDEX_REFRESH, files, Some(info.attributes()), |_| false)?;
     Ok(if update.saved { Outcome::Saved { written } } else { Outcome::Unchanged })
+}
+
+/// `Outcome::NewerFormat` when a newer app published the layer in a row format this helper doesn't write.
+fn newer_format(manifest: &Option<Manifest>) -> Option<Outcome> {
+    let attributes = manifest.as_ref()?.attributes.as_ref()?;
+    let format = attributes.get("rowFormat")?.parse::<i64>().ok().filter(|f| *f > browse_index::ROW_FORMAT as i64)?;
+    let writer = attributes.get("writer").cloned().unwrap_or_else(|| "a newer app".into());
+    Some(Outcome::NewerFormat { writer, format })
 }
 
 #[cfg(test)]

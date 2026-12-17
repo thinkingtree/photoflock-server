@@ -4,7 +4,7 @@
 use crate::store::{keyed_lock, Store};
 use crate::Result;
 use flock_format::envelope::Envelope;
-use flock_format::lease::{Lease, HEARTBEAT};
+use flock_format::lease::{Lease, Timing};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -135,7 +135,7 @@ impl<'a> LeaseFile<'a> {
 /// A clock the holder reads for every heartbeat, so a lease is never written with a time taken before a long pass.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// A lease this process holds: heartbeats on a thread of its own every `HEARTBEAT` seconds for
+/// A lease this process holds: heartbeats on a thread of its own every `Timing::heartbeat` seconds for
 /// as long as it lives, `confirm`ed just before each write, and given back when dropped, on every path.
 pub struct LeaseHolder {
     store: Arc<dyn Store>,
@@ -154,10 +154,26 @@ pub enum Holding {
 }
 
 impl LeaseHolder {
-    /// Takes the lease at `path` for `device`, at the clock's time now, unless another device's is live.
-    pub fn hold(store: Arc<dyn Store>, path: &str, device: &str, device_name: &str, operation: &str, clock: Clock) -> Result<Holding> {
+    /// Takes the lease at `path` for `device`, at the clock's time now, unless another device's is live; heartbeats
+    /// and goes stale by `timing`.
+    pub fn hold(
+        store: Arc<dyn Store>,
+        path: &str,
+        device: &str,
+        device_name: &str,
+        operation: &str,
+        timing: Timing,
+        clock: Clock,
+    ) -> Result<Holding> {
         let now = clock();
-        let lease = Lease { device: device.into(), device_name: device_name.into(), operation: operation.into(), started_at: now, heartbeat_at: now };
+        let lease = Lease {
+            device: device.into(),
+            device_name: device_name.into(),
+            operation: operation.into(),
+            started_at: now,
+            heartbeat_at: now,
+            stale_after: timing.stale_after,
+        };
         if let Taking::Held(other) = LeaseFile::new(store.as_ref(), path).take(&lease, || {})? {
             return Ok(Holding::Held(other));
         }
@@ -169,7 +185,7 @@ impl LeaseHolder {
                 let (stopped, wake) = &*stop;
                 let mut stopped = stopped.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    stopped = wake.wait_timeout(stopped, Duration::from_secs(HEARTBEAT as u64)).unwrap_or_else(|e| e.into_inner()).0;
+                    stopped = wake.wait_timeout(stopped, Duration::from_secs(timing.heartbeat.max(1) as u64)).unwrap_or_else(|e| e.into_inner()).0;
                     if *stopped {
                         return;
                     }

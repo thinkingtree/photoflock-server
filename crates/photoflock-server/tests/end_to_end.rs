@@ -267,12 +267,27 @@ fn a_live_lease_holds_the_layer_for_its_writer() {
         operation: "browseIndex".into(),
         started_at: now() - 10,
         heartbeat_at: now() - 10,
+        stale_after: flock_format::lease::Timing::BROWSE_INDEX.stale_after,
     };
     fs::write(folder.join("lease.json"), lease.envelope(1, now() - 10).encode()).unwrap();
     let report = Helper::open(config(&sample, HELPER, now())).unwrap().pass().unwrap();
     assert_eq!(report.base, Some(Outcome::Held("Other NAS".into())));
     assert!(!folder.join("manifest.json").exists());
     assert_eq!(fs::read(folder.join("lease.json")).unwrap(), lease.envelope(1, now() - 10).encode(), "the other device's lease is left alone");
+}
+
+#[test]
+fn a_layer_a_newer_app_wrote_in_a_newer_row_format_is_left_alone() {
+    let sample = sample();
+    let folder = sample.library.join(format!("index/{ARCHIVE}.base"));
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = format!(
+        r#"{{"attributes":{{"id":"{ARCHIVE}","kind":"browseIndex","layer":"base","people":"0","role":"archive","rowFormat":"2","writer":"newer-nas"}},"files":[],"format":1,"retired":[],"writtenAt":"2026-12-01T00:00:00Z"}}"#
+    );
+    fs::write(folder.join("manifest.json"), &manifest).unwrap();
+    let report = Helper::open(config(&sample, HELPER, now())).unwrap().pass().unwrap();
+    assert_eq!(report.base, Some(Outcome::NewerFormat { writer: "newer-nas".into(), format: 2 }));
+    assert_eq!(fs::read_to_string(folder.join("manifest.json")).unwrap(), manifest);
 }
 
 #[test]
@@ -721,6 +736,7 @@ fn photos_no_nas_folder_holds_are_read_through_dropbox_once() {
     let (attributes, camera_rows) = rows(&format!("index/{folder}.base/"));
     assert_eq!(attributes.get("role").map(String::as_str), Some("folder"));
     assert_eq!(attributes.get("id"), Some(&folder));
+    assert_eq!(attributes.get("folder").map(String::as_str), Some("/Camera Uploads"), "readers find the layer by it");
     assert_eq!(camera_rows.keys().map(String::as_str).collect::<Vec<_>>(), vec!["2026-12-01 10.00.00.jpg", "2026-12-02 11.00.00.jpg"]);
     assert_eq!(camera_rows["2026-12-02 11.00.00.jpg"].sha256, sha(&offset));
     // No digest list for a folder: only the Archive's and the library's.

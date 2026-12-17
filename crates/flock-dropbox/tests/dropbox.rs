@@ -83,13 +83,22 @@ fn creates_exclusively_and_retires_by_revision() {
 fn leases_and_manifested_folders_work_on_it() {
     let mock = Mock::start();
     let store = store(&mock);
-    let lease = Lease { device: "helper".into(), device_name: "NAS".into(), operation: "browseIndex".into(), started_at: 1000, heartbeat_at: 1000 };
+    let lease = Lease {
+        device: "helper".into(),
+        device_name: "NAS".into(),
+        operation: "browseIndex".into(),
+        started_at: 1000,
+        heartbeat_at: 1000,
+        stale_after: 300,
+    };
     assert_eq!(LeaseFile::new(&store, "index/a.base/lease.json").take(&lease, || {}).unwrap(), Taking::Taken);
     // Another device can't take it while it's live.
     let other = Lease { device: "mac".into(), started_at: 1010, heartbeat_at: 1010, ..lease.clone() };
     assert!(matches!(LeaseFile::new(&store, "index/a.base/lease.json").take(&other, || {}).unwrap(), Taking::Held(Some(_))));
 
     let folder = ManifestedFolder::new(&store, "facts/helper", &[]);
+    // Uploads are stamped by the server's clock, which a sweep goes by.
+    mock.state.lock().unwrap().clock = 2000;
     let files = vec![("digests-".to_string(), "bin", b"first".to_vec(), 1i64), ("digests-".to_string(), "bin", b"second".to_vec(), 1)];
     let (update, written) = folder.replace_with(2000, 3600, 86400, files, None, |_| false).unwrap();
     assert!(update.saved);

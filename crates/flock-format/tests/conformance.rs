@@ -116,6 +116,7 @@ fn envelopes_match_swift() {
         operation: "browseIndex".into(),
         started_at: at,
         heartbeat_at: at + 30,
+        stale_after: 2700,
     };
     let swift = golden("envelopes/lease-from-type.json");
     assert_eq!(String::from_utf8(lease.envelope(1, at).encode()).unwrap(), String::from_utf8(swift.clone()).unwrap());
@@ -264,4 +265,56 @@ fn a_large_rows_shard_compresses_as_swift_does() {
     let body = compression::inflate(&swift[5..], 1 << 30).unwrap();
     assert!(browse_index::shard_body(&rows) == body, "large rows body differs");
     assert!(browse_index::encode_shard(&rows) == swift, "large rows compressed bytes differ");
+}
+
+fn future(name: &str) -> Json {
+    Json::parse(&std::fs::read(root().join("future").join(name)).unwrap()).unwrap()
+}
+
+/// What a later build may write, which this one must read around: `conformance/format/future/`.
+#[test]
+fn a_shard_with_rows_this_build_cant_read_keeps_the_rest() {
+    let fixture = future("rows.json");
+    let body = rows_body(fixture.get("rows").unwrap());
+    let mut shard = b"PFBR".to_vec();
+    shard.push(browse_index::ROW_FORMAT);
+    shard.extend(compression::deflate(&body));
+    let read: Vec<String> = browse_index::decode_shard(&shard).unwrap().into_iter().map(|row| row.path).collect();
+    let readable: Vec<String> = fixture.get("readable").unwrap().as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    assert_eq!(read, readable);
+}
+
+#[test]
+fn a_digest_list_with_tags_this_build_doesnt_know_reads_the_rest() {
+    let fixture = future("digests.json");
+    let body: Vec<u8> = {
+        let text = fixture.get("body").unwrap().as_str().unwrap();
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    };
+    let mut data = digest_list::MAGIC.to_vec();
+    data.push(digest_list::VERSION);
+    data.extend(compression::deflate(&body));
+    let expected: Vec<DigestRecord> = fixture
+        .get("records")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| DigestRecord {
+            path: item.get("path").unwrap().as_str().unwrap().into(),
+            size: item.get("size").unwrap().as_i64().unwrap(),
+            modified: item.get("modified").unwrap().as_i64().unwrap(),
+            sha256: digest(item.get("sha256").unwrap().as_str().unwrap()).unwrap(),
+            dropbox: item.get("dropbox").and_then(Json::as_str).map(|h| digest(h).unwrap()),
+        })
+        .collect();
+    assert_eq!(digest_list::decode(&data).unwrap(), expected);
+    // The previous layout (version 1) is never read as this one.
+    data[4] = 1;
+    assert!(digest_list::decode(&data).is_err());
+}
+
+/// The shard body `{"rows":[...]}` for rows given as JSON, compact with sorted keys.
+fn rows_body(rows: &Json) -> Vec<u8> {
+    Json::Object(BTreeMap::from([("rows".to_string(), rows.clone())])).to_compact().into_bytes()
 }

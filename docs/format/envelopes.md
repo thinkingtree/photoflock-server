@@ -98,9 +98,10 @@ Writing:
 
 ### A newer format
 
-If any settings file has `format` greater than 2, the Mac app treats the whole library's settings as read-only: it
-reads what it can and writes nothing. A tool should do the same. A newer format means a newer app may have changed
-what a value means.
+A file whose `format` is greater than 2 was written by a newer app that may have changed what its value means. The Mac
+app reads what it can of that file and never writes, moves or removes it (nor its conflicted copies), and goes on
+writing every other file. Only a newer `library.json` makes the whole library read-only. A tool should do the same.
+See [versions](versions.md#how-each-kind-of-change-is-made).
 
 ### Merging
 

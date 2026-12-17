@@ -153,21 +153,21 @@ and `keywords`, a date before 1970, and a path with quotes, a backslash, a contr
 ## 5. A digest list shard byte by byte
 
 The smallest shard the Mac app wrote is `conformance/format/golden/digests/05.digests`, 54 bytes (in a library it
-would be named `05-96740cc6d1ab73c0.digests`, by its SHA-256):
+would be named `05-c341dc2f6900daa0.digests`, by its SHA-256):
 
 ```
 $ xxd ../../golden/digests/05.digests
-00000000: 5046 444c 0163 644d d4cb 2a48 6768 3832  PFDL.cdM..*Hgh82
-00000010: ff2a 0f43 c06c 5e37 c7e5 8777 71f4 ffd2  .*.C.l^7...wq...
-00000020: 089d 2b1f ae50 b7b2 c1a5 fa60 b9b5 ac43  ..+..P.....`...C
-00000030: 6e45 73db 3b00                           nEs.;.
+00000000: 5046 444c 0263 644d d4cb 2a48 6768 3832  PFDL.cdM..*Hgh82
+00000010: ff2a 4fc0 6c5e 37c7 e587 7771 f4ff d208  .*O.l^7...wq....
+00000020: 9d2b 1fae 50b7 b2c1 a5fa 60b9 b5ac 436e  .+..P.....`...Cn
+00000030: 4573 db3b 0600                           Es.;..
 ```
 
-`50 46 44 4c` is `PFDL`, `01` the version, and the other 49 bytes are raw DEFLATE. Inflated, the body is 46 bytes:
+`50 46 44 4c` is `PFDL`, `02` the version, and the other 49 bytes are raw DEFLATE. Inflated, the body is 46 bytes:
 
 ```
-01 05 61 2e 6a 70 67 00 80 c4 9f d5 0c 00 50 9b 0d 46 41 a7 c3 ba 08 8f fa 28 55 9d 1f 57 20 7e
-a9 80 44 7b c1 77 3b 1d 40 6d 78 83 86 ee
+01 05 61 2e 6a 70 67 00 80 c4 9f d5 0c 50 9b 0d 46 41 a7 c3 ba 08 8f fa 28 55 9d 1f 57 20 7e a9
+80 44 7b c1 77 3b 1d 40 6d 78 83 86 ee 00
 ```
 
 | Bytes | Field | Value |
@@ -177,8 +177,8 @@ a9 80 44 7b c1 77 3b 1d 40 6d 78 83 86 ee
 | `61 2e 6a 70 67` | path | `a.jpg` |
 | `00` | size | 0 bytes |
 | `80 c4 9f d5 0c` | zigzag modified | 3400000000, so 1700000000 (2023-11-14T22:13:20Z) |
-| `00` | flags | no Dropbox hash follows |
 | `50 9b … 86 ee` (32 bytes) | SHA-256 | `509b0d4641a7c3ba088ffa28559d1f57207ea980447bc1773b1d406d788386ee` |
+| `00` | extension area length | empty: no Dropbox hash |
 
 Decoding the varint `80 c4 9f d5 0c`: the low seven bits of each byte, lowest first, are 0, 68, 31, 85, 12, so
 `0 + 68·2^7 + 31·2^14 + 85·2^21 + 12·2^28 = 3400000000`. It is even, so the time is positive: 3400000000 / 2.
@@ -186,7 +186,7 @@ Decoding the varint `80 c4 9f d5 0c`: the low seven bits of each byte, lowest fi
 Why shard 05? `a.jpg` is at the top, so its folder is `""`, whose FNV-1a is `cbf29ce484222325`, and that mod 32 is
 5. The helper's shards in `rust-output` work the same way: `Camera/gps.jpg` and `Camera/null island.jpg` are in
 shard 14, because FNV-1a of `Camera` is `54d1b2a64667e32e`, which is 14 mod 32. That shard's records each have a
-Dropbox hash (flags `01`), so they are 32 bytes longer.
+Dropbox hash: an extension area of 34 bytes (`22`), holding tag `01`, length `20` (32), and the hash.
 
 The helper's facts are in `facts/6f2d7c9e-3a1b-4c5d-8e9f-0a1b2c3d4e5f/`: three shards of the list
 `0b6f3f1e-8f5c-4b8e-9a51-0e3c3d2a1b7c` (the Archive), 13 records in all, one per photo. See [facts](facts.md).
@@ -239,7 +239,7 @@ def varint(body, i):
             return value, i
 
 def digests(data):
-    assert data[:4] == b"PFDL" and data[4] == 1
+    assert data[:4] == b"PFDL" and data[4] == 2
     body = zlib.decompress(data[5:], -15)
     count, i = varint(body, 0)
     for _ in range(count):
@@ -248,11 +248,15 @@ def digests(data):
         size, i = varint(body, i)
         z, i = varint(body, i)
         modified = (z >> 1) ^ -(z & 1)
-        flags = body[i]; i += 1
         sha256 = body[i:i + 32].hex(); i += 32
-        dropbox = None
-        if flags & 1:
-            dropbox = body[i:i + 32].hex(); i += 32
+        extensions, i = varint(body, i)
+        end, dropbox = i + extensions, None
+        while i < end:
+            tag = body[i]
+            length, i = varint(body, i + 1)
+            if tag == 1:
+                dropbox = body[i:i + length].hex()
+            i += length
         yield path, size, modified, sha256, dropbox
 
 library_id = envelope("library.json")["value"]["libraryID"]

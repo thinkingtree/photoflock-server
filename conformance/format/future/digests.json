@@ -1,0 +1,19 @@
+{
+  "about": "A digest list body (before compression) as a later build might write it: records whose extension areas hold tags this build doesn't know (7, 200) beside the Dropbox hash (1). Readers skip unknown tags by their length. `records` is what every reader must return.",
+  "body": "0207782f612e6a70676480c49fd50c000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0507036e657707782f622e6a7067c80182c49fd50c202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f240120aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac800",
+  "records": [
+    {
+      "modified": 1700000000,
+      "path": "x/a.jpg",
+      "sha256": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "size": 100
+    },
+    {
+      "dropbox": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "modified": 1700000001,
+      "path": "x/b.jpg",
+      "sha256": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "size": 200
+    }
+  ]
+}

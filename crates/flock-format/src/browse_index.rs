@@ -27,10 +27,11 @@ pub fn base_layer_id(id: &str) -> String {
     format!("{id}.base")
 }
 
-/// The ID of the base layer for another folder of the library's cloud account, such as
+/// The ID a writer gives the base layer for another folder of the library's cloud account, such as
 /// `/Camera Uploads`, by its path from the account's top: `folder-` and the first 16 hex digits of the SHA-256 of
 /// that path in lower case (the cloud's names are case-insensitive), with one leading `/` and none trailing. Its rows'
-/// paths are relative to the folder, and its manifest's `role` is `folder` and `id` this ID.
+/// paths are relative to the folder, its manifest's `role` is `folder` and `id` this ID, and its `folder` attribute
+/// ([`FOLDER_ATTRIBUTE`]) the folder's path. Readers never derive the ID: they find the layer by that attribute.
 pub fn folder_layer_id(folder: &str) -> String {
     format!("folder-{}", &crate::hashes::sha256_hex(normal_folder(folder).to_lowercase().as_bytes())[..16])
 }
@@ -39,6 +40,11 @@ pub fn folder_layer_id(folder: &str) -> String {
 pub fn normal_folder(folder: &str) -> String {
     format!("/{}", folder.trim_matches('/'))
 }
+
+/// The manifest attribute naming the folder a `folder` layer is for: its path from the cloud account's top, one leading
+/// `/` and none trailing ([`normal_folder`]), spelled as the writer was given it. Readers compare it without regard to
+/// case or Unicode normalization.
+pub const FOLDER_ATTRIBUTE: &str = "folder";
 
 /// The base layer's manifest attribute, which tells it from a Mac's index.
 pub const BASE_LAYER: (&str, &str) = ("layer", "base");
@@ -202,8 +208,24 @@ impl Row {
         Json::Object(object)
     }
 
+    /// A row as both apps read it: an error for a row this build can't read (a `kind` a later build added, a missing
+    /// key, or a key this build knows holding another type), which the shard then skips ([`decode_shard`]).
     pub fn from_json(json: &Json) -> Result<Row, FormatError> {
         let object = json.as_object().ok_or(FormatError::Malformed("row"))?;
+        // A known key of another type is a row from a writer that means something else by it: never half-read.
+        let typed = |key: &'static str, fits: fn(&Json) -> bool| match object.get(key) {
+            Some(value) if !matches!(value, Json::Null) && !fits(value) => Err(FormatError::Malformed(key)),
+            _ => Ok(()),
+        };
+        for key in ["sha256", "dropbox", "dateSource", "camera"] {
+            typed(key, |v| v.as_str().is_some())?;
+        }
+        for key in ["offset", "width", "height"] {
+            typed(key, |v| v.as_i64().is_some())?;
+        }
+        typed("date", |v| v.as_f64().is_some())?;
+        typed("screenshot", |v| v.as_bool().is_some())?;
+        typed("location", |v| v.as_array().is_some_and(|a| a.iter().all(|n| n.as_f64().is_some())))?;
         let text = |key: &str| object.get(key).and_then(Json::as_str).map(String::from);
         let int = |key: &str| object.get(key).and_then(Json::as_i64);
         let kind = text("kind").and_then(|k| Kind::parse(&k)).ok_or(FormatError::Malformed("row kind"))?;
@@ -252,7 +274,14 @@ pub fn decode_shard(data: &[u8]) -> Result<Vec<Row>, FormatError> {
     }
     let json = compression::inflate(&data[5..], INFLATE_LIMIT).map_err(|_| FormatError::Malformed("rows body"))?;
     let body = Json::parse(&json).map_err(|_| FormatError::Malformed("rows JSON"))?;
-    body.get("rows").and_then(Json::as_array).ok_or(FormatError::Malformed("rows array"))?.iter().map(Row::from_json).collect()
+    // One row a later build wrote in a way this one can't read costs only that row, never the month.
+    Ok(body
+        .get("rows")
+        .and_then(Json::as_array)
+        .ok_or(FormatError::Malformed("rows array"))?
+        .iter()
+        .filter_map(|row| Row::from_json(row).ok())
+        .collect())
 }
 
 /// What a browse index is, kept in its manifest's attributes.

@@ -539,7 +539,7 @@ impl Helper {
         // The library's own list stays as it is: its pass writes it.
         let library_list = self.library_catalog.as_ref().and_then(|c| c.state(LIBRARY_ID_STATE).ok().flatten());
         let keep = |id: &str| library_list.as_deref() == Some(id);
-        let (facts, base) = self.publish_root(&self.catalog, Role::Archive, &archive.archive_id, &zone_name, &paired, Some(&keep), &others)?;
+        let (facts, base) = self.publish_root(&self.catalog, Role::Archive, &archive.archive_id, None, &zone_name, &paired, Some(&keep), &others)?;
         report.facts = facts;
         self.status.lease(Some(match &base {
             Outcome::Held(by) => format!("held by {by}: the base layer waits"),
@@ -558,6 +558,7 @@ impl Helper {
         catalog: &Catalog,
         role: Role,
         id: &str,
+        folder: Option<&str>,
         zone_name: &str,
         paired: &pairing::Paired,
         keep: Option<&dyn Fn(&str) -> bool>,
@@ -578,6 +579,7 @@ impl Helper {
             &self.config.name,
             role,
             id,
+            folder,
             zone_name,
             &paired.rows,
         )
@@ -650,7 +652,7 @@ impl Helper {
             report.note = paired.note(&root.display().to_string());
             self.stopped()?;
             let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
-            let (facts, base) = self.publish_root(catalog, Role::Library, &id, &zone_name, &paired, Some(&|_| true), &others)?;
+            let (facts, base) = self.publish_root(catalog, Role::Library, &id, None, &zone_name, &paired, Some(&|_| true), &others)?;
             report.facts = facts;
             report.base = Some(base);
             Ok(())
@@ -749,7 +751,7 @@ impl Helper {
             self.stopped()?;
             self.status.phase(Phase::Publishing);
             let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
-            let (_, base) = self.publish_root(&self.catalog, Role::Folder, &id, &zone_name, &paired, None, &others)?;
+            let (_, base) = self.publish_root(&self.catalog, Role::Folder, &id, Some(folder), &zone_name, &paired, None, &others)?;
             report.base = Some(base);
             Ok(())
         })();

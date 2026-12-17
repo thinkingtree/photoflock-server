@@ -1,8 +1,9 @@
 //! A device's digest list: binary records, raw-DEFLATE compressed, sharded by folder.
 //!
-//! `PFDL`, version byte 1, then the compressed body: a varint count, and per record sorted by path: varint path length,
-//! UTF-8 path, varint size (as unsigned bits), zigzag varint modification second, a flags byte (bit 0: a Dropbox hash
-//! follows), the 32-byte SHA-256, and the 32-byte Dropbox hash when flagged.
+//! `PFDL`, version byte 2, then the compressed body: a varint count, and per record sorted by path: varint path length,
+//! UTF-8 path, varint size (as unsigned bits), zigzag varint modification second, the 32-byte SHA-256, and an extension
+//! area: a varint byte length, then entries of a tag byte, a varint length and that many bytes. Readers skip tags they
+//! don't know, so a record gains a hash or a fact without a new version. Tag 1: the 32-byte Dropbox content hash.
 
 use crate::compression;
 use crate::hashes::stable_hash;
@@ -10,7 +11,9 @@ use crate::FormatError;
 
 pub const SHARD_COUNT: u64 = 32;
 pub const MAGIC: &[u8; 4] = b"PFDL";
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
+/// The extension entry holding a Dropbox content hash. Tag numbers are never reused.
+pub const TAG_DROPBOX: u8 = 1;
 pub const EXTENSION: &str = "digests";
 /// Inflated bodies past this are damage (a shard of a million records is about 80 MB).
 const INFLATE_LIMIT: u64 = 512 << 20;
@@ -52,11 +55,15 @@ pub fn encode_body(records: &[DigestRecord]) -> Vec<u8> {
         body.extend_from_slice(record.path.as_bytes());
         push_varint(record.size as u64, &mut body);
         push_varint(((record.modified << 1) ^ (record.modified >> 63)) as u64, &mut body);
-        body.push(record.dropbox.is_some() as u8);
         body.extend_from_slice(&record.sha256);
+        let mut extensions = Vec::new();
         if let Some(dropbox) = record.dropbox {
-            body.extend_from_slice(&dropbox);
+            extensions.push(TAG_DROPBOX);
+            push_varint(dropbox.len() as u64, &mut extensions);
+            extensions.extend_from_slice(&dropbox);
         }
+        push_varint(extensions.len() as u64, &mut body);
+        body.extend_from_slice(&extensions);
     }
     body
 }
@@ -77,14 +84,23 @@ pub fn decode(data: &[u8]) -> Result<Vec<DigestRecord>, FormatError> {
     let count = reader.varint()?;
     let mut records = Vec::with_capacity(count.min(1_000_000) as usize);
     for _ in 0..count {
-        let length = reader.varint()? as usize;
+        let length = reader.length()?;
         let path = String::from_utf8(reader.bytes(length)?.to_vec()).map_err(|_| FormatError::Malformed("digest list path"))?;
         let size = reader.varint()? as i64;
         let zigzag = reader.varint()?;
         let modified = ((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64);
-        let flags = reader.bytes(1)?[0];
         let sha256: [u8; 32] = reader.bytes(32)?.try_into().unwrap();
-        let dropbox = if flags & 1 == 1 { Some(reader.bytes(32)?.try_into().unwrap()) } else { None };
+        let length = reader.length()?;
+        let mut extensions = Reader { data: reader.bytes(length)?, offset: 0 };
+        let mut dropbox = None;
+        while extensions.offset < extensions.data.len() {
+            let tag = extensions.bytes(1)?[0];
+            let length = extensions.length()?;
+            let value = extensions.bytes(length)?;
+            if tag == TAG_DROPBOX {
+                dropbox = Some(value.try_into().map_err(|_| FormatError::Malformed("digest list Dropbox hash"))?);
+            }
+        }
         records.push(DigestRecord { path, size, modified, sha256, dropbox });
     }
     Ok(records)
@@ -101,6 +117,10 @@ impl<'a> Reader<'a> {
         let slice = &self.data[self.offset..end];
         self.offset = end;
         Ok(slice)
+    }
+    /// A varint that counts bytes.
+    fn length(&mut self) -> Result<usize, FormatError> {
+        usize::try_from(self.varint()?).map_err(|_| FormatError::Malformed("digest list length"))
     }
     fn varint(&mut self) -> Result<u64, FormatError> {
         let mut value: u64 = 0;

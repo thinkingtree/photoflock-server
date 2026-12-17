@@ -53,12 +53,12 @@ Every photo, RAW and video under the root that is in its place and available, an
 (for a Mac, also one it took from a helper's list as its own, above).
 Paths are relative to the root.
 
-### Shard layout (`PFDL`, version 1)
+### Shard layout (`PFDL`, version 2)
 
 | Offset | Size | Content |
 |---|---|---|
 | 0 | 4 | ASCII `PFDL` |
-| 4 | 1 | Version, `0x01` |
+| 4 | 1 | Version, `0x02` |
 | 5 | rest | The body, [raw DEFLATE](encodings.md#compression) |
 
 The body, inflated:
@@ -70,16 +70,26 @@ count × record, sorted by path:
   bytes   path, UTF-8
   varint  size, as the 64 bits of a signed integer (not zigzag)
   varint  zigzag(modified)
-  u8      flags: bit 0 set means a Dropbox hash follows
   32      SHA-256, raw bytes
-  32      Dropbox content hash, raw bytes (only when flag bit 0 is set)
+  varint  extension area length in bytes
+  entries filling the extension area, each:
+    u8      tag
+    varint  length in bytes
+    bytes   value
 ```
+
+| Tag | Value |
+|---|---|
+| 1 | Dropbox content hash, 32 raw bytes |
 
 - Varints are unsigned LEB128: seven bits per byte, low bits first, the high bit set on every byte but the last.
   See [encodings](encodings.md#varints-and-zigzag).
 - `modified` is the file's modification time in whole seconds since 1970, rounded down. Devices agree on times only to
   the second. Zigzag lets times before 1970 stay short.
-- Writers set flags to exactly 0 or 1. Readers test only bit 0 and must ignore the others.
+- **Readers skip entries whose tag they don't know**, using its length. This is how a record gains a field (a OneDrive
+  hash, say) without a new version: a new tag, never a new meaning for an old one. Tag numbers are never reused.
+- Writers write entries in ascending tag order, at most one per tag, so the same record always gives the same bytes.
+- A known tag with a value of the wrong length is damage: don't read the file.
 - Paths are sorted by their text (see [the browse index](browse-index.md#sort-order) on how the Mac and the helper
   sort differ for decomposed names). Readers must not depend on the order.
 - Bytes after the last record are ignored.

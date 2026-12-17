@@ -10,6 +10,7 @@
     "deviceName" : "DiskStation",
     "heartbeatAt" : "2026-12-13T23:57:02Z",
     "operation" : "browseIndex",
+    "staleAfter" : 2700,
     "startedAt" : "2026-12-13T23:56:32Z"
   }
 }

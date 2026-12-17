@@ -1,0 +1,74 @@
+{
+  "about": "Rows as a later build might write them, in one month's shard. A reader skips each row it can't read (an unknown kind, a key it knows holding another type, a missing required key) and reads the rest; unknown keys are ignored. `readable` lists the paths every reader must return, in order.",
+  "readable": [
+    "a.jpg",
+    "g.mov"
+  ],
+  "rows": [
+    {
+      "date": 1700000000,
+      "kind": "photo",
+      "modified": 1700000000,
+      "offset": 3600,
+      "path": "a.jpg",
+      "size": 10
+    },
+    {
+      "date": 1700000000,
+      "kind": "livePhoto",
+      "modified": 1700000000,
+      "path": "b.heic",
+      "size": 11
+    },
+    {
+      "date": "yesterday",
+      "kind": "photo",
+      "modified": 1700000000,
+      "path": "c.jpg",
+      "size": 12
+    },
+    {
+      "kind": "photo",
+      "modified": 1700000000,
+      "offset": 3600.5,
+      "path": "d.jpg",
+      "size": 13
+    },
+    {
+      "kind": "photo",
+      "modified": 1700000000,
+      "path": "e.jpg",
+      "sha256": 7,
+      "size": 14
+    },
+    {
+      "kind": "photo",
+      "modified": 1700000000,
+      "path": "f.jpg"
+    },
+    {
+      "dateSource": "filenameDate",
+      "futureKey": {
+        "nested": [
+          1,
+          2
+        ]
+      },
+      "kind": "video",
+      "modified": 1700000000,
+      "path": "g.mov",
+      "rating": 3,
+      "size": 15
+    },
+    {
+      "kind": "raw",
+      "location": [
+        37.5,
+        "west"
+      ],
+      "modified": 1700000000,
+      "path": "h.dng",
+      "size": 16
+    }
+  ]
+}

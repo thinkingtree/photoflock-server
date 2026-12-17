@@ -93,7 +93,8 @@ against the same literal values.
 
 - `facts/<helper-id>/digests/<library-id>/`, beside the Archive's list. Each root's publish keeps the other's list as
   it is, so a pass that can't read one root never retires its list.
-- `index/<library-id>.base/` (`role` `library`, `layer` `base`) and `index/folder-<hash>.base/` (`role` `folder`), by
+- `index/<library-id>.base/` (`role` `library`, `layer` `base`) and `index/folder-<hash>.base/` (`role` `folder`, with
+  the folder it describes in its `folder` attribute, which is how readers find it), by
   the same rules as the Archive's base layer: only after a complete read, under its own lease, a drop to under half of
   the previous rows waits an hour of passes that see it, and a fuller layer another live writer keeps is left alone.
 
@@ -127,7 +128,7 @@ These files live in the user's library, so changes to them are additive:
 
 - **Added:** `index/<library-id>.base/` (the base layer format, `role` `library`), `index/folder-<16 hex>.base/`
   (`role` `folder`) and the helper's `facts/<helper-id>/digests/<library-id>/`. Nothing existing changes.
-- **Shared pieces:** `flock_format::browse_index` (`path`, `base_layer_id`, `folder_layer_id`, `Role`) and
+- **Shared pieces:** `flock_format::browse_index` (`path`, `base_layer_id`, `folder_layer_id`, `FOLDER_ATTRIBUTE`, `Role`) and
   `flock_format::library` (`library_id`) in Rust, with their Swift counterparts in the app, pinned by the fixtures in
   `conformance/format/`.
 - **Older app builds:** a Mac ignores every `index/` folder but its own; an older phone reads only

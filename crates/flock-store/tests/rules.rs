@@ -2,7 +2,7 @@
 
 use flock_format::envelope::Envelope;
 use flock_format::json::Json;
-use flock_format::lease::Lease;
+use flock_format::lease::{self, Lease, Timing};
 use flock_format::manifest::Manifest;
 use flock_store::devices::{self, Recorded};
 use flock_store::folder::ManifestedFolder;
@@ -135,6 +135,23 @@ fn recent_files_without_a_manifest_are_left_alone() {
 }
 
 #[test]
+fn a_recent_unlisted_file_is_kept_until_it_has_sat_the_retiring_delay() {
+    // Another writer's shard on another copy of a synced folder, arriving ahead of its manifest: never swept at once.
+    let temp = Temp::new();
+    let store = store(&temp);
+    let folder = ManifestedFolder::new(&store, "f", &[]);
+    store.write("f/theirs.bin", b"theirs").unwrap();
+    let changed = store.changed_at("f/theirs.bin").unwrap().unwrap();
+    folder.update(changed + DAY, DAY, DAY, |t| t.add_hashed(b"mine", "", "bin", None)).unwrap();
+    store.write("f/theirs2.bin", b"theirs").unwrap();
+    let changed = store.changed_at("f/theirs2.bin").unwrap().unwrap();
+    folder.update(changed + 10, DAY, 0, |t| t.add_hashed(b"mine", "", "bin", None)).unwrap();
+    assert!(store.data("f/theirs2.bin").unwrap().is_some(), "recent: kept");
+    folder.update(changed + DAY, DAY, 0, |t| t.add_hashed(b"mine", "", "bin", None)).unwrap();
+    assert!(store.data("f/theirs2.bin").unwrap().is_none(), "a day old: swept");
+}
+
+#[test]
 fn retired_files_stay_a_day_and_foreign_names_are_never_swept() {
     let temp = Temp::new();
     let store = store(&temp);
@@ -171,7 +188,14 @@ fn an_unchanged_folder_isnt_saved_until_its_refresh() {
 }
 
 fn lease(device: &str, at: i64) -> Lease {
-    Lease { device: device.into(), device_name: device.into(), operation: "browseIndex".into(), started_at: at, heartbeat_at: at }
+    Lease {
+        device: device.into(),
+        device_name: device.into(),
+        operation: "browseIndex".into(),
+        started_at: at,
+        heartbeat_at: at,
+        stale_after: Timing::BROWSE_INDEX.stale_after,
+    }
 }
 
 #[test]
@@ -180,10 +204,34 @@ fn a_live_lease_of_another_device_is_never_taken() {
     let store = store(&temp);
     let file = LeaseFile::new(&store, "index/x/lease.json");
     store.write(&file.path, &lease("mac", NOW).envelope(1, NOW).encode()).unwrap();
-    assert_eq!(file.take(&lease("nas", NOW + 299), || {}).unwrap(), Taking::Held(Some(lease("mac", NOW))));
-    // Stale after five minutes: taken over.
-    assert_eq!(file.take(&lease("nas", NOW + 300), || {}).unwrap(), Taking::Taken);
-    assert_eq!(file.current(NOW + 300).unwrap().device, "nas");
+    let stale = Timing::BROWSE_INDEX.stale_after;
+    assert_eq!(file.take(&lease("nas", NOW + stale - 1), || {}).unwrap(), Taking::Held(Some(lease("mac", NOW))));
+    // Stale once its own window has passed: taken over.
+    assert_eq!(file.take(&lease("nas", NOW + stale), || {}).unwrap(), Taking::Taken);
+    assert_eq!(file.current(NOW + stale).unwrap().device, "nas");
+}
+
+#[test]
+fn a_lease_is_judged_by_the_window_its_holder_wrote() {
+    let temp = Temp::new();
+    let store = store(&temp);
+    let file = LeaseFile::new(&store, "lease.json");
+    let short = Lease { stale_after: 60, ..lease("mac", NOW) };
+    store.write(&file.path, &short.envelope(1, NOW).encode()).unwrap();
+    assert_eq!(file.current(NOW + 59).map(|l| l.device), Some("mac".into()));
+    assert_eq!(file.current(NOW + 60), None, "not this build's own window");
+    // A window past a day is honored only for a day.
+    let endless = Lease { stale_after: 1_000_000_000, ..lease("mac", NOW) };
+    store.write(&file.path, &endless.envelope(1, NOW).encode()).unwrap();
+    assert_eq!(file.current(NOW + lease::MAX_STALE_AFTER - 1).map(|l| l.device), Some("mac".into()));
+    assert_eq!(file.current(NOW + lease::MAX_STALE_AFTER), None);
+    // A lease without a window isn't a lease: taking moves it aside.
+    let mut json = short.to_json();
+    if let Json::Object(map) = &mut json {
+        map.remove("staleAfter");
+    }
+    store.write(&file.path, &Envelope::new("lease", "mac", 1, NOW, "mac", json).encode()).unwrap();
+    assert_eq!(file.take(&lease("nas", NOW + 1), || {}).unwrap(), Taking::Taken);
 }
 
 #[test]
@@ -199,7 +247,7 @@ fn a_lease_another_device_takes_during_the_race_wins() {
     assert_eq!(taking, Taking::Held(Some(lease("mac", NOW))));
     assert_eq!(file.current(NOW).unwrap().device, "mac");
     // A stale lease replaced by another device between the read and the retire goes back.
-    store.write("lease.json", &lease("old", NOW - 1000).envelope(1, NOW).encode()).unwrap();
+    store.write("lease.json", &lease("old", NOW - 10_000).envelope(1, NOW).encode()).unwrap();
     let taking = file
         .take(&lease("nas", NOW), || {
             store.write("lease.json", &lease("mac2", NOW).envelope(1, NOW).encode()).unwrap();
@@ -267,7 +315,9 @@ fn a_held_lease_heartbeats_at_the_clocks_time_and_is_given_back_on_drop() {
         Arc::new(move || time.load(Ordering::SeqCst))
     };
     let file = LeaseFile::new(store.as_ref(), "lease.json");
-    let Holding::Taken(holder) = LeaseHolder::hold(store.clone(), "lease.json", "nas", "NAS", "browseIndex", clock.clone()).unwrap() else {
+    let Holding::Taken(holder) =
+        LeaseHolder::hold(store.clone(), "lease.json", "nas", "NAS", "browseIndex", Timing::BROWSE_INDEX, clock.clone()).unwrap()
+    else {
         panic!("not taken")
     };
     // A long pass later, the write is confirmed with a heartbeat written now, not at the pass's start.
@@ -275,12 +325,17 @@ fn a_held_lease_heartbeats_at_the_clocks_time_and_is_given_back_on_drop() {
     assert!(holder.confirm());
     assert_eq!(file.current(NOW + 7200).unwrap().heartbeat_at, NOW + 7200);
     // Another device can't take it while it's live.
-    assert!(matches!(LeaseHolder::hold(store.clone(), "lease.json", "mac", "Mac", "browseIndex", clock.clone()).unwrap(), Holding::Held(Some(_))));
+    assert!(matches!(
+        LeaseHolder::hold(store.clone(), "lease.json", "mac", "Mac", "browseIndex", Timing::BROWSE_INDEX, clock.clone()).unwrap(),
+        Holding::Held(Some(_))
+    ));
     drop(holder);
     assert!(store.data("lease.json").unwrap().is_none(), "given back when dropped");
 
     // Taken over: confirm says so, and dropping leaves the other device's lease alone.
-    let Holding::Taken(holder) = LeaseHolder::hold(store.clone(), "lease.json", "nas", "NAS", "browseIndex", clock.clone()).unwrap() else {
+    let Holding::Taken(holder) =
+        LeaseHolder::hold(store.clone(), "lease.json", "nas", "NAS", "browseIndex", Timing::BROWSE_INDEX, clock.clone()).unwrap()
+    else {
         panic!("not taken")
     };
     store.write("lease.json", &lease("mac", NOW + 7200).envelope(1, NOW + 7200).encode()).unwrap();

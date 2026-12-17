@@ -86,8 +86,10 @@ detect a change by `sha256`.
 4. **Save the manifest last**, after every file it lists is in place. This is what makes a change visible.
 5. Entries no longer listed move to `retired`, with `retiredAt` now. Retired entries older than the retiring delay are
    dropped.
-6. Remove every file in the folder that is neither listed nor retired (except hidden names and the folder's lease),
-   then remove empty subfolders.
+6. Remove every file in the folder that is neither listed nor retired (except hidden names and the folder's lease)
+   and whose change time is at least the retiring delay old, then remove empty subfolders. A newer unlisted file may
+   be another writer's, still arriving ahead of its manifest (two devices both believing they hold the lease on two
+   copies of a synced folder): it is left for a later save to judge.
 
 When the list of files and the attributes are unchanged, the manifest is left alone, unless it is older than the
 refresh interval: then it is saved again with a new `writtenAt`, which shows the writer is still alive.
@@ -139,6 +141,7 @@ more at each heartbeat:
 | `operation` | string | What it is doing. |
 | `startedAt` | date string | When it took the lease. Together with `device`, names this lease. |
 | `heartbeatAt` | date string | Its last heartbeat. |
+| `staleAfter` | number | Seconds after `heartbeatAt` that the lease is abandoned, as the holder chose it. |
 
 ```json
 {
@@ -153,13 +156,24 @@ more at each heartbeat:
     "deviceName" : "My NAS",
     "heartbeatAt" : "2026-12-13T23:57:02Z",
     "operation" : "browseIndex",
+    "staleAfter" : 2700,
     "startedAt" : "2026-12-13T23:56:32Z"
   }
 }
 ```
 
-The holder heartbeats every **30 seconds**. A lease is live while `now - heartbeatAt` is under **5 minutes**; after
-that it is abandoned and anyone may take it.
+A lease is live while `now - heartbeatAt` is under its own `staleAfter`; after that it is abandoned and anyone may
+take it. A reader never judges a lease by its own timing, so a holder can lengthen its window without every other
+device updating first. A lease without `staleAfter`, or with one that isn't a positive number, doesn't decode and is
+taken as stale. A reader honors at most a day (`MAX_STALE_AFTER`), whatever the holder wrote.
+
+| Lease | Heartbeat | `staleAfter` |
+|---|---|---|
+| `browseIndex` | 5 minutes | 45 minutes |
+| Restructuring (`lease.json` at the top) | 30 seconds | 15 minutes |
+
+The windows are several heartbeats long, and long enough for a sync client to carry a heartbeat to another device that
+is busy with other uploads or briefly paused. Both are `SharedLease.Timing` in the Mac app and `lease::Timing` here.
 
 **Taking** (up to three tries):
 

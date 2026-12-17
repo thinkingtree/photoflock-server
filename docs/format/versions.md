@@ -4,13 +4,13 @@
 
 | What | Where | Current | A reader that meets a higher one |
 |---|---|---|---|
-| Envelope | `format` in every envelope | 2 | Reads what it can, writes nothing to the library's settings. |
+| Envelope | `format` in every envelope | 2 (frozen, see below) | Reads what it can of that file and never writes it. Only a newer `library.json` makes the whole library read-only. |
 | Manifest | `format` in `manifest.json` | 1 | Reads nothing from the folder, and doesn't take it for empty. |
-| Browse index rows | `rowFormat` manifest attribute | `1` | Treats the folder as not an index it can read. |
+| Browse index rows | `rowFormat` manifest attribute | `1` | Treats the folder as not an index it can read, and never writes it. |
 | Rows shard | byte 4 of `PFBR` | 1 | Skips the shard (a newer app wrote it). |
 | Prints file | byte 4 of `PFBP` | 1 | Skips the file. |
 | Prints encoding | byte 5 of `PFBP` | 1 (int8), 2 (float16) | Unknown value: the file is malformed. |
-| Digest list shard | byte 4 of `PFDL` | 1 | Any other value: doesn't read it. The list is then incomplete. |
+| Digest list shard | byte 4 of `PFDL` | 2 | Any other value: doesn't read it. The list is then incomplete. New hashes are new tags, not new versions ([facts](facts.md#digest-lists)). |
 | Scan result pack | SQLite `user_version` | 1 | Any other value: skips the pack. |
 | Pack parameters | `v=`, `m=`, `p=`, `f=` in `parameters` | per kind | Looks up only the parameters it wants, so others never match. |
 | Snapshot | byte 6 of `PFSNAP` | 1 | Doesn't read it. |
@@ -18,9 +18,39 @@
 | Photo boxes | `version` in the value | 2 | Version 1 is converted by the Mac app. |
 | Saved searches, books, cards | `version` in the value | 1 | A writer keeps the higher version. |
 | Helper connection | `protocol` | 1 | |
+| Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. |
 
 Format history worth knowing: envelope format 2 added categories' `archiveAliases` and templates' `notCategories`, and
 dropped categories' `name` and the old `ignoredCategories` tombstones. A format 1 file is read; the Mac app writes 2.
+Digest lists went to version 2 to carry an extension area per record; a version 1 list is not read, and the writer
+replaces it at its next publish.
+
+## How each kind of change is made
+
+The library is written by Macs, NAS helpers and (later) phones of different ages, and the helper is the hardest to
+update. So a change must lock as little as it can, and only as long as it must:
+
+- **Envelope `format` stays at 2.** It says how the envelope itself is laid out. A change to what one kind of file
+  means goes in that kind's value `version` (as photo boxes, saved searches, books and cards do), so it locks only
+  files of that kind.
+- **A newer file locks only itself.** A reader that meets a file in a newer format (an envelope's `format`, a value's
+  `version`, a manifest's `rowFormat`) reads what it can of it, never rewrites, moves or removes it, and goes on
+  writing every other file. A change made on the older device to such a file is kept there, with its pending write,
+  and the person is told to update; it is merged once that device can write the file. Only a `library.json` in a
+  newer format makes the whole library read-only, so the library's own layout is the one thing that can still be
+  changed for everyone at once.
+- **New elements in a list are skipped, not fatal.** A shared list (template rules, companion folders, rows in a
+  shard, records in a digest list) whose element this build can't read, such as a rule `kind` or a companion `match`
+  it doesn't know, skips that element and keeps the rest. A writer that rewrites the file keeps the skipped elements
+  as they were, after its own.
+- **A field whose known key holds the wrong type** makes that element unreadable (so it is skipped), never the file,
+  and never a silently dropped field. Both the Mac app and the helper do this.
+- **A new row format** (`rowFormat` 2) is written to a folder of its own beside the format 1 one, so older phones keep
+  reading theirs until every reader has moved on. A writer never publishes into a folder whose manifest names a
+  newer `rowFormat`.
+- **A new hash in a digest list** is a new tag in each record's extension area, never a new version.
+- **Requiring a newer helper** is a last resort: the Mac app may, but only when there's no way to keep the change to
+  the files the older helper ignores.
 
 ## What changes without a version
 
@@ -63,8 +93,7 @@ The Mac app is the reference. Where the helper's Rust behaves differently, this 
 | Rows' rich fields | `people`, `places`, `area`, `aesthetics`, `caption`, `description`, `text`, `rating`, `favorite`, `keywords` | Never. Manifest `people` is `0`. |
 | `layer` attribute | Not written or read | Written as `base` on base layers. |
 | Prints, packs | Written | Neither written nor read (`flock-format` has no codec for them). |
-| Browse index lease | Held continuously, heartbeat every 30 s | Taken for one write, then released. |
-| Strictness | A known row key of the wrong type fails the shard | Rust's reader drops the bad field and keeps the row. |
+| Browse index lease | Held continuously, heartbeat every 5 minutes | Taken for one write, then released. |
 | Inflate limit | None | 512 MiB (digest lists), 1 GiB (rows). |
 | Device IDs | Mac: 32 hex | Helper: lowercase UUID. Rust also refuses device IDs containing NUL. |
 | QuickXorHash | Computed | Not computed. |

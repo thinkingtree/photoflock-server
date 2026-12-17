@@ -1,6 +1,6 @@
 //! A folder one writer owns, indexed by a manifest the writer saves last: files are write-once under a name never
 //! reused for other bytes, a file the manifest stops listing stays for the retiring delay, and anything else in the
-//! folder is swept when the manifest is next saved.
+//! folder is swept when the manifest is next saved, once it is as old as the retiring delay.
 
 use crate::store::Store;
 use crate::{Result, StoreError};
@@ -196,8 +196,13 @@ impl<'a> ManifestedFolder<'a> {
         self.write(&manifest)?;
         let kept: HashSet<&str> = listed.iter().map(String::as_str).chain(manifest.retired.iter().map(|r| r.path.as_str())).collect();
         for stray in self.stored_files()? {
-            if !kept.contains(stray.as_str()) {
-                let _ = self.store.remove(&self.store_path(&stray));
+            // Only once it has sat here for the retiring delay: a recent unlisted file may be another writer's, on
+            // another copy of a synced folder, arriving ahead of its manifest (two devices that each believed they held
+            // the lease). Sweeping it would delete what that writer's manifest lists. A change time that can't be read
+            // keeps the file for now.
+            let path = self.store_path(&stray);
+            if !kept.contains(stray.as_str()) && self.store.changed_at(&path).ok().flatten().is_some_and(|at| now - at >= retiring) {
+                let _ = self.store.remove(&path);
             }
         }
         self.store.remove_empty_folders(&self.path);

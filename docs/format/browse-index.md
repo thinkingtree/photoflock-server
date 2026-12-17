@@ -20,11 +20,17 @@ A **base layer** holds only the cheap fields a helper can read from a photo's by
 size in pixels, location, camera. It sits beside the Mac's index and never inside it, so the Mac's manifest never
 sweeps it. A reader fills in from the base layer only where the Mac's index has no row.
 
-**A folder layer's ID** is `folder-` followed by the first 16 lowercase hex digits of the SHA-256 of the folder's
-path from the top of the cloud account, in lower case, with exactly one leading `/` and no trailing `/`. So
-`/Camera Uploads`, `camera uploads/` and `//CAMERA UPLOADS//` all give `folder-5174f90db635878f`, and the folder is
-`index/folder-5174f90db635878f.base/`. No Unicode normalization is applied before hashing.
-`flock_format::browse_index::folder_layer_id` computes it.
+**A folder layer is found by its manifest, not its name.** Its manifest's `folder` attribute names the folder it
+describes. A reader lists `index/`, reads the manifest of each `*.base` folder that isn't the library's or an Archive's
+base layer, and keeps those whose `role` is `folder`, that aren't placeholders, whose `rowFormat` it reads, and whose
+`folder` matches the one it wants: compared as the path with one leading `/` and no trailing `/`, in Unicode NFC, case
+folded. Where two layers name the same folder, the one whose manifest was written last wins. A reader may remember
+where it found a layer, but must check the `folder` attribute each time it reads it.
+
+The helper names a folder layer's directory `folder-` followed by the first 16 lowercase hex digits of the SHA-256 of
+the folder's path, lower-cased, with one leading `/` and no trailing `/` (`/Camera Uploads` gives
+`index/folder-5174f90db635878f.base/`; `flock_format::browse_index::folder_layer_id`). That name only keeps one
+helper writing to one place: no reader derives it, so a writer may name a layer differently.
 
 Each folder holds:
 
@@ -48,10 +54,11 @@ A browse index's manifest has `attributes`, all string values:
 |---|---|---|
 | `kind` | yes | `browseIndex`. |
 | `role` | yes | `archive`, `library` or `folder`: which kind of root the rows describe. |
-| `id` | yes | The Archive ID, the library ID, or for `folder` the `folder-<hash16>` ID (without `.base`). |
+| `id` | yes | The Archive ID, the library ID, or for `folder` the layer's directory name (without `.base`). |
+| `folder` | for `folder` | The folder a folder layer describes, from the top of the cloud account, with one leading `/` and no trailing `/`, for example `/Camera Uploads`. How readers find the layer (above). |
 | `writer` | yes | The device ID of the writer. |
 | `writerName` | no | Its name. |
-| `rowFormat` | yes | `1`. A reader must refuse an index whose `rowFormat` is missing, not a number, or above what it reads. |
+| `rowFormat` | yes | `1`. A reader must refuse an index whose `rowFormat` is missing, not a number, or above what it reads. A writer must not publish into a folder whose manifest names a higher one, nor take or keep its lease: that index belongs to a newer app ([versions](versions.md#how-each-kind-of-change-is-made)). |
 | `people` | no | `1` when rows include `people`, else `0`. |
 | `calendarTimeZone` | no | The library's calendar time zone when the index was written (an IANA name). The Mac app always writes it. |
 | `printEncoding` | no | `int8` or `float16`: how `prints/` stores vectors. Only when there are prints. |
@@ -209,7 +216,7 @@ makes the file malformed.
 3. Use each file only once its size and SHA-256 match the manifest.
 4. For the library: match photos against the Mac's index (`index/<library-id>/`) first, then fill in the photos still
    unmatched from the base layer (`index/<library-id>.base/`). A Mac's row always wins.
-5. For another cloud folder: read its folder layer.
+5. For another cloud folder: read the folder layer whose `folder` attribute names it (above).
 
 Nothing on the reading side checks `writtenAt` or whether the writer is active: an index is as current as its writer
 last made it.
