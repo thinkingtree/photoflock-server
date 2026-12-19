@@ -25,8 +25,8 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # Windows isn't supported on main yet (flock-store and photoflock-server use Unix-only APIs): its job runs, but a
-    # failure doesn't fail the workflow. Drop this once the Windows port (pull request #9) is in.
+    # Windows builds, but not every test passes there yet (flock-store's verbatim_roots_join): its job runs, and a
+    # failure doesn't fail the workflow. Drop this once Windows passes.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
@@ -45,9 +45,12 @@ jobs:
         id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component clippy --no-self-update
-          rustup default stable
-          echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+          # On Windows, MSVC: a debug build with MinGW (GNU ld) runs past the 65,535 symbols a DLL can export.
+          toolchain=stable
+          if [ "$RUNNER_OS" = Windows ]; then toolchain=stable-x86_64-pc-windows-msvc; fi
+          rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update
+          rustup default "$toolchain"
+          echo "version=$(rustc --version) $(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -63,7 +66,7 @@ jobs:
         run: cargo build --workspace --all-targets --locked
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       # The macOS-only code (ImageIO, AVFoundation) is out of the Linux clippy job's sight.
       - name: clippy (macOS code)
