@@ -16,7 +16,7 @@
 | Snapshot | byte 6 of `PFSNAP` | 1 | Doesn't read it. |
 | Project cover | `PFCOVER1` | 1 | Doesn't read it. |
 | Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Photo boxes version 1 is converted by the Mac app. A device file is never locked by its value's version. |
-| Helper connection | `protocols` (and `protocol`, the oldest) in the device file's `connection`, `Hello` and `Info` | `[1]` | Talks in the highest protocol both sides speak. With none in common, says which side to update: the helper when its highest is below the reader's, the reader otherwise. Never hides the helper. |
+| Helper connection | `protocols` in the device file's `connection`, `Hello` and `Info` (the first two also write `protocol`, the oldest) | `[1]` | Talks in the highest protocol both sides speak. With none in common, says which side to update: the helper when its highest is below the reader's, the reader otherwise. Never hides the helper. |
 | Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. |
 
 Format history worth knowing: envelope format 2 added categories' `archiveAliases` and templates' `notCategories`, and

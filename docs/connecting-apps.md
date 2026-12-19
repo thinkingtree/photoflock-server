@@ -123,8 +123,10 @@ so:
   `/v1/previews` and lists no `preview`; protocol 1 is unchanged (`hello-features.json`, `info-features.json`,
   `listing-page-previews.json`, `previews-request.json`, `preview-header*.json`, `previews-response.bin`).
 - **Protocol versions.** The helper names every protocol it speaks, oldest first, as `protocols` in its device file's
-  `connection`, in `Hello` and in `Info`, and the oldest as `protocol` for readers that know only one; a message
-  without `protocols` speaks `[protocol]` (`Info`: `[1]`). An app talks in the highest protocol both know
+  `connection`, in `Hello` and in `Info`; the connection and `Hello` also write the oldest as `protocol` for readers
+  that know only one. A message without `protocols` speaks `[protocol]` (`Info`, which had no `protocol`: `[1]`).
+  `GET /v1/hello` stays at that path in every protocol, so an app can always learn which ones a helper speaks; a later
+  protocol's requests are named by its own paths (`/v2/...`), and a helper answers each protocol it lists. An app talks in the highest protocol both know
   (`match_protocols` in `flock-protocol`). With none in common it still lists the helper and says what to update: the
   helper when its highest is below the app's highest, the app otherwise. A new protocol is
   added beside the old ones, so devices on either side of an update keep talking until the old one is dropped.

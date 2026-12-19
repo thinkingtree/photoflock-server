@@ -57,8 +57,10 @@ fn protocols(json: &Json, fallback: Option<i64>) -> Result<Vec<i64>> {
     Ok(list)
 }
 
-/// Writes a list of protocols as `protocols`, and its oldest as `protocol` for readers that know only that.
+/// Writes a list of protocols as `protocols`, and its oldest as `protocol` for readers that know only that. An empty
+/// list (never meant) is written as this build's, so what's written reads back as written.
 fn with_protocols(builder: ObjectBuilder, protocols: &[i64]) -> ObjectBuilder {
+    let protocols = if protocols.is_empty() { crate::PROTOCOLS } else { protocols };
     builder.set("protocol", protocols.iter().min().copied().unwrap_or(PROTOCOL)).set("protocols", protocols.to_vec())
 }
 
