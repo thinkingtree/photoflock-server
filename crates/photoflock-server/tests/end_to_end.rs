@@ -222,6 +222,18 @@ fn the_helper_writes_what_the_mac_reads_and_nothing_else() {
 }
 
 #[test]
+fn a_library_in_a_folder_has_no_other_folders_to_read() {
+    let sample = sample();
+    let mut config = config(&sample, HELPER, now());
+    // The default, read through the library's cloud account: a folder on disk has none, so there's nothing to report.
+    config.other_folders = vec!["/Camera Uploads".into()];
+    let mut helper = Helper::open(config).unwrap();
+    let report = helper.pass().unwrap();
+    assert!(report.complete, "{:?}", report.problems);
+    assert!(report.folders.is_empty(), "{:?}", report.folders);
+}
+
+#[test]
 fn a_fuller_index_from_another_writer_is_never_replaced() {
     let sample = sample();
     let mut fuller = Helper::open(config(&sample, HELPER, now())).unwrap();

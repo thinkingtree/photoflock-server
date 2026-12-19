@@ -515,7 +515,8 @@ impl Helper {
                 report.problems.extend(library.1);
                 report.library = Some(library.0);
             }
-            let folders = self.config.other_folders.clone();
+            // Read through the library's cloud account: a library in a folder on disk has none, and nothing to report.
+            let folders = if self.store.keeps_cloud_listing() { self.config.other_folders.clone() } else { Vec::new() };
             self.index_folders(&folders, writing, &mut budget, &mut report);
             self.cloud_reads.forget_unused(clock());
             self.status.restore_progress(archive_progress);
