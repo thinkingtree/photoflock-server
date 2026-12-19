@@ -60,7 +60,7 @@ jobs:
         run: cargo build --workspace --all-targets --locked
 
       - name: Test
-        run: cargo test --workspace --locked --no-fail-fast
+        run: cargo test --workspace --locked
 
       # The macOS-only code (ImageIO, AVFoundation) is out of the Linux clippy job's sight.
       - name: clippy (macOS code)
