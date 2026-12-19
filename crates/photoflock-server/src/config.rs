@@ -621,7 +621,8 @@ mod tests {
     #[test]
     fn flags_take_the_home_folder_too() {
         let config = parse(&["--photos", "~/Archive", "--data", "~/data"], &[]).unwrap();
-        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        // As `expand_home` finds it: `HOME`, or on Windows `USERPROFILE` where `HOME` isn't set.
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap();
         assert_eq!((config.photos, config.data), (home.join("Archive"), home.join("data")));
     }
 
