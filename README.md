@@ -404,8 +404,9 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   a pairing code (`POST /v1/pairing`), and the device that reads it is let in, from anywhere, even with
   `PHOTOFLOCK_AUTO_CONNECT=off`: an app the helper trusts vouches for it. A key is good once, for 15 minutes, and a
   restart forgets every one; one asked for by an app whose access is then removed stays good until it's used or
-  expires. Like the library key, a pairing key can enrol under another app's device ID and replace its token. To stop
-  new devices altogether, remove the apps you don't trust on the status page and leave automatic connection off.
+  expires. Like the library key, a pairing key can enrol under another app's device ID and replace its token. There's no
+  switch that turns pairing off: any app still let in can vouch for another, so remove on the status page the apps you
+  don't trust.
 - **Ports and Bonjour on a Synology.** On Docker's bridge network, publish 8788 on the NAS's LAN address and set
   `PHOTOFLOCK_ADDRESSES` to that address and port (`docker-compose.yml`). For Bonjour, use `network_mode: host`
   instead of `ports:` (then the helper binds the NAS's own ports and finds its own addresses); DSM's own Bonjour
