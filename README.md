@@ -179,7 +179,7 @@ login agent runs only while you're signed in: after a restart with FileVault on,
 The same server runs on Windows, as a service started with Windows, or in a console to try it. There it says
 `"kind": "windows"` in its device file (so the apps can name it as a PC; `PHOTOFLOCK_DEVICE_KIND` says otherwise), is
 named `PC` unless `PHOTOFLOCK_NAME` says, and makes previews by default (`generate`: there are no NAS thumbnails to
-reuse).
+reuse). A packaged Windows installer will come separately; this section covers building and installing the server by hand.
 
 **Build.** On a Windows PC with Rust (`rustup`, the default MSVC toolchain): `cargo build --release`, which makes
 `target\release\photoflock-server.exe`. Copy it to `C:\Program Files\PhotoFlock\`: the service runs it from where it
