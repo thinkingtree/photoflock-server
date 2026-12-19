@@ -18,11 +18,21 @@ pub fn native_join(root: &Path, relative: &str) -> PathBuf {
 /// The format's form of `path` under `root`: its names joined with `/`, whatever the system's separator. Nil when
 /// `path` isn't under `root` or a name isn't UTF-8.
 pub fn format_relative(root: &Path, path: &Path) -> Option<String> {
+    use std::path::Component;
     let rest = path.strip_prefix(root).ok()?;
+    // A root that is only a verbatim prefix (`\\?\UNC\nas\photo`, `\\?\C:`) has no root folder of its own, so the
+    // separator after it is left over as `rest`'s first component. Any other root (empty, relative, a bare `C:`) gets
+    // no such pass.
+    let mut parts_of_root = root.components();
+    let bare_prefix = matches!(
+        (parts_of_root.next(), parts_of_root.next()),
+        (Some(Component::Prefix(prefix)), None) if prefix.kind().is_verbatim()
+    );
     let mut parts = Vec::new();
-    for component in rest.components() {
+    for (i, component) in rest.components().enumerate() {
         match component {
-            std::path::Component::Normal(name) => parts.push(name.to_str()?),
+            Component::Normal(name) => parts.push(name.to_str()?),
+            Component::RootDir if i == 0 && bare_prefix => {}
             _ => return None,
         }
     }
@@ -91,6 +101,13 @@ mod tests {
     }
 
     #[test]
+    fn only_paths_under_the_root_have_a_format_form() {
+        assert_eq!(format_relative(Path::new(""), Path::new("/a/b")), None);
+        assert_eq!(format_relative(Path::new("root"), Path::new("other/a")), None);
+        assert_eq!(format_relative(Path::new("root"), Path::new("root/../a")), None);
+    }
+
+    #[test]
     fn native_relative_paths() {
         assert!(is_native_relative("a/b.jpg"));
         assert!(!is_native_relative("a//b.jpg"));
@@ -106,5 +123,9 @@ mod tests {
         let unc = Path::new(r"\\?\UNC\nas\photo");
         assert_eq!(native_join(unc, "a/b.jpg"), PathBuf::from(r"\\?\UNC\nas\photo\a\b.jpg"));
         assert_eq!(format_relative(unc, Path::new(r"\\?\UNC\nas\photo\a\b.jpg")).as_deref(), Some("a/b.jpg"));
+        let drive = Path::new(r"\\?\C:");
+        assert_eq!(format_relative(drive, Path::new(r"\\?\C:\a\b.jpg")).as_deref(), Some("a/b.jpg"));
+        // `C:` alone is the drive's current folder, not its root: no pass for it.
+        assert_eq!(format_relative(Path::new("C:"), Path::new(r"C:\a")), None);
     }
 }
