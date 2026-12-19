@@ -90,6 +90,11 @@ pub trait Store: Send + Sync {
         let _ = folder;
         Ok(None)
     }
+    /// Whether this storage is a cloud account that lists folders (`cloud_files`), so its other folders can be read
+    /// through it: false for a folder on disk, whose `cloud_files` is always nil.
+    fn keeps_cloud_listing(&self) -> bool {
+        false
+    }
     /// Downloads the file at `path` (as `cloud_files` lists it) in `folder` into `to`, from its start: false when it's
     /// gone. Read-only, and refused by storage that keeps no listing.
     fn cloud_download(&self, folder: CloudFolder, path: &str, to: Download) -> Result<bool> {
@@ -503,6 +508,9 @@ impl Store for ScopedStore {
     }
     fn cloud_files(&self, folder: CloudFolder) -> Result<Option<Vec<CloudFile>>> {
         self.inner.cloud_files(folder)
+    }
+    fn keeps_cloud_listing(&self) -> bool {
+        self.inner.keeps_cloud_listing()
     }
     fn cloud_download(&self, folder: CloudFolder, path: &str, to: Download) -> Result<bool> {
         self.inner.cloud_download(folder, path, to)

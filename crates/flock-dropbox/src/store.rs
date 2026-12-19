@@ -313,6 +313,9 @@ impl Store for DropboxStore {
         Ok(Some(files))
     }
 
+    fn keeps_cloud_listing(&self) -> bool {
+        true
+    }
     fn cloud_download(&self, folder: CloudFolder, path: &str, to: flock_store::Download) -> Result<bool> {
         let full = format!("{}/{}", self.cloud_folder(folder)?, Self::relative(path)?);
         let sink = crate::client::Sink { file: to.file, size: to.size, stop: to.stop };

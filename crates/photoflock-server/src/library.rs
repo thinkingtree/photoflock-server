@@ -145,6 +145,10 @@ impl Store for Library {
     fn cloud_files(&self, folder: flock_store::CloudFolder) -> Result<Option<Vec<flock_store::CloudFile>>> {
         self.store()?.cloud_files(folder)
     }
+    /// With nothing behind it yet (Dropbox not connected), as a cloud library: its other folders say why they weren't read.
+    fn keeps_cloud_listing(&self) -> bool {
+        self.pinned().is_none_or(|store| store.keeps_cloud_listing())
+    }
     fn cloud_download(&self, folder: flock_store::CloudFolder, path: &str, to: flock_store::Download) -> Result<bool> {
         self.store()?.cloud_download(folder, path, to)
     }
