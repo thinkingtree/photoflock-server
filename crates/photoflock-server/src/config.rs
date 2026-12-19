@@ -442,7 +442,7 @@ impl Config {
             }
         }
         if flock_format::dates::Zone::named(&self.default_time_zone).is_none() {
-            return Err(format!("TZ {}: not a time zone name such as Europe/Berlin", self.default_time_zone));
+            return Err(format!("TZ {}: not a time zone name such as America/New_York", self.default_time_zone));
         }
         if library.as_ref().is_some_and(|l| l.file_name().is_none_or(|n| n != ".photoflock")) {
             let library = library.as_ref().expect("checked");
