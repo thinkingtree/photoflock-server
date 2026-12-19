@@ -35,6 +35,10 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1", default-features = false, features = ["static"] }
 imagesize = "0.15.0"
 libc = "0.2.191"
+# Windows only: the few calls std has no form of (a file's change time, its final path, Ctrl-C).
+windows-sys = "0.61"
+# Windows only: running as a service.
+windows-service = "0.8"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 sha2 = "0.11.3"

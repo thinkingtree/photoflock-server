@@ -5,18 +5,62 @@ use photoflock_server::{Helper, Next};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod service;
+
 fn log(message: &str) {
     eprintln!("{} {message}", flock_format::time::iso8601(flock_format::time::now()));
 }
 
+/// Set to stop: by SIGTERM or SIGINT, Ctrl-C or the console closing, or the service manager.
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Set once the server has stopped, for a Windows console closing, which ends the process when its handler returns.
+static STOPPED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+#[cfg(unix)]
+fn stop_on_signals() {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+    }
+}
+
+/// Ctrl-C and Ctrl-Break stop the server; so do the console closing and the system shutting down, which end the
+/// process once the handler returns: it waits a few seconds for the server to stop first. A user signing out is
+/// ignored: a console started outside a sign-in (by Task Scheduler) is told when anyone signs out.
+#[cfg(windows)]
+fn stop_on_signals() {
+    use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT};
+    unsafe extern "system" fn on_control(event: u32) -> windows_sys::core::BOOL {
+        if event == CTRL_LOGOFF_EVENT {
+            return 1;
+        }
+        STOP.store(true, Ordering::SeqCst);
+        if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
+            for _ in 0..45 {
+                if STOPPED.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        1
+    }
+    // SAFETY: a handler with the signature the system calls.
+    unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some("service") {
+        std::process::exit(service::command(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("--health") {
         // The same settings the daemon reads (environment and the rest of the command line): with the page off there
         // is nothing to ask, and the container counts as healthy while it runs.
@@ -26,22 +70,52 @@ fn main() {
         };
         std::process::exit(if healthy { 0 } else { 1 });
     }
+    stop_on_signals();
+    let code = run(args);
+    STOPPED.store(true, Ordering::SeqCst);
+    std::process::exit(code);
+}
+
+/// The server, until it's stopped (`STOP`) or has run its one pass: the process's exit code.
+fn run(args: Vec<String>) -> i32 {
     let config = match Config::from_args(args.into_iter()) {
         Ok(config) => config,
         Err(message) => {
             eprintln!("{message}");
-            std::process::exit(2);
+            return 2;
         }
     };
-    unsafe {
-        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
-    }
+    // Windows has no container to make the data folder: the default one is made here, its own user's and the
+    // administrators' only (files there take the folder's permissions). And one server at a time uses it.
+    #[cfg(windows)]
+    let _held = {
+        use photoflock_server::windows::{current_user, hold_data_folder, restrict_folder};
+        if config.data == photoflock_server::config::default_data() && !config.data.exists() {
+            if let Err(e) = std::fs::create_dir_all(&config.data) {
+                log(&format!("can't start: data {}: {e}", config.data.display()));
+                return 1;
+            }
+            let user = current_user();
+            if let Err(e) = restrict_folder(&config.data, &user.iter().map(String::as_str).collect::<Vec<_>>(), false) {
+                log(&format!("warning: the data folder's permissions couldn't be limited: {e}"));
+            }
+        }
+        match config.data.is_dir().then(|| hold_data_folder(&config.data)).transpose() {
+            Ok(held) => held,
+            Err(message) => {
+                log(&format!("can't start: {message}"));
+                return 1;
+            }
+        }
+    };
     let mut helper = match Helper::open(config) {
         Ok(helper) => helper,
         Err(message) => {
             log(&format!("can't start: {message}"));
-            std::process::exit(1);
+            if let Some(file) = photoflock_server::config::default_settings_file() {
+                log(&format!("(settings are read from {} when it's there, under the environment's)", file.display()));
+            }
+            return 1;
         }
     };
     log(&format!("photoflock-server {} as device {} (\"{}\")", photoflock_server::VERSION, helper.id, helper.config.name));
@@ -139,6 +213,7 @@ fn main() {
     }
     helper.status.phase(Phase::Stopping);
     log("stopped");
+    0
 }
 
 /// A pass over everything, logged and shown on the page: when the next is due, unless the helper runs one pass only.

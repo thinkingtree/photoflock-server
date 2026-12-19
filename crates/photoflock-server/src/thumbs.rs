@@ -66,7 +66,7 @@ impl Wanted {
 
     /// The file, opened read-only under `root`.
     pub fn open(&self, root: &Path) -> std::io::Result<std::fs::File> {
-        photos::open(&root.join(&self.path))
+        photos::open(&flock_store::paths::native_join(root, &self.path))
     }
 
     /// Whether the open file is still as the catalog read it: a picture of anything else is never kept under this
@@ -222,7 +222,7 @@ impl Thumbnails {
 
 /// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
 fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
-    let full = root.join(&wanted.path);
+    let full = flock_store::paths::native_join(root, &wanted.path);
     let Ok(file) = wanted.open(root) else { return Outcome::None };
     if !wanted.is_as_read(&file) {
         return Outcome::Changed;

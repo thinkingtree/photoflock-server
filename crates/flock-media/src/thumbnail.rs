@@ -40,6 +40,21 @@ impl Source for std::fs::File {
     }
 }
 
+/// As the facts' reader (`crate::Source`): the file's position is put back after.
+#[cfg(windows)]
+impl Source for std::fs::File {
+    fn size(&self) -> u64 {
+        self.metadata().map(|m| m.len()).unwrap_or(0)
+    }
+    fn read_at(&self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        if offset.checked_add(len as u64)? > self.size() {
+            return None;
+        }
+        let data = crate::Source::read_at(self, offset, len).ok()?;
+        (data.len() == len).then_some(data)
+    }
+}
+
 /// How much of a JPEG's start is read to find its EXIF block, and of an embedded JPEG's start to find its size.
 const HEAD: usize = 128 * 1024;
 
