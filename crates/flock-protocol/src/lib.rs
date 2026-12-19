@@ -1,6 +1,6 @@
 //! The helper's connection protocol: what the helper publishes in the library for devices to find and enrol with,
-//! and the messages of its HTTPS API. Shared by the helper and (through UniFFI) the PhotoFlock apps, so both ends
-//! encode and check every message the same way. `conformance/protocol/` holds golden files both sides test against.
+//! and the messages of its HTTPS API. Shared by the helper and the PhotoFlock apps, so both ends encode
+//! and check every message the same way. `conformance/protocol/` holds golden files both sides test against.
 //!
 //! JSON uses `flock_format::json`: sorted keys, compact, integers as integers.
 //!
