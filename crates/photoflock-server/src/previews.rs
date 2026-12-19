@@ -508,7 +508,9 @@ impl Previews {
                 // A RAW none could be made from (a CR3, a small preview) isn't held out: it'd never get one.
                 (Some(Input::Raw), false) => preview::raw_preview(&file, edge).map_or(Err(Skip::SmallPreview.as_str()), |_| Err(reason::LIMIT)),
                 (Some(_), false) => Err(reason::LIMIT),
-                (Some(input), true) => preview::make(&file, input, edge, QUALITY, wanted.orientation, WHOLE_READ_LIMIT).map_err(Skip::as_str),
+                (Some(input), true) => preview::make(&file, input, edge, QUALITY, wanted.orientation, WHOLE_READ_LIMIT)
+                    .map(|preview| (preview, wanted.orientation))
+                    .map_err(Skip::as_str),
             };
             // What the above can't make one from (HEIC, PNG, CR3, videos, a RAW with a small preview), on a Mac: its
             // own frameworks, held out by the limit like the rest.
@@ -521,14 +523,16 @@ impl Previews {
                             // else (a video's frame) the frame's own.
                             let (source_width, source_height) =
                                 wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
-                            preview::Preview { jpeg: picture.jpeg, width: picture.width, height: picture.height, source_width, source_height }
+                            let preview =
+                                preview::Preview { jpeg: picture.jpeg, width: picture.width, height: picture.height, source_width, source_height };
+                            (preview, picture.orientation)
                         })
                         .ok_or(reason),
                 },
                 other => other,
             };
             match made {
-                Ok(preview) => {
+                Ok((preview, upright_by)) => {
                     if !as_read(&file) {
                         return (Outcome::Changed, false);
                     }
@@ -537,15 +541,8 @@ impl Previews {
                     // video's frame).
                     let original = wanted.upright_size().or_else(|| {
                         (input != Some(Input::Raw) && wanted.kind != MediaKind::Video)
-                            // Upright as the preview is: whichever orientation made it so.
-                            .then(|| {
-                                let (w, h) = (preview.source_width, preview.source_height);
-                                if (preview.width >= preview.height) == (w >= h) {
-                                    (w, h)
-                                } else {
-                                    (h, w)
-                                }
-                            })
+                            // Upright by the orientation the preview was made upright by.
+                            .then(|| thumbnail::upright_size((preview.source_width, preview.source_height), upright_by))
                     });
                     return (Outcome::Made(preview, original), false);
                 }

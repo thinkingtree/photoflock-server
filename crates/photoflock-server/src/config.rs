@@ -564,13 +564,24 @@ mod tests {
     fn every_flag_that_takes_a_value_is_listed_as_one() {
         // The pre-pass that finds `--config` skips each listed flag's value: a flag left off the list would let its
         // value be read as `--config`.
+        // Each match arm runs from its `"--flag" =>` line to the next arm's, so an arm spread over several lines counts.
         let source = include_str!("config.rs");
-        let arms: Vec<&str> = source
-            .lines()
-            .filter(|line| line.contains("value()"))
-            .filter_map(|line| line.trim().strip_prefix('"')?.split('"').next())
-            .filter(|flag| flag.starts_with("--"))
-            .collect();
+        let mut arms: Vec<(&str, String)> = Vec::new();
+        for line in source.lines() {
+            let flag = line.trim().strip_prefix("\"--").and_then(|rest| rest.split_once('"')).filter(|(_, after)| after.contains("=>"));
+            match flag {
+                Some((name, _)) => arms.push((&line.trim()[1..name.len() + 3], line.to_string())),
+                // Another arm (`other =>`) ends the last flag's.
+                None if line.contains("=>") => arms.push(("", String::new())),
+                None => {
+                    if let Some((_, text)) = arms.last_mut() {
+                        text.push_str(line);
+                    }
+                }
+            }
+        }
+        let arms: Vec<&str> = arms.iter().filter(|(flag, text)| !flag.is_empty() && text.contains("value()")).map(|(flag, _)| *flag).collect();
+        assert!(arms.contains(&"--library"), "{arms:?}");
         assert!(arms.len() >= 10, "{arms:?}");
         for flag in arms {
             assert!(VALUE_FLAGS.contains(&flag), "{flag} takes a value but isn't in VALUE_FLAGS");

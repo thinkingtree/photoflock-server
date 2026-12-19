@@ -206,6 +206,7 @@ impl HelperKind {
 /// and a `helper` object saying what it is. It records no `folders` and no `archiveIDs`: those are how Macs agree on an
 /// Archive ID and how a phone finds an Archive's files, and the helper only follows the Macs there, never leads.
 /// `connection` (how devices reach its API: addresses, certificate fingerprint; never a secret) goes in `helper`.
+#[allow(clippy::too_many_arguments)]
 pub fn helper_device_envelope(
     id: &str,
     name: &str,

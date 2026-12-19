@@ -104,7 +104,8 @@ Each value describes where the folder is:
 | `samples` | array, optional | Up to 5 files inside the folder, so another device can tell whether a folder it sees is the same. |
 
 A `local` folder is written as `{"kind": "local", "path": ""}`, with samples like any other: no other Mac can reach it,
-but a helper running on a Mac (`helper.kind` `mac`, that Mac's own server) finds the Archive it serves by them. A helper
+but a helper running on a Mac (`helper.kind` `mac`) finds the Archive it serves by them: usually that Mac's own server,
+though another Mac's helper holding a copy whose samples match takes it too, and serves the same photos. A helper
 of another kind never takes a `local` folder as its Archive, even when the samples match a copy it holds. Files written before
 helpers ran on Macs have no samples for a `local` folder.
 

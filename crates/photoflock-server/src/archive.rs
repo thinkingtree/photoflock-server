@@ -25,8 +25,8 @@ fn found(root: &Path, sample: &FolderSample, digest: &dyn Fn(&str) -> Option<[u8
 }
 
 /// The Archive the folder at `root` is, from the other devices' files. An Archive on a Mac's own disk (`local`) is a
-/// helper's only when the helper runs on a Mac (`on_a_mac`), as that Mac's own server: a NAS holding a copy of one Mac's
-/// Archive never publishes as it.
+/// helper's only when the helper runs on a Mac (`on_a_mac`): usually that Mac's own server, though another Mac's holding a
+/// copy whose samples match takes it too. A NAS holding a copy of one Mac's Archive never publishes as it.
 pub fn resolve(root: &Path, devices: &[Envelope], digest: &dyn Fn(&str) -> Option<[u8; 32]>, now: i64, on_a_mac: bool) -> Option<RecordedArchive> {
     let local = |device: &Envelope| RecordedPlace::from_device(device, ARCHIVE_ROLE).is_some_and(|place| place.kind == "local");
     let matching: Vec<RecordedArchive> = devices

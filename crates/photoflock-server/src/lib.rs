@@ -549,7 +549,7 @@ impl Helper {
         self.status.phase(Phase::Publishing);
         let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
         let digests: HashMap<&str, [u8; 32]> = scan.files.iter().map(|(f, _)| (f.path.as_str(), f.hashes.sha256)).collect();
-        let on_a_mac = self.config.device_kind == flock_format::library::HelperKind::Mac;
+        let on_a_mac = cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac;
         let archive = archive::resolve(&self.config.photos, &others, &|path| digests.get(path).copied(), clock(), on_a_mac);
         self.status.devices(self.seen(&others, archive.as_ref(), clock()));
         let Some(archive) = archive else {
