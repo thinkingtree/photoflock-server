@@ -25,8 +25,8 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # Windows builds, but not every test passes there yet (flock-store's verbatim_roots_join): its job runs, and a
-    # failure doesn't fail the workflow. Drop this once Windows passes.
+    # Windows builds, but not every test passes there yet (paths under a \\?\UNC\ root, and relative paths written
+    # with `\` in end_to_end): its job runs, and a failure doesn't fail the workflow. Drop this once Windows passes.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false

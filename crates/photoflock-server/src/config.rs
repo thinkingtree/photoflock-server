@@ -621,7 +621,9 @@ mod tests {
     #[test]
     fn flags_take_the_home_folder_too() {
         let config = parse(&["--photos", "~/Archive", "--data", "~/data"], &[]).unwrap();
-        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        // As `expand_home` finds it: `HOME`, which Windows may not set, else `USERPROFILE` there.
+        let home = std::env::var_os("HOME").or_else(|| if cfg!(windows) { std::env::var_os("USERPROFILE") } else { None });
+        let home = PathBuf::from(home.unwrap());
         assert_eq!((config.photos, config.data), (home.join("Archive"), home.join("data")));
     }
 
