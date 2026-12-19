@@ -42,6 +42,7 @@ fn digest_lists_match_swift() {
             modified: item.get("modified").unwrap().as_i64().unwrap(),
             sha256: digest(item.get("sha256").unwrap().as_str().unwrap()).unwrap(),
             dropbox: item.get("dropbox").and_then(Json::as_str).map(|h| digest(h).unwrap()),
+            file_number: None,
         })
         .collect();
     let shards = golden_json("digest-shards.json");
@@ -250,6 +251,7 @@ fn a_large_digest_list_compresses_as_swift_does() {
             modified: 1_500_000_000 + i * 3571,
             sha256: sha(&format!("s{i}")),
             dropbox: (i % 2 == 0).then(|| sha(&format!("d{i}"))),
+            file_number: None,
         })
         .collect();
     let swift = golden("digests/large.digests");
@@ -324,6 +326,7 @@ fn a_digest_list_with_tags_this_build_doesnt_know_reads_the_rest() {
             modified: item.get("modified").unwrap().as_i64().unwrap(),
             sha256: digest(item.get("sha256").unwrap().as_str().unwrap()).unwrap(),
             dropbox: item.get("dropbox").and_then(Json::as_str).map(|h| digest(h).unwrap()),
+            file_number: None,
         })
         .collect();
     assert_eq!(digest_list::decode(&data).unwrap(), expected);
@@ -350,4 +353,22 @@ fn files_with_newer_value_versions_still_decode() {
     for path in fixture.get("writable").unwrap().as_array().unwrap() {
         assert!(files.contains_key(path.as_str().unwrap()), "{path:?} isn't one of the files");
     }
+}
+
+/// A record's file number is extension tag 2: 8 bytes, little-endian, after the Dropbox hash.
+#[test]
+fn a_file_number_is_tag_two() {
+    let record = DigestRecord {
+        path: "a.jpg".into(),
+        size: 3,
+        modified: 1,
+        sha256: [7; 32],
+        dropbox: Some([8; 32]),
+        file_number: Some(0x0102_0304_0506_0708),
+    };
+    let body = digest_list::encode_body(std::slice::from_ref(&record));
+    let tail: Vec<u8> = [&[1u8, 32][..], &[8; 32], &[2, 8], &[8, 7, 6, 5, 4, 3, 2, 1]].concat();
+    assert!(body.ends_with(&tail), "{body:?}");
+    assert_eq!(body[body.len() - tail.len() - 1], tail.len() as u8, "the extension area's length");
+    assert_eq!(digest_list::decode(&digest_list::encode(std::slice::from_ref(&record))).unwrap(), vec![record]);
 }

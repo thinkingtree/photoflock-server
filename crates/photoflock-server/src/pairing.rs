@@ -66,15 +66,27 @@ impl Paired {
     }
 
     /// A photo read (from the folder, or through the cloud: `through_cloud`), under `path`, `size` and `modified_ns`
-    /// (the cloud's, when there's a listing).
+    /// (the cloud's, when there's a listing). `file_number`: the file's inode, for a record of the folder's file as it
+    /// was read.
     #[allow(clippy::too_many_arguments)]
-    fn push(&mut self, known: &Known, kind: MediaKind, path: &str, size: i64, modified_ns: i64, rules: &RowRules, through_cloud: bool) {
+    fn push(
+        &mut self,
+        known: &Known,
+        kind: MediaKind,
+        path: &str,
+        size: i64,
+        modified_ns: i64,
+        file_number: Option<u64>,
+        rules: &RowRules,
+        through_cloud: bool,
+    ) {
         self.records.push(DigestRecord {
             path: path.to_string(),
             size,
             modified: modified_ns.div_euclid(NANOS),
             sha256: known.hashes.sha256,
             dropbox: Some(known.hashes.dropbox),
+            file_number,
         });
         let facts = FileFacts { path, size, modified: modified_ns as f64 / 1e9, kind };
         if let Some(row) = row(&facts, Some(&known.hashes), &known.facts, rules) {
@@ -101,12 +113,13 @@ fn media(path: &str) -> Option<MediaKind> {
 pub type FromCloud<'a> = &'a dyn Fn(&str) -> Option<CloudRead>;
 
 /// Pairs the cloud's listing (`cloud`, nil for storage that keeps none) with what was read of the folder (`read`) and
-/// through the cloud (`from_cloud`): the records and rows to publish, and what's still to download.
-pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &RowRules, from_cloud: FromCloud) -> Paired {
+/// through the cloud (`from_cloud`): the records and rows to publish, and what's still to download. `file_numbers`: the
+/// records of files read from the folder carry their inodes, for a reader on this machine (a Mac app beside its server).
+pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &RowRules, from_cloud: FromCloud, file_numbers: bool) -> Paired {
     let mut paired = Paired::default();
     let Some(cloud) = cloud else {
         for (file, kind) in read {
-            paired.push(file, *kind, &file.path, file.size, file.modified_ns, rules, false);
+            paired.push(file, *kind, &file.path, file.size, file.modified_ns, file_numbers.then_some(file.inode as u64), rules, false);
         }
         return paired;
     };
@@ -120,7 +133,7 @@ pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &Ro
         if let Some(copy) = copy {
             if hash == hex(&copy.hashes.dropbox) {
                 let modified_ns = file.modified.map(|s| s.saturating_mul(NANOS)).unwrap_or(copy.modified_ns);
-                paired.push(copy, kind, &file.path, file.size.unwrap_or(copy.size), modified_ns, rules, false);
+                paired.push(copy, kind, &file.path, file.size.unwrap_or(copy.size), modified_ns, None, rules, false);
                 continue;
             }
             paired.differing += 1;
@@ -132,7 +145,7 @@ pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &Ro
                 let modified_ns = modified.saturating_mul(NANOS);
                 let known =
                     Known { path: file.path.clone(), size, modified_ns, inode: 0, sidecar: String::new(), hashes: read.hashes, facts: read.facts };
-                paired.push(&known, kind, &file.path, size, modified_ns, rules, true);
+                paired.push(&known, kind, &file.path, size, modified_ns, None, rules, true);
                 // An older reader's: it stands until read again.
                 if !read.current {
                     paired.wanted.push(file.clone());
@@ -195,7 +208,7 @@ mod tests {
             cloud("2024/a.xmp", b"x"),
             cloud("notes.txt", b"t"),
         ];
-        let paired = pair(Some(&listing), &read, &rules(), &none);
+        let paired = pair(Some(&listing), &read, &rules(), &none, false);
         let paths: Vec<&str> = paired.rows.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(paths, vec!["2024/a.jpg", "2024/b.jpg"]);
         assert_eq!((paired.read, paired.listed, paired.differing, paired.not_read()), (2, 5, 1, 3));
@@ -213,14 +226,14 @@ mod tests {
     #[test]
     fn another_folder_publishes_nothing_and_says_so() {
         let read = [known("x/1.jpg", b"1"), known("x/2.jpg", b"2")];
-        let paired = pair(Some(&[cloud("y/1.jpg", b"1"), cloud("x/2.jpg", b"two")]), &read, &rules(), &none);
+        let paired = pair(Some(&[cloud("y/1.jpg", b"1"), cloud("x/2.jpg", b"two")]), &read, &rules(), &none, false);
         assert!(paired.rows.is_empty() && paired.records.is_empty());
         assert!(paired.note("/library").unwrap().contains("0 of the 2"));
         // A mirror catching up: no note.
-        let paired = pair(Some(&[cloud("x/1.jpg", b"1"), cloud("x/2.jpg", b"2"), cloud("x/3.jpg", b"3")]), &read, &rules(), &none);
+        let paired = pair(Some(&[cloud("x/1.jpg", b"1"), cloud("x/2.jpg", b"2"), cloud("x/3.jpg", b"3")]), &read, &rules(), &none, false);
         assert_eq!((paired.rows.len(), paired.note("/library")), (2, None));
         // An empty library has nothing to say.
-        assert_eq!(pair(Some(&[]), &read, &rules(), &none).note("/library"), None);
+        assert_eq!(pair(Some(&[]), &read, &rules(), &none, false).note("/library"), None);
     }
 
     #[test]
@@ -230,38 +243,47 @@ mod tests {
         let downloaded = ContentHasher::of(b"downloaded");
         let read = |current| CloudRead { hashes: downloaded, facts: flock_media::MediaFacts::default(), current };
         let from_cloud = |hash: &str| (hash == hex(&downloaded.dropbox)).then(|| read(true));
-        let paired = pair(Some(&listing), &read_files, &rules(), &from_cloud);
+        let paired = pair(Some(&listing), &read_files, &rules(), &from_cloud, false);
         assert_eq!((paired.read, paired.from_cloud, paired.not_read()), (1, 1, 1));
         let rows: Vec<(&str, Option<&str>)> = paired.rows.iter().map(|r| (r.path.as_str(), r.sha256.as_deref())).collect();
         assert_eq!(rows[1], ("2024/moved.jpg", Some(hex(&downloaded.sha256).as_str())));
         assert_eq!(paired.records.len(), 2);
         assert_eq!(paired.wanted.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["2024/new.jpg"]);
         // A folder with no copy on the NAS: everything through the cloud.
-        let paired = pair(Some(&listing), &[], &rules(), &from_cloud);
+        let paired = pair(Some(&listing), &[], &rules(), &from_cloud, false);
         assert_eq!((paired.read, paired.from_cloud, paired.wanted.len()), (0, 1, 2));
         // An older reader's read stands, and is wanted again.
         let stale = |hash: &str| (hash == hex(&downloaded.dropbox)).then(|| read(false));
-        let paired = pair(Some(&listing), &read_files, &rules(), &stale);
+        let paired = pair(Some(&listing), &read_files, &rules(), &stale, false);
         assert_eq!((paired.from_cloud, paired.wanted.len()), (1, 2));
     }
 
     #[test]
     fn with_no_listing_the_folder_is_the_root() {
         let read = [known("a.jpg", b"a"), known("b.mov", b"b")];
-        let paired = pair(None, &read, &rules(), &none);
+        let paired = pair(None, &read, &rules(), &none, false);
         assert_eq!((paired.rows.len(), paired.records.len(), paired.read), (2, 2, 2));
         // Whole seconds in the digest list, the file's own time (to the nanosecond) for the row.
         assert_eq!(paired.records[0].modified, 1_700_000_123);
         assert_eq!(paired.rows[0].modified, 1_700_000_123);
     }
 
+    /// Beside a Mac app, a folder's records carry their inodes; elsewhere, and for a cloud listing's stamp, none.
+    #[test]
+    fn only_a_folders_records_on_a_mac_carry_inodes() {
+        let read = [known("a.jpg", b"a")];
+        assert_eq!(pair(None, &read, &rules(), &none, true).records[0].file_number, Some(1));
+        assert_eq!(pair(None, &read, &rules(), &none, false).records[0].file_number, None);
+        assert_eq!(pair(Some(&[cloud("a.jpg", b"a")]), &read, &rules(), &none, true).records[0].file_number, None);
+    }
+
     #[test]
     fn two_files_one_name_in_different_cases_pair_only_exactly() {
         let read = [known("a.jpg", b"one"), known("A.jpg", b"two")];
         // Two candidates by case: neither is taken.
-        assert_eq!(pair(Some(&[cloud("a.JPG", b"one")]), &read, &rules(), &none).read, 0);
+        assert_eq!(pair(Some(&[cloud("a.JPG", b"one")]), &read, &rules(), &none, false).read, 0);
         let listing = [cloud("a.jpg", b"one"), cloud("x.JPG", b"x")];
-        let paired = pair(Some(&listing), &[read[0].clone(), read[1].clone(), known("X.jpg", b"x")], &rules(), &none);
+        let paired = pair(Some(&listing), &[read[0].clone(), read[1].clone(), known("X.jpg", b"x")], &rules(), &none, false);
         assert_eq!(paired.read, 2);
     }
 }

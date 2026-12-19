@@ -332,6 +332,12 @@ impl Helper {
         })
     }
 
+    /// Whether this server runs beside the PhotoFlock Mac app, on the Mac's own disks: an Archive is matched by the
+    /// Mac's record of it there, and digest records carry inodes for the app to check its files against.
+    fn on_a_mac(&self) -> bool {
+        cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac
+    }
+
     /// The clock every time written is read from when it's written (fixed with `--now`, for tests).
     pub fn clock(&self) -> Clock {
         clock_for(&self.config)
@@ -579,7 +585,7 @@ impl Helper {
         self.status.phase(Phase::Publishing);
         let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
         let digests: HashMap<&str, [u8; 32]> = scan.files.iter().map(|(f, _)| (f.path.as_str(), f.hashes.sha256)).collect();
-        let on_a_mac = cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac;
+        let on_a_mac = self.on_a_mac();
         let Some(photos) = &self.config.photos else { return Ok(()) };
         let archive = archive::resolve(photos, &others, &|path| digests.get(path).copied(), clock(), on_a_mac);
         self.status.devices(self.seen(&others, archive.as_ref(), clock()));
@@ -593,7 +599,7 @@ impl Helper {
         report.archive = Some(archive.archive_id.clone());
 
         let (rules, zone_name) = self.rules(clock())?;
-        let paired = pairing::pair(None, &scan.files, &rules, &|_| None);
+        let paired = pairing::pair(None, &scan.files, &rules, &|_| None, self.on_a_mac());
         drop(scan);
         // The library's own list stays as it is: its pass writes it.
         let library_list = self.library_catalog.as_ref().and_then(|c| c.state(LIBRARY_ID_STATE).ok().flatten());
@@ -761,7 +767,7 @@ impl Helper {
     ) -> (pairing::Paired, Option<Fetched>) {
         let clock = self.clock();
         let from_cloud = |hash: &str| self.cloud_reads.get(hash, clock());
-        let paired = pairing::pair(cloud, read, rules, &from_cloud);
+        let paired = pairing::pair(cloud, read, rules, &from_cloud, self.on_a_mac());
         if paired.wanted.is_empty() {
             return (paired, None);
         }
@@ -778,7 +784,7 @@ impl Helper {
             &self.status,
             &self.stop,
         );
-        let paired = if fetched.read > 0 { pairing::pair(cloud, read, rules, &from_cloud) } else { paired };
+        let paired = if fetched.read > 0 { pairing::pair(cloud, read, rules, &from_cloud, self.on_a_mac()) } else { paired };
         (paired, Some(fetched))
     }
 
