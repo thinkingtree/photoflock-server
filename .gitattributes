@@ -1,0 +1,3 @@
+# The conformance fixtures are compared byte for byte with what the Swift and Rust code write: checked out exactly
+# as committed, never with CRLF line endings (Git for Windows converts text files by default).
+conformance/** -text
