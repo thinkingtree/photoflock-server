@@ -108,7 +108,12 @@ pub fn hold_data_folder(data: &Path) -> Result<File, String> {
     // SAFETY: a lock on the first byte of a file this function opened; released when the handle is closed.
     let locked = unsafe { LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut overlapped) } != 0;
     if !locked {
-        return Err(format!("another photoflock-server is running with the data folder {} (the service?): stop it first", data.display()));
+        let error = std::io::Error::last_os_error();
+        // ERROR_LOCK_VIOLATION: another process holds it.
+        return Err(match error.raw_os_error() {
+            Some(33) => format!("another photoflock-server is running with the data folder {} (the service?): stop it first", data.display()),
+            _ => format!("{}: can't lock it: {error}", path.display()),
+        });
     }
     Ok(file)
 }
