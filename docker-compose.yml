@@ -14,8 +14,8 @@ services:
     environment:
       PHOTOFLOCK_NAME: "DiskStation"
       PHOTOFLOCK_INTERVAL: "3600"
-      # Dates read in this zone only when the library's collection.json names none.
-      TZ: "Europe/Berlin"
+      # Dates read in this zone (UTC if unset) only when the library's collection.json names none; e.g. "America/New_York".
+      TZ: "UTC"
       # Anyone who can reach the status page sees the status: paths, counts and device names, never a photo. Managing
       # the helper there takes a browser the owner signed in (README.md: "Status page"); nothing to set.
       # Names the page answers to besides IP addresses and .local names, e.g. a name your router gives the NAS.
