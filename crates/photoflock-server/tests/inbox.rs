@@ -19,7 +19,12 @@ use std::time::{Duration, Instant};
 
 const MAC: &str = "0123456789abcdef0123456789abcdef";
 const INBOX: &str = "/Camera Uploads";
-const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Longer than the watch's shortest gap between long polls (a second), as the real 5 seconds is: a burst Dropbox
+/// reports over two polls settles into one pass. Shorter, the burst's tail can come after the pass listed it, and
+/// start a second one, sooner or later depending on how fast the machine is.
+const DEBOUNCE: Duration = Duration::from_millis(1200);
+/// Long enough for a stray pass to come due: a change the next poll reports, settled.
+const NO_MORE: Duration = Duration::from_millis(2500);
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -155,7 +160,7 @@ fn a_change_in_the_inbox_starts_a_pass_over_it_once_it_settles() {
     assert!(matches!(inbox.base, Some(Outcome::Saved { .. })), "{inbox:?}");
     assert!(report.library.is_none() && report.files == 0, "nothing but the Inbox");
     // One pass for the burst.
-    assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
+    assert_eq!(setup.helper.wait(Instant::now() + NO_MORE), Next::Pass);
     let snapshot = setup.helper.status.snapshot(0);
     assert!(snapshot.get("inbox").and_then(|i| i.get("changedAt")).is_some());
 }
@@ -169,7 +174,7 @@ fn a_full_pass_covers_the_changes_seen_before_it() {
     setup.eventually("the change is seen", |s| s.changed_at().is_some());
     let report = setup.helper.pass().unwrap();
     assert_eq!(report.folders[0].listed, 2, "{:?}", report.folders);
-    assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
+    assert_eq!(setup.helper.wait(Instant::now() + NO_MORE), Next::Pass);
 }
 
 #[test]
