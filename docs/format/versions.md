@@ -15,9 +15,9 @@
 | Pack parameters | `v=`, `m=`, `p=`, `f=` in `parameters` | per kind | Looks up only the parameters it wants, so others never match. |
 | Snapshot | byte 6 of `PFSNAP` | 1 | Doesn't read it. |
 | Project cover | `PFCOVER1` | 1 | Doesn't read it. |
-| Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Photo boxes version 1 is converted by the Mac app. A device file is never locked by its value's version. |
+| Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Photo boxes version 1 is converted by the Mac app. Never locks the kinds each device writes only for itself or that are judged otherwise: `device`, `batches`, `activity`, `lease` and `helper-connect`. A `library.json` with a newer `version` makes the whole library read-only, as a newer `format` does. |
 | Helper connection | `protocols` in the device file's `connection`, `Hello` and `Info` (the first two also write `protocol`, the oldest) | `[1]` | Talks in the highest protocol both sides speak. With none in common, says which side to update: the helper when its highest is below the reader's, the reader otherwise. Never hides the helper. |
-| Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. |
+| Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. One the reader can't read whole (a newer format or value) is judged by its `heartbeatAt` and `staleAfter` alone, or held for a day after `modifiedAt` without them, and never renewed, released or replaced while it holds. |
 
 Format history worth knowing: envelope format 2 added categories' `archiveAliases` and templates' `notCategories`, and
 dropped categories' `name` and the old `ignoredCategories` tombstones. A format 1 file is read; the Mac app writes 2.
@@ -31,7 +31,7 @@ update. So a change must lock as little as it can, and only as long as it must:
 
 - **Envelope `format` stays at 2.** It says how the envelope itself is laid out. Every kind's value may carry
   `version`, an integer, 1 when missing. A change to what one kind of file means raises that kind's value `version`,
-  so it locks only files of that kind. A device file is never locked by its `version`: each device writes only its own.
+  so it locks only files of that kind. Device files, batch claims, activity records, leases and helper connection files are never locked by their `version`: each is written only by the device it names, or (a lease) judged by the window its holder wrote, and a reader that can't read one whole reads what it can of it.
 - **A newer file locks only itself.** A reader that meets a file in a newer format (an envelope's `format`, a value's
   `version`, a manifest's `rowFormat`) reads what it can of it, never rewrites, moves or removes it, and goes on
   writing every other file. A change made on the older device to such a file is kept there, with its pending write,
