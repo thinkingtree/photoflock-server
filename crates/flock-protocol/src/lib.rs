@@ -16,9 +16,35 @@ pub mod messages;
 
 pub use messages::*;
 
-/// The protocol version both ends speak. A helper answers `Hello` with its own; a device that doesn't know it stops.
+/// The protocol versions this build speaks, oldest first. A helper publishes them as `protocols` (in `Hello`, `Info`
+/// and its device file's `connection`), and both ends talk in the highest one they share (`match_protocols`).
 /// What's added without changing a message a device already reads is named in `Hello.features` instead.
-pub const PROTOCOL: i64 = 1;
+pub const PROTOCOLS: &[i64] = &[1];
+
+/// The oldest protocol this build speaks: what it writes in the single `protocol` field, for readers that predate
+/// `protocols` and accept only an exact match.
+pub const PROTOCOL: i64 = PROTOCOLS[0];
+
+/// How two lists of protocols meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolMatch {
+    /// The highest protocol both sides speak.
+    Common(i64),
+    /// None in common, and the other side's are older: it needs updating.
+    TheirsOlder,
+    /// None in common, and the other side's are newer: this side needs updating.
+    TheirsNewer,
+}
+
+/// The highest protocol in both lists, or which side is behind when there's none. With no common protocol, the side
+/// whose highest protocol is lower is the older one (an empty list counts as older).
+pub fn match_protocols(ours: &[i64], theirs: &[i64]) -> ProtocolMatch {
+    match theirs.iter().filter(|p| ours.contains(p)).max() {
+        Some(&common) => ProtocolMatch::Common(common),
+        None if theirs.iter().max() < ours.iter().max() => ProtocolMatch::TheirsOlder,
+        None => ProtocolMatch::TheirsNewer,
+    }
+}
 
 /// The folder under `.photoflock` the helper writes its connection files to.
 pub const HELPERS_FOLDER: &str = "helpers";
@@ -59,3 +85,30 @@ impl std::fmt::Display for ProtocolError {
 impl std::error::Error for ProtocolError {}
 
 pub type Result<T> = std::result::Result<T, ProtocolError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_highest_shared_protocol_wins() {
+        assert_eq!(match_protocols(&[1, 2, 3], &[2, 3, 4]), ProtocolMatch::Common(3));
+        assert_eq!(match_protocols(&[1], &[1]), ProtocolMatch::Common(1));
+        assert_eq!(match_protocols(&[2, 3], &[3, 1]), ProtocolMatch::Common(3), "order doesn't matter");
+    }
+
+    #[test]
+    fn with_none_shared_the_side_with_the_lower_highest_is_behind() {
+        assert_eq!(match_protocols(&[2, 3], &[1]), ProtocolMatch::TheirsOlder);
+        assert_eq!(match_protocols(&[1], &[2, 3]), ProtocolMatch::TheirsNewer);
+        assert_eq!(match_protocols(&[1, 3], &[2]), ProtocolMatch::TheirsOlder, "a gap: their highest is below ours");
+        assert_eq!(match_protocols(&[2], &[1, 3]), ProtocolMatch::TheirsNewer);
+        assert_eq!(match_protocols(&[1], &[]), ProtocolMatch::TheirsOlder);
+    }
+
+    #[test]
+    fn the_single_field_is_the_oldest() {
+        assert_eq!(PROTOCOL, *PROTOCOLS.iter().min().unwrap());
+        assert!(PROTOCOLS.windows(2).all(|w| w[0] < w[1]), "oldest first, no repeats");
+    }
+}

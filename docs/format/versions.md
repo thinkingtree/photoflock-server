@@ -15,9 +15,8 @@
 | Pack parameters | `v=`, `m=`, `p=`, `f=` in `parameters` | per kind | Looks up only the parameters it wants, so others never match. |
 | Snapshot | byte 6 of `PFSNAP` | 1 | Doesn't read it. |
 | Project cover | `PFCOVER1` | 1 | Doesn't read it. |
-| Photo boxes | `version` in the value | 2 | Version 1 is converted by the Mac app. |
-| Saved searches, books, cards | `version` in the value | 1 | A writer keeps the higher version. |
-| Helper connection | `protocol` | 1 | |
+| Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Photo boxes version 1 is converted by the Mac app. A device file is never locked by its value's version. |
+| Helper connection | `protocols` (and `protocol`, the oldest) in the device file's `connection`, `Hello` and `Info` | `[1]` | Talks in the highest protocol both sides speak. With none in common, says which side to update: the helper when its highest is below the reader's, the reader otherwise. Never hides the helper. |
 | Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. |
 
 Format history worth knowing: envelope format 2 added categories' `archiveAliases` and templates' `notCategories`, and
@@ -30,9 +29,9 @@ replaces it at its next publish.
 The library is written by Macs, NAS helpers and (later) phones of different ages, and the helper is the hardest to
 update. So a change must lock as little as it can, and only as long as it must:
 
-- **Envelope `format` stays at 2.** It says how the envelope itself is laid out. A change to what one kind of file
-  means goes in that kind's value `version` (as photo boxes, saved searches, books and cards do), so it locks only
-  files of that kind.
+- **Envelope `format` stays at 2.** It says how the envelope itself is laid out. Every kind's value may carry
+  `version`, an integer, 1 when missing. A change to what one kind of file means raises that kind's value `version`,
+  so it locks only files of that kind. A device file is never locked by its `version`: each device writes only its own.
 - **A newer file locks only itself.** A reader that meets a file in a newer format (an envelope's `format`, a value's
   `version`, a manifest's `rowFormat`) reads what it can of it, never rewrites, moves or removes it, and goes on
   writing every other file. A change made on the older device to such a file is kept there, with its pending write,

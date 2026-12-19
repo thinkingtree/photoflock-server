@@ -197,6 +197,7 @@ whose samples its own folder holds, and publishes under the ID the Macs agreed o
       "bonjour" : "My NAS",
       "fingerprint" : "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "protocol" : 1,
+      "protocols" : [1],
       "remote" : {
         "alpn" : "photoflock/http/1",
         "endpoint" : "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
@@ -222,7 +223,8 @@ whose samples its own folder holds, and publishes under the ID the Macs agreed o
 | `addresses` | array of strings | `host:port`, IPv6 in brackets, most likely first. |
 | `bonjour` | string, optional | The helper's instance name for the `_photoflock._tcp` service. |
 | `fingerprint` | string | SHA-256 of the helper's TLS certificate (DER), lowercase hex. |
-| `protocol` | integer | The app/helper protocol version, currently 1. |
+| `protocol` | integer | The oldest app/helper protocol version the helper speaks, for readers that know only one. |
+| `protocols` | array of integers, optional | Every protocol version the helper speaks, oldest first; currently `[1]`. Missing means `[protocol]`. |
 | `remote` | object, optional | Remote access: `alpn` (`photoflock/http/1`), `endpoint` (the iroh endpoint ID, 64 lowercase hex: an Ed25519 public key), `relays` (relay URLs). |
 
 The golden `conformance/protocol/connection.json` and `connection-remote.json` pin the `connection` object. A helper

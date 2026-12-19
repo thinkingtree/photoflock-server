@@ -14,7 +14,7 @@ use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_protocol::{
     encode_previews, frame, paths, ApiError, EnrolRequest, Enrolled, ErrorCode, FileKind, Hello, Info, ListingEntry, ListingPage, PreviewHeader,
-    PreviewsRequest, ThumbnailsRequest, FEATURE_PREVIEWS, PROTOCOL,
+    PreviewsRequest, ThumbnailsRequest, FEATURE_PREVIEWS, PROTOCOLS,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -120,7 +120,7 @@ impl Api {
                     helper: self.helper.clone(),
                     name: self.name.clone(),
                     version: crate::VERSION.into(),
-                    protocol: PROTOCOL,
+                    protocols: PROTOCOLS.to_vec(),
                     nonce,
                     auto_connect: self.keys.auto_connect,
                     features: self.features(),
@@ -158,6 +158,7 @@ impl Api {
             generation: catalog.generation(),
             device,
             features: self.features(),
+            protocols: PROTOCOLS.to_vec(),
         };
         Response::json(200, &info.to_json())
     }
@@ -455,7 +456,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         addresses: addresses.clone(),
         bonjour: bonjour.as_ref().map(|_| config.name.clone()),
         fingerprint: identity.fingerprint.clone(),
-        protocol: flock_protocol::PROTOCOL,
+        protocols: flock_protocol::PROTOCOLS.to_vec(),
         remote: described,
     };
     helper.connection = Some(connection.to_json());

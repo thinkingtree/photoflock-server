@@ -46,7 +46,7 @@ fn connection() {
         addresses: vec!["192.168.1.20:8788".into(), "[fd00::2]:8788".into()],
         bonjour: Some("DiskStation".into()),
         fingerprint: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
-        protocol: PROTOCOL,
+        protocols: PROTOCOLS.to_vec(),
         remote: None,
     };
     let bytes = connection.to_json().to_compact().into_bytes();
@@ -73,7 +73,7 @@ fn hello() {
         helper: HELPER.into(),
         name: "DiskStation".into(),
         version: "0.2.0".into(),
-        protocol: PROTOCOL,
+        protocols: PROTOCOLS.to_vec(),
         nonce: NONCE.into(),
         auto_connect: true,
         features: vec![],
@@ -131,6 +131,7 @@ fn info() {
         generation: 42,
         device: DEVICE.into(),
         features: vec![],
+        protocols: PROTOCOLS.to_vec(),
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
@@ -239,4 +240,22 @@ fn previews() {
     // An answer cut after a header, or whose header and item disagree, doesn't read.
     assert!(decode_previews(&frame::encode(&[Some(header.clone())])).is_err());
     assert!(decode_previews(&frame::encode(&[Some(header), None])).is_err());
+}
+
+/// A message from a writer that predates `protocols` names one protocol, or (Info) none, meaning protocol 1. A
+/// `protocols` list wins over the single field, which a newer writer sets to its oldest for readers that know only it.
+#[test]
+fn messages_without_a_protocol_list() {
+    let hello = br#"{"autoConnect":true,"helper":"h","name":"n","nonce":"x","protocol":1,"version":"0.1.0"}"#;
+    assert_eq!(Hello::decode(hello).unwrap().protocols, vec![1]);
+    let info = br#"{"device":"d","files":1,"generation":1,"helper":"h","name":"n","version":"0.1.0"}"#;
+    assert_eq!(Info::decode(info).unwrap().protocols, vec![1]);
+    let connection = br#"{"addresses":[],"fingerprint":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","protocol":1}"#;
+    let json = flock_format::json::Json::parse(connection).unwrap();
+    assert_eq!(Connection::from_json(&json).unwrap().protocols, vec![1]);
+
+    let ranged = br#"{"autoConnect":true,"helper":"h","name":"n","nonce":"x","protocol":2,"protocols":[3,2,3],"version":"0.1.0"}"#;
+    assert_eq!(Hello::decode(ranged).unwrap().protocols, vec![2, 3], "sorted, without repeats");
+    let encoded = Hello { protocols: vec![2, 3], ..Hello::decode(ranged).unwrap() }.to_json().to_compact();
+    assert!(encoded.contains(r#""protocol":2,"protocols":[2,3]"#), "{encoded}");
 }

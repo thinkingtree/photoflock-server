@@ -41,6 +41,27 @@ fn nonempty(list: &[String]) -> Option<Json> {
     (!list.is_empty()).then(|| list.to_vec().into())
 }
 
+/// `protocols`, sorted and without repeats; from a writer that predates the list, the one it names in `protocol`, or
+/// `fallback` when it names none.
+fn protocols(json: &Json, fallback: Option<i64>) -> Result<Vec<i64>> {
+    let mut list: Vec<i64> =
+        json.get("protocols").and_then(Json::as_array).map(|items| items.iter().filter_map(Json::as_i64).collect()).unwrap_or_default();
+    if list.is_empty() {
+        list.push(match fallback {
+            Some(protocol) => json.get("protocol").and_then(Json::as_i64).unwrap_or(protocol),
+            None => int(json, "protocol")?,
+        });
+    }
+    list.sort_unstable();
+    list.dedup();
+    Ok(list)
+}
+
+/// Writes a list of protocols as `protocols`, and its oldest as `protocol` for readers that know only that.
+fn with_protocols(builder: ObjectBuilder, protocols: &[i64]) -> ObjectBuilder {
+    builder.set("protocol", protocols.iter().min().copied().unwrap_or(PROTOCOL)).set("protocols", protocols.to_vec())
+}
+
 fn parse(bytes: &[u8]) -> Result<Json> {
     Json::parse(bytes).map_err(|e| ProtocolError(e.to_string()))
 }
@@ -59,7 +80,8 @@ pub struct Connection {
     pub bonjour: Option<String>,
     /// Lowercase hex SHA-256 of its TLS certificate (DER): the only certificate a device accepts from it.
     pub fingerprint: String,
-    pub protocol: i64,
+    /// The protocols it speaks, oldest first (`PROTOCOLS`).
+    pub protocols: Vec<i64>,
     /// How to reach it from anywhere, when remote access is on.
     pub remote: Option<Remote>,
 }
@@ -99,13 +121,11 @@ impl Remote {
 
 impl Connection {
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new()
+        let builder = ObjectBuilder::new()
             .set("addresses", self.addresses.clone())
             .maybe("bonjour", self.bonjour.clone())
-            .set("fingerprint", self.fingerprint.as_str())
-            .set("protocol", self.protocol)
-            .maybe("remote", self.remote.as_ref().map(Remote::to_json))
-            .build()
+            .set("fingerprint", self.fingerprint.as_str());
+        with_protocols(builder, &self.protocols).maybe("remote", self.remote.as_ref().map(Remote::to_json)).build()
     }
 
     pub fn from_json(json: &Json) -> Result<Connection> {
@@ -117,7 +137,7 @@ impl Connection {
             addresses: strings(json, "addresses")?,
             bonjour: optional_string(json, "bonjour"),
             fingerprint,
-            protocol: int(json, "protocol")?,
+            protocols: protocols(json, None)?,
             // A remote part this reader can't read is left out, never the whole connection.
             remote: json.get("remote").and_then(|r| Remote::from_json(r).ok()),
         })
@@ -181,7 +201,8 @@ pub struct Hello {
     pub helper: String,
     pub name: String,
     pub version: String,
-    pub protocol: i64,
+    /// The protocols it speaks, oldest first (`PROTOCOLS`).
+    pub protocols: Vec<i64>,
     /// Single use, good for a couple of minutes.
     pub nonce: String,
     /// Whether devices may enrol with the library key now.
@@ -192,15 +213,13 @@ pub struct Hello {
 
 impl Hello {
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new()
+        let builder = ObjectBuilder::new()
             .set("autoConnect", self.auto_connect)
             .maybe("features", nonempty(&self.features))
             .set("helper", self.helper.as_str())
             .set("name", self.name.as_str())
-            .set("nonce", self.nonce.as_str())
-            .set("protocol", self.protocol)
-            .set("version", self.version.as_str())
-            .build()
+            .set("nonce", self.nonce.as_str());
+        with_protocols(builder, &self.protocols).set("version", self.version.as_str()).build()
     }
     pub fn decode(bytes: &[u8]) -> Result<Hello> {
         let json = parse(bytes)?;
@@ -208,7 +227,7 @@ impl Hello {
             helper: string(&json, "helper")?,
             name: string(&json, "name")?,
             version: string(&json, "version")?,
-            protocol: int(&json, "protocol")?,
+            protocols: protocols(&json, None)?,
             nonce: string(&json, "nonce")?,
             auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
             features: optional_strings(&json, "features"),
@@ -421,6 +440,8 @@ pub struct Info {
     pub device: String,
     /// What this helper offers beyond protocol 1, as in `Hello`.
     pub features: Vec<String>,
+    /// The protocols it speaks, as in `Hello`; `[1]` from a helper that predates the list.
+    pub protocols: Vec<i64>,
 }
 
 impl Info {
@@ -433,6 +454,7 @@ impl Info {
             .set("helper", self.helper.as_str())
             .maybe("indexedAt", self.indexed_at)
             .set("name", self.name.as_str())
+            .set("protocols", self.protocols.clone())
             .set("version", self.version.as_str())
             .build()
     }
@@ -447,6 +469,8 @@ impl Info {
             generation: int(&json, "generation")?,
             device: string(&json, "device")?,
             features: optional_strings(&json, "features"),
+            // Before the list, every helper spoke protocol 1 and Info named none.
+            protocols: protocols(&json, Some(1))?,
         })
     }
 }

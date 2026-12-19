@@ -336,3 +336,18 @@ fn a_digest_list_with_tags_this_build_doesnt_know_reads_the_rest() {
 fn rows_body(rows: &Json) -> Vec<u8> {
     Json::Object(BTreeMap::from([("rows".to_string(), rows.clone())])).to_compact().into_bytes()
 }
+
+/// Shared files whose value `version` is newer than a reader knows: each is still an envelope every reader decodes
+/// (the lock is the writer's), and the files a reader may write are among them.
+#[test]
+fn files_with_newer_value_versions_still_decode() {
+    let fixture = future("value-versions.json");
+    let files = fixture.get("files").unwrap().as_object().unwrap();
+    for (path, file) in files {
+        let envelope = flock_format::envelope::Envelope::decode(file.to_compact().as_bytes()).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(envelope.format, flock_format::envelope::CURRENT_FORMAT, "{path}");
+    }
+    for path in fixture.get("writable").unwrap().as_array().unwrap() {
+        assert!(files.contains_key(path.as_str().unwrap()), "{path:?} isn't one of the files");
+    }
+}

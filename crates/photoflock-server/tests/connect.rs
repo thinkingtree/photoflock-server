@@ -383,7 +383,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
 
     // Enrolment: wrong proofs, reused and unknown nonces and unknown keys are refused, each with its own code.
     let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
-    assert_eq!((hello.helper.as_str(), hello.protocol, hello.auto_connect), (HELPER, PROTOCOL, true));
+    assert_eq!((hello.helper.as_str(), hello.protocols.as_slice(), hello.auto_connect), (HELPER, PROTOCOLS, true));
     assert!(hello.features.is_empty(), "previews off: no features");
     let mut wrong = EnrolRequest::new(&key, &hello.nonce, DEVICE, "Phone");
     wrong.proof = "0".repeat(64);

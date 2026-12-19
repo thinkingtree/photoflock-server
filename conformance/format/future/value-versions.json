@@ -1,0 +1,91 @@
+{
+  "about": "Shared files as a later build might write them, by path under .photoflock. Every kind's value may carry `version`, an integer, 1 when missing; this build knows 2 for photoBox and 1 for every other kind. A value whose version is above the one its reader knows for its kind locks only that file: it is read for what the reader understands, and never written, merged, moved or removed. A device file is never locked by its value's version: each device writes only its own. `writable` lists the paths a reader that knows these versions may write; every other file is locked.",
+  "files": {
+    "boxes/0b7e4d2a-6c1f-4e8a-9d3b-2f5a6c7d8e9f.json": {
+      "format": 2,
+      "id": "0b7e4d2a-6c1f-4e8a-9d3b-2f5a6c7d8e9f",
+      "kind": "photoBox",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "0123456789abcdef0123456789abcdef",
+      "revision": 4,
+      "value": {
+        "createdAt": "2026-12-01T10:00:00Z",
+        "createdBy": "0123456789abcdef0123456789abcdef",
+        "name": "Prints",
+        "photos": [],
+        "version": 3
+      }
+    },
+    "boxes/1c8f5e3b-7d2a-4f9b-8e4c-3a6b7c8d9e0f.json": {
+      "format": 2,
+      "id": "1c8f5e3b-7d2a-4f9b-8e4c-3a6b7c8d9e0f",
+      "kind": "photoBox",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "0123456789abcdef0123456789abcdef",
+      "revision": 2,
+      "value": {
+        "createdAt": "2026-12-01T10:00:00Z",
+        "createdBy": "0123456789abcdef0123456789abcdef",
+        "name": "Frames",
+        "photos": [],
+        "version": 2
+      }
+    },
+    "searches/2d9a6f4c-8e3b-4a0c-9f5d-4b7c8d9e0f1a.json": {
+      "format": 2,
+      "id": "2d9a6f4c-8e3b-4a0c-9f5d-4b7c8d9e0f1a",
+      "kind": "savedSearch",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "0123456789abcdef0123456789abcdef",
+      "revision": 1,
+      "value": {
+        "createdAt": "2026-12-01T10:00:00Z",
+        "createdBy": "0123456789abcdef0123456789abcdef",
+        "name": "Kids",
+        "query": {"text": ""},
+        "version": 2
+      }
+    },
+    "places/3e0b7a5d-9f4c-4b1d-8a6e-5c8d9e0f1a2b.json": {
+      "format": 2,
+      "id": "3e0b7a5d-9f4c-4b1d-8a6e-5c8d9e0f1a2b",
+      "kind": "place",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "0123456789abcdef0123456789abcdef",
+      "revision": 1,
+      "value": {
+        "name": "Cabin",
+        "version": 2
+      }
+    },
+    "places/4f1c8b6e-0a5d-4c2e-9b7f-6d9e0f1a2b3c.json": {
+      "format": 2,
+      "id": "4f1c8b6e-0a5d-4c2e-9b7f-6d9e0f1a2b3c",
+      "kind": "place",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "0123456789abcdef0123456789abcdef",
+      "revision": 1,
+      "value": {
+        "name": "Beach"
+      }
+    },
+    "devices/fedcba9876543210fedcba9876543210.json": {
+      "format": 2,
+      "id": "fedcba9876543210fedcba9876543210",
+      "kind": "device",
+      "modifiedAt": "2026-12-13T23:56:32Z",
+      "modifiedBy": "fedcba9876543210fedcba9876543210",
+      "revision": 3,
+      "value": {
+        "name": "Studio Mac",
+        "seenAt": "2026-12-13T23:56:32Z",
+        "version": 7
+      }
+    }
+  },
+  "writable": [
+    "boxes/1c8f5e3b-7d2a-4f9b-8e4c-3a6b7c8d9e0f.json",
+    "devices/fedcba9876543210fedcba9876543210.json",
+    "places/4f1c8b6e-0a5d-4c2e-9b7f-6d9e0f1a2b3c.json"
+  ]
+}
