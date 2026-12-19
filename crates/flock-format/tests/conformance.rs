@@ -1,5 +1,5 @@
-//! `flock-format` against the golden files Swift writes (by the PhotoFlock app's conformance tests, not in this
-//! repository): every golden parses, and the same inputs give the same bytes. Compressed files are compared by their
+//! `flock-format` against the golden files Swift writes (by the PhotoFlock app's conformance tests): every
+//! golden parses, and the same inputs give the same bytes. Compressed files are compared by their
 //! inflated bodies, which must be byte-identical; the compressed bytes themselves are checked too, and are expected to
 //! match (zlib-rs at Apple's level 5).
 

@@ -1,7 +1,7 @@
 //! A device's end of remote access to PhotoFlock's helper (docs/remote-access.md):
 //! an iroh endpoint that dials the helper its device file names (`flock_protocol::Remote`), and one HTTP/1.1 exchange
-//! per QUIC stream, as the helper serves its API there. The apps use it through `flock-protocol-ffi`; the helper's
-//! tests and `remote_probe` example use it directly.
+//! per QUIC stream, as the helper serves its API there. The PhotoFlock apps use it through their own bindings; the
+//! helper's tests and `remote_probe` example use it directly.
 
 use flock_protocol::Remote;
 use iroh::endpoint::{presets, Connection};

@@ -77,8 +77,7 @@ See [docs/overview.md](docs/overview.md) for why the helper exists and how its p
 | `flock-remote` | A device's end of remote access over iroh: dialing the helper and HTTP/1.1 exchanges over QUIC streams. |
 | `photoflock-server` | The daemon: config, catalogs, scan, Archive ID, publishing, the API, remote access, the status page. |
 
-The apps use `flock-protocol` and `flock-remote` through their own bindings (a UniFFI wrapper that lives with the
-apps, not in this repository).
+The PhotoFlock apps use `flock-protocol` and `flock-remote` through their own bindings.
 
 ## Build and test
 
@@ -99,8 +98,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 cargo test --release --no-run --target x86_64-pc-windows-gnu    # compiles the tests; running them needs Windows
 ```
 
-On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC toolchain); the `Windows` workflow in
-`.github/workflows/windows.yml` runs them, started by hand.
+On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC toolchain); CI
+(`.github/workflows/ci.yml`) runs them on `windows-latest` for every push to `main` and every pull request
+(for now a failure there doesn't fail the run).
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
@@ -108,8 +108,8 @@ file system. Prebuilt images are published as `ghcr.io/thinkingtree/photoflock-s
 
 ## Conformance fixtures
 
-This repository is the canonical home of the fixtures that pin the helper's output to the PhotoFlock apps'. The app
-repository syncs them from a tagged release of this one.
+This repository is the canonical home of the fixtures that pin the helper's output to the PhotoFlock apps'. The apps
+take them from a tagged release of this one.
 
 - **`conformance/format/`**: the on-disk format of `.photoflock` ([specification](docs/format/README.md)).
   - `inputs/`: the values each golden is made from.
