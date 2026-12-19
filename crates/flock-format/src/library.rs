@@ -170,13 +170,47 @@ impl LibraryDates {
     }
 }
 
+/// What a helper runs on (`helper.kind` in its device file), so devices can name it ("Justin's Mac mini" rather than
+/// "NAS") and prefer an always-on machine. A reader takes a kind it doesn't know as a NAS's peer: any helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HelperKind {
+    /// A NAS, in a container: the default.
+    Nas,
+    /// A Mac, as a login agent of the Mac app (or built and run by hand).
+    Mac,
+}
+
+impl HelperKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HelperKind::Nas => "nas",
+            HelperKind::Mac => "mac",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<HelperKind> {
+        match text {
+            "nas" => Some(HelperKind::Nas),
+            "mac" => Some(HelperKind::Mac),
+            _ => None,
+        }
+    }
+
+    /// The kind a helper's device file records: nil for a device that isn't a helper, or a kind this build doesn't know.
+    pub fn of_device(envelope: &Envelope) -> Option<HelperKind> {
+        envelope.value.get("helper")?.get("kind")?.as_str().and_then(HelperKind::parse)
+    }
+}
+
 /// The helper's own device file. It records a name and `seenAt` as a Mac's does, so Macs list it and count its facts,
 /// and a `helper` object saying what it is. It records no `folders` and no `archiveIDs`: those are how Macs agree on an
 /// Archive ID and how a phone finds an Archive's files, and the helper only follows the Macs there, never leads.
 /// `connection` (how devices reach its API: addresses, certificate fingerprint; never a secret) goes in `helper`.
+#[allow(clippy::too_many_arguments)]
 pub fn helper_device_envelope(
     id: &str,
     name: &str,
+    kind: HelperKind,
     version: &str,
     connection: Option<&Json>,
     revision: i64,
@@ -189,7 +223,10 @@ pub fn helper_device_envelope(
     };
     value.insert("name".into(), Json::String(name.into()));
     value.insert("seenAt".into(), Json::String(iso8601(now)));
-    value.insert("helper".into(), ObjectBuilder::new().maybe("connection", connection.cloned()).set("kind", "nas").set("version", version).build());
+    value.insert(
+        "helper".into(),
+        ObjectBuilder::new().maybe("connection", connection.cloned()).set("kind", kind.as_str()).set("version", version).build(),
+    );
     let mut envelope = Envelope::new(DEVICE_KIND, id, revision, now, id, Json::Object(value));
     if let Some(previous) = previous {
         envelope.extra = previous.extra.clone();

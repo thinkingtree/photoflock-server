@@ -11,7 +11,9 @@
 //! - **`generate`**: the helper makes previews `PHOTOFLOCK_PREVIEW_SIZE` on the long edge (2048 by default, never
 //!   larger than the photo) from JPEGs and TIFF-based RAWs (`flock_media::preview`) and keeps them in
 //!   `/data/previews/<2 hex digits>/<sha256>.jpg`, indexed in `previews.sqlite`. What it can't make one from (HEIC,
-//!   PNG, CR3, videos, a RAW with only a small embedded JPEG) gets the NAS's thumbnail as in `reuse`.
+//!   PNG, CR3, videos, a RAW with only a small embedded JPEG) is made by the Mac's own frameworks on a Mac
+//!   (`platform::picture`), and elsewhere gets the NAS's thumbnail as in `reuse`. On a Mac `generate` is the
+//!   default: there's no NAS thumbnail to reuse, and a photo held out by the limit gets no preview.
 //!   `PHOTOFLOCK_PREVIEW_LIMIT_GB` caps what's kept: past it, the previews used least lately (served, or made before
 //!   this pass) are removed for new ones; with nothing left to remove, the rest aren't made. Either way the photo is
 //!   held out (the `evicted` table): it gets the NAS's thumbnail and isn't made again until the limit is raised. A
@@ -506,17 +508,41 @@ impl Previews {
                 // A RAW none could be made from (a CR3, a small preview) isn't held out: it'd never get one.
                 (Some(Input::Raw), false) => preview::raw_preview(&file, edge).map_or(Err(Skip::SmallPreview.as_str()), |_| Err(reason::LIMIT)),
                 (Some(_), false) => Err(reason::LIMIT),
-                (Some(input), true) => preview::make(&file, input, edge, QUALITY, wanted.orientation, WHOLE_READ_LIMIT).map_err(Skip::as_str),
+                (Some(input), true) => preview::make(&file, input, edge, QUALITY, wanted.orientation, WHOLE_READ_LIMIT)
+                    .map(|preview| (preview, wanted.orientation))
+                    .map_err(Skip::as_str),
+            };
+            // What the above can't make one from (HEIC, PNG, CR3, videos, a RAW with a small preview), on a Mac: its
+            // own frameworks, held out by the limit like the rest.
+            let made = match made {
+                Err(reason) if crate::platform::MAKES_PICTURES && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => match generate {
+                    false => Err(reason::LIMIT),
+                    true => crate::platform::picture(&file, wanted, edge, QUALITY)
+                        .map(|picture| {
+                            // What it was made from as stored: as the catalog read it, else as the frameworks read it,
+                            // else (a video's frame) the frame's own.
+                            let (source_width, source_height) =
+                                wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
+                            let preview =
+                                preview::Preview { jpeg: picture.jpeg, width: picture.width, height: picture.height, source_width, source_height };
+                            (preview, picture.orientation)
+                        })
+                        .ok_or(reason),
+                },
+                other => other,
             };
             match made {
-                Ok(preview) => {
+                Ok((preview, upright_by)) => {
                     if !as_read(&file) {
                         return (Outcome::Changed, false);
                     }
-                    // The original's upright size: as the catalog read it, else the JPEG's own.
+                    // The original's upright size: as the catalog read it, else what it was made from when that's the
+                    // photo itself (a JPEG, or a picture the system's frameworks read; never a RAW's embedded JPEG or a
+                    // video's frame).
                     let original = wanted.upright_size().or_else(|| {
-                        (input == Some(Input::Jpeg))
-                            .then(|| thumbnail::upright_size((preview.source_width, preview.source_height), wanted.orientation))
+                        (input != Some(Input::Raw) && wanted.kind != MediaKind::Video)
+                            // Upright by the orientation the preview was made upright by.
+                            .then(|| thumbnail::upright_size((preview.source_width, preview.source_height), upright_by))
                     });
                     return (Outcome::Made(preview, original), false);
                 }
@@ -729,6 +755,7 @@ mod tests {
                 size: size_bytes,
                 modified_ns,
                 orientation,
+                orientation_known: true,
                 width: size.map(|s| s.0),
                 height: size.map(|s| s.1),
             }
@@ -749,6 +776,23 @@ mod tests {
     }
 
     const GENERATE: Mode = Mode::Generate { edge: 2048, limit: None };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_makes_previews_of_what_the_helper_cant_decode() {
+        let f = Fixture::new("system");
+        let previews = f.open(GENERATE);
+        let heic = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/format/photos/offset.heic")).unwrap();
+        let real = f.photo("real.heic", &heic, MediaKind::Image, 1, None, 1);
+        let fake = f.photo("fake.heic", b"not a picture", MediaKind::Image, 2, None, 1);
+        let made = f.make(&previews, &[real, fake], 1000);
+        assert_eq!(made.made, 1);
+        let served = previews.get(&[1; 32], 1000).expect("the HEIC's preview");
+        assert_eq!(served.facts.source, PreviewSource::Generated);
+        assert_eq!(thumbnail::jpeg_size(&served.jpeg), Some((served.facts.width, served.facts.height)));
+        assert!(served.facts.original_width.is_some(), "the original's size, as ImageIO read it");
+        assert!(previews.get(&[2; 32], 1000).is_none(), "nothing the frameworks can't read");
+    }
 
     #[test]
     fn settings_read() {

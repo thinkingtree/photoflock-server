@@ -478,7 +478,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let clock = helper.clock();
     let library = helper.library.clone();
     let link = helper.link.clone();
-    let (id, name, described) = (helper.id.clone(), config.name.clone(), helper.connection.clone());
+    let (id, name, kind, described) = (helper.id.clone(), config.name.clone(), config.device_kind, helper.connection.clone());
     // The library the device file was last written to (`Library::generation`): once for each one put in place.
     let recorded = std::sync::atomic::AtomicU64::new(0);
     // `first`: the tick made as the helper starts, before the status page is up, which asks nothing of Dropbox (the
@@ -494,7 +494,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
             status.problem(clock(), what);
         };
         if recorded.load(std::sync::atomic::Ordering::SeqCst) != generation {
-            match flock_store::devices::record_self(store.as_ref(), &id, &name, crate::VERSION, described.as_ref(), clock()) {
+            match flock_store::devices::record_self(store.as_ref(), &id, &name, kind, crate::VERSION, described.as_ref(), clock()) {
                 Ok(_) => recorded.store(generation, std::sync::atomic::Ordering::SeqCst),
                 Err(e) => problem(format!("device file: {e}")),
             }

@@ -17,6 +17,7 @@ pub mod library;
 pub mod owner;
 pub mod pairing;
 pub mod photos;
+pub mod platform;
 pub mod previews;
 pub mod publish;
 pub mod remote;
@@ -356,7 +357,7 @@ impl Helper {
 
     /// Writes the helper's device file when it's due or what it says changed.
     pub fn record_self(&self) -> Result<devices::Recorded, String> {
-        devices::record_self(self.store.as_ref(), &self.id, &self.config.name, VERSION, self.connection.as_ref(), self.now())
+        devices::record_self(self.store.as_ref(), &self.id, &self.config.name, self.config.device_kind, VERSION, self.connection.as_ref(), self.now())
             .map_err(|e| format!("device file: {e}"))
     }
 
@@ -476,6 +477,7 @@ impl Helper {
                     size: file.size,
                     modified_ns: file.modified_ns,
                     orientation: file.facts.orientation.unwrap_or(1),
+                    orientation_known: file.facts.orientation.is_some(),
                     width: file.facts.width,
                     height: file.facts.height,
                 })
@@ -547,7 +549,8 @@ impl Helper {
         self.status.phase(Phase::Publishing);
         let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
         let digests: HashMap<&str, [u8; 32]> = scan.files.iter().map(|(f, _)| (f.path.as_str(), f.hashes.sha256)).collect();
-        let archive = archive::resolve(&self.config.photos, &others, &|path| digests.get(path).copied(), clock());
+        let on_a_mac = cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac;
+        let archive = archive::resolve(&self.config.photos, &others, &|path| digests.get(path).copied(), clock(), on_a_mac);
         self.status.devices(self.seen(&others, archive.as_ref(), clock()));
         let Some(archive) = archive else {
             report.note = Some(

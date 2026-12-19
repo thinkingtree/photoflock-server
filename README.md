@@ -134,12 +134,41 @@ Then open `http://<nas-address>:8787/` for the status page.
 Until a Mac with this folder as its Archive has opened the library (so its device file records the folder's samples),
 the helper only records itself and logs that it's waiting.
 
+## On a Mac
+
+The same server runs on a Mac (PhotoFlock's Mac app bundles it as a login agent, turned on in its Settings). There it:
+
+- says `"kind": "mac"` in its device file (`PHOTOFLOCK_DEVICE_KIND=mac`), so the apps can name it as a Mac;
+- makes thumbnails and previews of HEIC, PNG, CR3 and videos with the Mac's own ImageIO and AVFoundation, where a NAS
+  uses Synology Photos' (previews default to `generate`: there are no NAS thumbnails to reuse);
+- serves only folders on the Mac's own disks: a photo folder on a network share is refused, since the NAS's own server
+  serves it;
+- says `mac` and makes previews by default (`PHOTOFLOCK_DEVICE_KIND` and `PHOTOFLOCK_PREVIEWS` say otherwise).
+
+To run one you built yourself, put the settings in a file and point a `launchd` agent at it, e.g.
+`~/Library/Application Support/photoflock-server/settings`:
+
+```
+PHOTOFLOCK_DEVICE_KIND=mac
+PHOTOFLOCK_NAME=Mac mini
+PHOTOFLOCK_PHOTOS=/Volumes/Photos/Archive
+PHOTOFLOCK_LIBRARY_FOLDER=~/Dropbox/Photos/.photoflock
+PHOTOFLOCK_LIBRARY_PHOTOS=off
+PHOTOFLOCK_OTHER_FOLDERS=off
+PHOTOFLOCK_DATA=~/Library/Application Support/photoflock-server/data
+PHOTOFLOCK_STATUS=127.0.0.1:8787
+```
+
+and `photoflock-server --config "~/Library/Application Support/photoflock-server/settings"` as the agent's program. A
+login agent runs only while you're signed in: after a restart with FileVault on, nothing runs until someone signs in.
+
 ## Settings
 
 | Flag | Environment | Default |
 |---|---|---|
-| `--photos DIR` | | `/photos` |
-| `--library DIR` | | `/library/.photoflock` |
+| `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
+| `--photos DIR` | `PHOTOFLOCK_PHOTOS` | `/photos` |
+| `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` |
 | `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox |
@@ -147,8 +176,9 @@ the helper only records itself and logs that it's waiting.
 | | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there (one of the other folders) starts a pass over it within seconds of the uploads settling |
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
-| `--data DIR` | | `/data` |
-| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` |
+| `--data DIR` | `PHOTOFLOCK_DATA` | `/data` |
+| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` (`Mac` on a Mac) |
+| | `PHOTOFLOCK_DEVICE_KIND` | `nas` (`mac` on a Mac): what the device file says it runs on |
 | `--interval SECONDS` / `--once` | `PHOTOFLOCK_INTERVAL` | `3600` |
 | | `TZ` | dates' zone when `collection.json` names none (else UTC) |
 | `--status ADDR:PORT` / `--no-status` | `PHOTOFLOCK_STATUS` (`off` turns it off) | `0.0.0.0:8787` |
@@ -160,13 +190,15 @@ the helper only records itself and logs that it's waiting.
 | | `PHOTOFLOCK_KEY_GRACE` | `3600`: seconds the key before a replacement is still accepted |
 | | `PHOTOFLOCK_BONJOUR` | `on`: advertise `_photoflock._tcp` (reaches the LAN only with host networking) |
 | | `PHOTOFLOCK_THUMBNAILS` | `on`: make grid thumbnails each pass |
-| | `PHOTOFLOCK_PREVIEWS` | `reuse`: serve the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
+| | `PHOTOFLOCK_PREVIEWS` | `reuse` (`generate` on a Mac): `reuse` serves the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
 | | `PHOTOFLOCK_PREVIEW_SIZE` | `2048`: with `generate`, the previews' long edge in pixels (512 to 4096; never larger than the photo) |
 | | `PHOTOFLOCK_PREVIEW_LIMIT_GB` | unset (no limit): with `generate`, the most gigabytes of previews kept |
 | | `PHOTOFLOCK_REMOTE` | `off`: `on` serves the API over iroh for apps away from home ([docs/remote-access.md](docs/remote-access.md)) |
 | | `PHOTOFLOCK_REMOTE_RELAYS` | `https://relay.photoflock.app`: relay URLs, comma separated |
 | | `PHOTOFLOCK_REMOTE_PORT` | `8789`: the UDP port (`0` for any) |
 | | `PHOTOFLOCK_REMOTE_PORTMAP` | `off`: `on` asks the router (UPnP, NAT-PMP, PCP) to forward that port; reaches the router only with host networking |
+
+Paths in the environment and the settings file may start with `~/` for the home folder.
 
 `--now` and `--device-id` fix the clock and identity, for tests. `photoflock-server --health` exits 0 when the status
 page answers (the image's `HEALTHCHECK`).
@@ -185,10 +217,10 @@ away from home shows it instead of fetching the original), upright, served by co
 - **`generate`** makes previews `PHOTOFLOCK_PREVIEW_SIZE` (2048) px on the long edge, JPEG quality 85, from JPEGs
   (decoded at a reduced DCT scale) and from TIFF-based RAWs' largest embedded JPEG (CR2, NEF, ARW, RW2, DNG; none
   from one under 1600 px). They're kept in `/data/previews/` (one file each, about 0.5 MB, so 100,000 photos take
-  about 50 GB), indexed in `/data/previews.sqlite`. HEIC, PNG, CR3, videos and RAWs with only a small preview get
-  the NAS's thumbnail as with `reuse`. With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
+  about 50 GB), indexed in `/data/previews.sqlite`. HEIC, PNG, CR3, videos and RAWs with only a small preview are made
+  by the system's own frameworks on a Mac, and get the NAS's thumbnail as with `reuse` elsewhere. With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
   made before this pass) are removed to make room; when nothing is left to remove, the rest aren't made. Either way
-  the photo is held out: it gets the NAS's thumbnail and isn't made again until the limit is raised. Lowering the
+  the photo is held out: it gets the NAS's thumbnail (on a Mac, none) and isn't made again until the limit is raised. Lowering the
   limit removes what's over it at the next pass.
 - **`off`**: none, and `/data/previews*` is left as it is.
 

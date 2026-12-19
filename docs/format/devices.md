@@ -103,7 +103,11 @@ Each value describes where the folder is:
 | `provider` | string, cloud only | The cloud service's name: `Dropbox`, `OneDrive`, `iCloud Drive`, `Google Drive`, `Synology Drive`. |
 | `samples` | array, optional | Up to 5 files inside the folder, so another device can tell whether a folder it sees is the same. |
 
-A `local` folder is written as `{"kind": "local", "path": ""}` with no samples: no other device can reach it.
+A `local` folder is written as `{"kind": "local", "path": ""}`, with samples like any other: no other Mac can reach it,
+but a helper running on a Mac (`helper.kind` `mac`) finds the Archive it serves by them: usually that Mac's own server,
+though another Mac's helper holding a copy whose samples match takes it too, and serves the same photos. A helper
+of another kind never takes a `local` folder as its Archive, even when the samples match a copy it holds. Files written before
+helpers ran on Macs have no samples for a `local` folder.
 
 Each sample is `{"path": string, "size": integer, "sha256"?: string}`: a path relative to the folder, the file's size
 in bytes, and its SHA-256 in lowercase hex when the Mac knew it. The Mac picks up to 5 top-level entries spread
@@ -214,7 +218,7 @@ whose samples its own folder holds, and publishes under the ID the Macs agreed o
 
 | `helper` key | Type | Meaning |
 |---|---|---|
-| `kind` | string | `nas`. |
+| `kind` | string | What the helper runs on: `nas` (a NAS, in a container) or `mac` (a Mac). Readers take a kind they don't know as any helper; more kinds may follow. |
 | `version` | string | The helper's version. |
 | `connection` | object, optional | How devices reach the helper's API. Never holds a secret. |
 

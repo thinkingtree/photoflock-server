@@ -9,6 +9,8 @@
 pub mod preview;
 pub mod row;
 pub mod sidecar;
+#[cfg(target_os = "macos")]
+pub mod system;
 pub mod thumbnail;
 
 use flock_format::dates::{self, CaptureDateFields, Clock};

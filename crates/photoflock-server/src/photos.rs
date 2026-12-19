@@ -48,7 +48,7 @@ pub fn stamp(file: &File) -> Option<(i64, i64)> {
 }
 
 /// Where an open file is, as the system resolved it.
-fn path_of(file: &File) -> Option<PathBuf> {
+pub fn path_of(file: &File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "linux")]
     {
@@ -69,6 +69,15 @@ fn path_of(file: &File) -> Option<PathBuf> {
     {
         let _ = file;
         None
+    }
+}
+
+/// Whether `path` is now the file open as `file` (the same device and inode): a path read from an open file can be
+/// swapped for another before it's opened again by name.
+pub fn same_file(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(open), Ok(named)) => named.is_file() && open.dev() == named.dev() && open.ino() == named.ino(),
+        _ => false,
     }
 }
 
