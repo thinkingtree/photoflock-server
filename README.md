@@ -102,7 +102,8 @@ On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC tool
 (`.github/workflows/ci.yml`) runs them on `windows-latest` for every push to `main` and every pull request. On an ARM64
 PC the TLS library (ring) is compiled with Clang: add **C++ Clang Compiler for Windows** to the Visual Studio Build
 Tools and put its `VC\Tools\Llvm\ARM64\bin` folder on `PATH`. `.gitattributes` keeps the conformance fixtures' LF
-line endings, which Git for Windows would otherwise turn into CRLF.
+line endings, which Git for Windows would otherwise turn into CRLF (a clone made before it needs
+`git rm -r --cached -q conformance && git checkout HEAD -- conformance` once).
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
