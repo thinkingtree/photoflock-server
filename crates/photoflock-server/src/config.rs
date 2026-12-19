@@ -559,4 +559,21 @@ mod tests {
         let home = PathBuf::from(std::env::var("HOME").unwrap());
         assert_eq!((config.photos, config.data), (home.join("Archive"), home.join("data")));
     }
+
+    #[test]
+    fn every_flag_that_takes_a_value_is_listed_as_one() {
+        // The pre-pass that finds `--config` skips each listed flag's value: a flag left off the list would let its
+        // value be read as `--config`.
+        let source = include_str!("config.rs");
+        let arms: Vec<&str> = source
+            .lines()
+            .filter(|line| line.contains("value()"))
+            .filter_map(|line| line.trim().strip_prefix('"')?.split('"').next())
+            .filter(|flag| flag.starts_with("--"))
+            .collect();
+        assert!(arms.len() >= 10, "{arms:?}");
+        for flag in arms {
+            assert!(VALUE_FLAGS.contains(&flag), "{flag} takes a value but isn't in VALUE_FLAGS");
+        }
+    }
 }

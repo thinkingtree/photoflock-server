@@ -222,7 +222,10 @@ pub fn helper_device_envelope(
     };
     value.insert("name".into(), Json::String(name.into()));
     value.insert("seenAt".into(), Json::String(iso8601(now)));
-    value.insert("helper".into(), ObjectBuilder::new().maybe("connection", connection.cloned()).set("kind", kind.as_str()).set("version", version).build());
+    value.insert(
+        "helper".into(),
+        ObjectBuilder::new().maybe("connection", connection.cloned()).set("kind", kind.as_str()).set("version", version).build(),
+    );
     let mut envelope = Envelope::new(DEVICE_KIND, id, revision, now, id, Json::Object(value));
     if let Some(previous) = previous {
         envelope.extra = previous.extra.clone();

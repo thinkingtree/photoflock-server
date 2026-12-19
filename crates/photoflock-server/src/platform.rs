@@ -29,12 +29,14 @@ pub struct Picture {
     pub height: u32,
     /// What it was made from as stored (before orientation), when known.
     pub source: Option<(u32, u32)>,
+    /// The orientation it's upright by: the catalog's when it knows the photo's, else the one the frameworks applied.
+    pub orientation: u16,
 }
 
 /// A picture of `wanted` (open as `file`) made by the Mac's own frameworks (`flock_media::system`): ImageIO from the
 /// open file's bytes, AVFoundation from a video at the path the open file resolves to (checked to be the same file
-/// before and after, so never another file through a link swapped in). Upright by `wanted.orientation`: what the
-/// frameworks applied (the file's own) is turned by the difference, so a RAW's sidecar counts. At most `long_edge` on
+/// before and after, so never another file through a link swapped in). Upright by `wanted.orientation` when the catalog
+/// read one: what the frameworks applied (the file's own) is turned by the difference, so a RAW's sidecar counts. At most `long_edge` on
 /// its long edge. Nil on other systems, and for what the frameworks can't read.
 pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8) -> Option<Picture> {
     #[cfg(target_os = "macos")]
@@ -59,16 +61,18 @@ pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u
                 if data.len() as u64 > WHOLE_READ_LIMIT {
                     return None;
                 }
-                flock_media::system::image(&data, long_edge, quality)?
+                flock_media::system::image(data, long_edge, quality)?
             }
         };
-        let turn = thumbnail::relative_orientation(made.applied, wanted.orientation);
+        // An orientation the catalog couldn't read (a CR3's or a PNG's own) leaves the frameworks' reading standing.
+        let orientation = if wanted.orientation_known { wanted.orientation } else { made.applied };
+        let turn = thumbnail::relative_orientation(made.applied, orientation);
         if turn == 1 {
-            return Some(Picture { jpeg: made.jpeg, width: made.width, height: made.height, source: made.source });
+            return Some(Picture { jpeg: made.jpeg, width: made.width, height: made.height, source: made.source, orientation });
         }
         let jpeg = thumbnail::upright(&made.jpeg, turn, quality)?;
         let (width, height) = thumbnail::jpeg_size(&jpeg)?;
-        Some(Picture { jpeg, width, height, source: made.source })
+        Some(Picture { jpeg, width, height, source: made.source, orientation })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -123,13 +127,23 @@ mod tests {
         out
     }
 
-    fn made(name: &str, bytes: &[u8], kind: MediaKind, orientation: u16) -> Picture {
+    fn made(name: &str, bytes: &[u8], kind: MediaKind, orientation: Option<u16>) -> Picture {
         let folder = std::env::temp_dir().join(format!("platform-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(name);
         std::fs::write(&path, bytes).unwrap();
         let file = photos::open(&path).unwrap();
-        let wanted = Wanted { path: name.into(), sha256: [0; 32], kind, size: 0, modified_ns: 0, orientation, width: None, height: None };
+        let wanted = Wanted {
+            path: name.into(),
+            sha256: [0; 32],
+            kind,
+            size: 0,
+            modified_ns: 0,
+            orientation: orientation.unwrap_or(1),
+            orientation_known: orientation.is_some(),
+            width: None,
+            height: None,
+        };
         let picture = picture(&file, &wanted, 400, 80).expect("a picture");
         let _ = std::fs::remove_dir_all(folder);
         picture
@@ -138,14 +152,17 @@ mod tests {
     #[test]
     fn a_picture_is_upright_as_the_catalog_says_the_photo_is() {
         // Its own orientation, as the catalog read it: turned once.
-        let own = made("own.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Image, 6);
+        let own = made("own.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Image, Some(6));
         assert_eq!((own.width, own.height, own.source), (300, 400, Some((800, 600))));
         // A sidecar that says upright, over a file that says turned (a RAW's case): left as stored.
-        let sidecar = made("sidecar.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Raw, 1);
+        let sidecar = made("sidecar.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Raw, Some(1));
         assert_eq!((sidecar.width, sidecar.height), (400, 300));
         // And the reverse: a sidecar turning a file that says upright.
-        let turned = made("turned.jpg", &jpeg(800, 600), MediaKind::Raw, 6);
+        let turned = made("turned.jpg", &jpeg(800, 600), MediaKind::Raw, Some(6));
         assert_eq!((turned.width, turned.height), (300, 400));
+        // An orientation the catalog couldn't read (a CR3's own): the frameworks' reading stands.
+        let unknown = made("unknown.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Raw, None);
+        assert_eq!((unknown.width, unknown.height, unknown.orientation), (300, 400, 6));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! Only built on macOS: on Linux the NAS's own thumbnails stand in (`photoflock-server`'s `thumbs.rs`).
 
 use objc2_av_foundation::{AVAssetImageGenerator, AVURLAsset};
-use objc2_core_foundation::{kCFAllocatorNull, CFBoolean, CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGSize};
+use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_core_media::CMTime;
 use objc2_foundation::{NSString, NSURL};
@@ -35,10 +35,12 @@ pub struct Picture {
 /// most `long_edge` on its long edge (never larger than the image), as a JPEG of `quality` (0–100). An embedded preview
 /// at least that large is used when there is one (a RAW's), so a RAW isn't decoded whole for a thumbnail. Nil when
 /// ImageIO can't read it.
-pub fn image(bytes: &[u8], long_edge: u32, quality: u8) -> Option<Picture> {
+pub fn image(bytes: Vec<u8>, long_edge: u32, quality: u8) -> Option<Picture> {
     objc2::rc::autoreleasepool(|_| {
-        // SAFETY: the bytes outlive everything made from them here: all of it is released before this returns.
-        let data = unsafe { CFData::with_bytes_no_copy(None, bytes.as_ptr(), bytes.len() as isize, kCFAllocatorNull) }?;
+        // ImageIO keeps its own copy for as long as it needs it (its sources and images may outlive this call's view of
+        // them); the caller's is let go at once, so the bytes are held once.
+        let data = CFData::from_bytes(&bytes);
+        drop(bytes);
         let no_cache = dictionary(&[(unsafe { kCGImageSourceShouldCache }, CFBoolean::new(false).as_ref())]);
         let source = unsafe { CGImageSource::with_data(&data, Some(no_cache.as_opaque())) }?;
         if unsafe { source.count() } == 0 {
@@ -159,20 +161,20 @@ mod tests {
 
     #[test]
     fn makes_a_picture_upright_and_says_by_what() {
-        let picture = image(&oriented(&jpeg_of(800, 600), 6), 400, 80).expect("a picture");
+        let picture = image(oriented(&jpeg_of(800, 600), 6), 400, 80).expect("a picture");
         assert_eq!((picture.width, picture.height), (300, 400), "turned a quarter");
         assert_eq!(picture.applied, 6);
         assert_eq!(picture.source, Some((800, 600)), "as stored");
-        let plain = image(&jpeg_of(800, 600), 400, 80).expect("a picture");
+        let plain = image(jpeg_of(800, 600), 400, 80).expect("a picture");
         assert_eq!((plain.applied, plain.source), (1, Some((800, 600))));
     }
 
     #[test]
     fn makes_a_picture_no_larger_than_asked_or_than_the_image() {
-        let picture = image(&jpeg_of(800, 600), 384, 80).expect("a picture");
+        let picture = image(jpeg_of(800, 600), 384, 80).expect("a picture");
         assert_eq!((picture.width, picture.height), (384, 288));
         assert_eq!(crate::thumbnail::jpeg_size(&picture.jpeg), Some((384, 288)));
-        let small = image(&jpeg_of(200, 100), 384, 80).expect("a picture");
+        let small = image(jpeg_of(200, 100), 384, 80).expect("a picture");
         assert_eq!((small.width, small.height), (200, 100));
     }
 
@@ -183,7 +185,7 @@ mod tests {
     #[test]
     fn makes_pictures_of_heic_png_and_video() {
         for name in ["offset.heic", "undated.png"] {
-            let picture = image(&std::fs::read(fixture(name)).unwrap(), 64, 80).unwrap_or_else(|| panic!("{name}"));
+            let picture = image(std::fs::read(fixture(name)).unwrap(), 64, 80).unwrap_or_else(|| panic!("{name}"));
             assert!(picture.width.max(picture.height) <= 64, "{name}");
             assert_eq!(crate::thumbnail::jpeg_size(&picture.jpeg), Some((picture.width, picture.height)), "{name}");
         }
@@ -193,7 +195,7 @@ mod tests {
 
     #[test]
     fn reads_nothing_from_what_isnt_a_picture() {
-        assert!(image(b"not a picture at all", 384, 80).is_none());
+        assert!(image(b"not a picture at all".to_vec(), 384, 80).is_none());
         assert!(video(Path::new("/nonexistent/clip.mov"), 384, 80).is_none());
     }
 }

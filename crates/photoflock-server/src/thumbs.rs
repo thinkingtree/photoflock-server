@@ -50,6 +50,9 @@ pub struct Wanted {
     pub modified_ns: i64,
     /// The photo's EXIF orientation (its sidecar's for a RAW that has one), 1 when it has none.
     pub orientation: u16,
+    /// Whether `orientation` was read (from the file or its sidecar), rather than 1 for one that couldn't be (a CR3's or
+    /// a PNG's own, which this crate doesn't read): then what the system's frameworks read stands.
+    pub orientation_known: bool,
     /// Its pixel size as stored (before orientation), when read.
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -233,6 +236,8 @@ fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
     };
     // On a Mac, its own frameworks: made upright, so turned by the photo's orientation.
     let made = made.or_else(|| crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY).map(|p| (p.jpeg, "system", wanted.orientation)));
+    // (Stored as turned by the catalog's orientation even when the frameworks' stood: a sidecar read later differs, and
+    // makes it again.)
     // Synology Photos makes its thumbnails upright.
     let made = made.or_else(|| synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0)));
     match made {
@@ -303,7 +308,17 @@ mod tests {
         for (index, (name, kind)) in [("offset.heic", MediaKind::Image), ("creationdate.mov", MediaKind::Video)].into_iter().enumerate() {
             std::fs::copy(fixtures.join(name), photos.join(name)).unwrap();
             let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
-            wanted.push(Wanted { path: name.into(), sha256: [index as u8 + 10; 32], kind, size, modified_ns, orientation: 1, width: None, height: None });
+            wanted.push(Wanted {
+                path: name.into(),
+                sha256: [index as u8 + 10; 32],
+                kind,
+                size,
+                modified_ns,
+                orientation: 1,
+                orientation_known: true,
+                width: None,
+                height: None,
+            });
         }
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
         let made = thumbs.make(&photos, &wanted, true, 1000, &Status::new("h", "Mac", 0), &AtomicBool::new(false)).unwrap();
@@ -334,6 +349,7 @@ mod tests {
             size: a_size,
             modified_ns: a_time,
             orientation: 1,
+            orientation_known: true,
             width: None,
             height: None,
         };
@@ -344,6 +360,7 @@ mod tests {
             size: clip_size,
             modified_ns: clip_time,
             orientation: 1,
+            orientation_known: true,
             width: None,
             height: None,
         };
@@ -375,8 +392,17 @@ mod tests {
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
         let (status, stop) = (Status::new("h", "NAS", 0), AtomicBool::new(false));
         let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join("p.jpg")).unwrap()).unwrap();
-        let p =
-            Wanted { path: "p.jpg".into(), sha256: [4; 32], kind: MediaKind::Image, size, modified_ns, orientation: 6, width: None, height: None };
+        let p = Wanted {
+            path: "p.jpg".into(),
+            sha256: [4; 32],
+            kind: MediaKind::Image,
+            size,
+            modified_ns,
+            orientation: 6,
+            orientation_known: true,
+            width: None,
+            height: None,
+        };
         assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((288, 384)));
         assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);

@@ -35,7 +35,15 @@ pub enum Recorded {
 
 /// Writes the helper's own device file when it's missing, describes it differently, or was seen `SEEN_INTERVAL` ago.
 /// Refuses to touch a file at its ID that isn't a helper's: an ID another device uses is never taken over.
-pub fn record_self(store: &dyn Store, id: &str, name: &str, kind: HelperKind, version: &str, connection: Option<&Json>, now: i64) -> Result<Recorded> {
+pub fn record_self(
+    store: &dyn Store,
+    id: &str,
+    name: &str,
+    kind: HelperKind,
+    version: &str,
+    connection: Option<&Json>,
+    now: i64,
+) -> Result<Recorded> {
     let path = device_path(id);
     let previous = match store.data(&path)? {
         Some(data) => match Envelope::decode(&data) {

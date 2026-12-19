@@ -537,7 +537,15 @@ impl Previews {
                     // video's frame).
                     let original = wanted.upright_size().or_else(|| {
                         (input != Some(Input::Raw) && wanted.kind != MediaKind::Video)
-                            .then(|| thumbnail::upright_size((preview.source_width, preview.source_height), wanted.orientation))
+                            // Upright as the preview is: whichever orientation made it so.
+                            .then(|| {
+                                let (w, h) = (preview.source_width, preview.source_height);
+                                if (preview.width >= preview.height) == (w >= h) {
+                                    (w, h)
+                                } else {
+                                    (h, w)
+                                }
+                            })
                     });
                     return (Outcome::Made(preview, original), false);
                 }
@@ -750,6 +758,7 @@ mod tests {
                 size: size_bytes,
                 modified_ns,
                 orientation,
+                orientation_known: true,
                 width: size.map(|s| s.0),
                 height: size.map(|s| s.1),
             }
