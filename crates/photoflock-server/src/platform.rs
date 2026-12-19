@@ -2,9 +2,11 @@
 //! default, whether it makes pictures with the system's own frameworks, and whether a folder is on its own disks. A NAS
 //! (Linux, in a container) has none of the extras; a Mac has all of them. Another system adds its arm to each.
 
+#[cfg(target_os = "macos")]
 use crate::photos::{self, WHOLE_READ_LIMIT};
 use crate::thumbs::Wanted;
 use flock_format::library::HelperKind;
+#[cfg(target_os = "macos")]
 use flock_media::thumbnail;
 use std::path::Path;
 

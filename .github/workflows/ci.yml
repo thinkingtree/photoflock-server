@@ -24,11 +24,19 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    # Windows isn't supported on main yet (flock-store and photoflock-server use Unix-only APIs): its job runs, but a
+    # failure doesn't fail the workflow. Drop this once the Windows port (pull request #9) is in.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
+      # The conformance fixtures are compared byte for byte: keep their LF line endings on Windows.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -37,7 +45,7 @@ jobs:
         id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --no-self-update
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
           rustup default stable
           echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
 
@@ -57,9 +65,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The macOS-only code (ImageIO, AVFoundation) is out of the Linux clippy job's sight.
+      - name: clippy (macOS code)
+        if: runner.os == 'macOS'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   lint:
     name: Format and clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,13 +105,12 @@ jobs:
   docker:
     name: Docker image
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # BuildKit (the Dockerfile uses cache mounts and BUILDPLATFORM); builds the runner's own platform, pushes nothing.
+      # BuildKit (the runner's default; the Dockerfile uses cache mounts) builds the runner's own platform, pushes nothing.
       - name: Build
         run: docker build --tag photoflock-server:ci .
-        env:
-          DOCKER_BUILDKIT: 1
