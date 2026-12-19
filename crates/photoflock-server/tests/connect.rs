@@ -304,6 +304,7 @@ fn helper_with(root: &Path, previews: photoflock_server::previews::Mode) -> Help
         library: root.join("library/.photoflock"),
         data: root.join("data"),
         name: "DiskStation".into(),
+        device_kind: flock_format::library::HelperKind::Nas,
         interval: None,
         now: None,
         device_id: Some(HELPER.into()),

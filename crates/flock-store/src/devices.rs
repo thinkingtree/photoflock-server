@@ -4,7 +4,7 @@ use crate::store::Store;
 use crate::{Result, StoreError};
 use flock_format::envelope::Envelope;
 use flock_format::json::Json;
-use flock_format::library::{self, device_path, helper_device_envelope, DEVICES_FOLDER, SEEN_INTERVAL};
+use flock_format::library::{self, device_path, helper_device_envelope, HelperKind, DEVICES_FOLDER, SEEN_INTERVAL};
 
 /// Every readable device file but `except`'s, by device ID. A file that can't be read is skipped: a device file only
 /// adds what the helper may follow, so missing one never makes it write anything more.
@@ -35,7 +35,7 @@ pub enum Recorded {
 
 /// Writes the helper's own device file when it's missing, describes it differently, or was seen `SEEN_INTERVAL` ago.
 /// Refuses to touch a file at its ID that isn't a helper's: an ID another device uses is never taken over.
-pub fn record_self(store: &dyn Store, id: &str, name: &str, version: &str, connection: Option<&Json>, now: i64) -> Result<Recorded> {
+pub fn record_self(store: &dyn Store, id: &str, name: &str, kind: HelperKind, version: &str, connection: Option<&Json>, now: i64) -> Result<Recorded> {
     let path = device_path(id);
     let previous = match store.data(&path)? {
         Some(data) => match Envelope::decode(&data) {
@@ -49,13 +49,13 @@ pub fn record_self(store: &dyn Store, id: &str, name: &str, version: &str, conne
         let helper = previous.value.get("helper");
         let same = previous.value.get("name").and_then(Json::as_str) == Some(name)
             && helper.and_then(|h| h.get("version")).and_then(Json::as_str) == Some(version)
-            && helper.and_then(|h| h.get("kind")).and_then(Json::as_str) == Some("nas")
+            && helper.and_then(|h| h.get("kind")).and_then(Json::as_str) == Some(kind.as_str())
             && helper.and_then(|h| h.get("connection")) == connection;
         if same && now - library::seen_at(previous) < SEEN_INTERVAL && previous.modified_at <= now {
             return Ok(Recorded::Unchanged);
         }
     }
     let revision = previous.as_ref().map(|p| p.revision + 1).unwrap_or(1);
-    store.write(&path, &helper_device_envelope(id, name, version, connection, revision, now, previous.as_ref()).encode())?;
+    store.write(&path, &helper_device_envelope(id, name, kind, version, connection, revision, now, previous.as_ref()).encode())?;
     Ok(Recorded::Written)
 }

@@ -48,7 +48,7 @@ pub fn stamp(file: &File) -> Option<(i64, i64)> {
 }
 
 /// Where an open file is, as the system resolved it.
-fn path_of(file: &File) -> Option<PathBuf> {
+pub fn path_of(file: &File) -> Option<PathBuf> {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "linux")]
     {

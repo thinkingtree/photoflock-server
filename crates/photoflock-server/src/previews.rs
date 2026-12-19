@@ -11,7 +11,9 @@
 //! - **`generate`**: the helper makes previews `PHOTOFLOCK_PREVIEW_SIZE` on the long edge (2048 by default, never
 //!   larger than the photo) from JPEGs and TIFF-based RAWs (`flock_media::preview`) and keeps them in
 //!   `/data/previews/<2 hex digits>/<sha256>.jpg`, indexed in `previews.sqlite`. What it can't make one from (HEIC,
-//!   PNG, CR3, videos, a RAW with only a small embedded JPEG) gets the NAS's thumbnail as in `reuse`.
+//!   PNG, CR3, videos, a RAW with only a small embedded JPEG) is made by the Mac's own frameworks on a Mac
+//!   (`thumbs::system_picture`), and elsewhere gets the NAS's thumbnail as in `reuse`. On a Mac `generate` is the
+//!   default: there's no NAS thumbnail to reuse.
 //!   `PHOTOFLOCK_PREVIEW_LIMIT_GB` caps what's kept: past it, the previews used least lately (served, or made before
 //!   this pass) are removed for new ones; with nothing left to remove, the rest aren't made. Either way the photo is
 //!   held out (the `evicted` table): it gets the NAS's thumbnail and isn't made again until the limit is raised. A
@@ -507,6 +509,20 @@ impl Previews {
                 (Some(Input::Raw), false) => preview::raw_preview(&file, edge).map_or(Err(Skip::SmallPreview.as_str()), |_| Err(reason::LIMIT)),
                 (Some(_), false) => Err(reason::LIMIT),
                 (Some(input), true) => preview::make(&file, input, edge, QUALITY, wanted.orientation, WHOLE_READ_LIMIT).map_err(Skip::as_str),
+            };
+            // What the above can't make one from (HEIC, PNG, CR3, videos, a RAW with a small preview), on a Mac: its
+            // own frameworks, held out by the limit like the rest.
+            let made = match made {
+                Err(reason) if thumbs::SYSTEM_PICTURES && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => match generate {
+                    false => Err(reason::LIMIT),
+                    true => thumbs::system_picture(&file, wanted, edge, QUALITY)
+                        .map(|(jpeg, width, height)| {
+                            let (source_width, source_height) = wanted.width.zip(wanted.height).unwrap_or((width, height));
+                            preview::Preview { jpeg, width, height, source_width, source_height }
+                        })
+                        .ok_or(reason),
+                },
+                other => other,
             };
             match made {
                 Ok(preview) => {

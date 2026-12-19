@@ -3,6 +3,7 @@
 use flock_format::envelope::Envelope;
 use flock_format::json::Json;
 use flock_format::lease::{self, Lease, Timing};
+use flock_format::library::HelperKind;
 use flock_format::manifest::Manifest;
 use flock_store::devices::{self, Recorded};
 use flock_store::folder::ManifestedFolder;
@@ -285,21 +286,26 @@ fn the_helpers_device_file_never_takes_over_anothers() {
     let store = store(&temp);
     let mac = Envelope::new("device", "abc", 3, NOW, "abc", Json::parse(br#"{"name":"Mac","archiveIDs":{}}"#).unwrap());
     store.write("devices/abc.json", &mac.encode()).unwrap();
-    assert!(devices::record_self(&store, "abc", "NAS", "0.1", None, NOW).is_err());
+    assert!(devices::record_self(&store, "abc", "NAS", HelperKind::Nas, "0.1", None, NOW).is_err());
     assert_eq!(store.data("devices/abc.json").unwrap().unwrap(), mac.encode());
 
-    assert_eq!(devices::record_self(&store, "nas", "NAS", "0.1", None, NOW).unwrap(), Recorded::Written);
-    assert_eq!(devices::record_self(&store, "nas", "NAS", "0.1", None, NOW + 60).unwrap(), Recorded::Unchanged);
-    assert_eq!(devices::record_self(&store, "nas", "NAS", "0.2", None, NOW + 120).unwrap(), Recorded::Written);
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Nas, "0.1", None, NOW).unwrap(), Recorded::Written);
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Nas, "0.1", None, NOW + 60).unwrap(), Recorded::Unchanged);
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Nas, "0.2", None, NOW + 120).unwrap(), Recorded::Written);
     // A new address or certificate is written at once, so devices find the helper.
     let connection = Json::parse(br#"{"addresses":["192.168.1.20:8788"],"fingerprint":"ab","protocol":1}"#).unwrap();
-    assert_eq!(devices::record_self(&store, "nas", "NAS", "0.2", Some(&connection), NOW + 180).unwrap(), Recorded::Written);
-    assert_eq!(devices::record_self(&store, "nas", "NAS", "0.2", Some(&connection), NOW + 240).unwrap(), Recorded::Unchanged);
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Nas, "0.2", Some(&connection), NOW + 180).unwrap(), Recorded::Written);
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Nas, "0.2", Some(&connection), NOW + 240).unwrap(), Recorded::Unchanged);
     let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
     assert_eq!(mine.revision, 3);
+    assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Nas));
     assert_eq!(mine.value.get("helper").unwrap().get("connection"), Some(&connection));
     assert!(mine.value.get("archiveIDs").is_none() && mine.value.get("folders").is_none());
     assert_eq!(devices::others(&store, "nas").unwrap().len(), 1);
+    // A kind it didn't write is written at once.
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Mac, "0.2", Some(&connection), NOW + 300).unwrap(), Recorded::Written);
+    let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
+    assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Mac));
 }
 
 #[test]

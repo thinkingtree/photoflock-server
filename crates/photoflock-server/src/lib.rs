@@ -356,7 +356,7 @@ impl Helper {
 
     /// Writes the helper's device file when it's due or what it says changed.
     pub fn record_self(&self) -> Result<devices::Recorded, String> {
-        devices::record_self(self.store.as_ref(), &self.id, &self.config.name, VERSION, self.connection.as_ref(), self.now())
+        devices::record_self(self.store.as_ref(), &self.id, &self.config.name, self.config.device_kind, VERSION, self.connection.as_ref(), self.now())
             .map_err(|e| format!("device file: {e}"))
     }
 

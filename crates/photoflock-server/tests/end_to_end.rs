@@ -114,6 +114,7 @@ fn config(sample: &Sample, id: &str, now: i64) -> Config {
         library: sample.library.clone(),
         data: sample.data.clone(),
         name: "DiskStation".into(),
+        device_kind: flock_format::library::HelperKind::Nas,
         interval: None,
         now: Some(now),
         device_id: Some(id.into()),
