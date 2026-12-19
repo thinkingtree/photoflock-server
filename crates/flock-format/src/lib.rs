@@ -5,6 +5,7 @@
 //! helper's output the app's tests (not in this repository) read back; `tests/conformance.rs` checks this crate
 //! against the goldens.
 
+pub mod base64url;
 pub mod browse_index;
 pub mod compression;
 pub mod dates;

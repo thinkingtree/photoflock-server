@@ -52,7 +52,8 @@ pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the M
 disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status page says what's watched
 ([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
 
-Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only.
+Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only, and the
+library's own photos and `.photoflock` too when the library is a folder on this machine's disks.
 
 The library's `.photoflock` is either a folder mounted at `/library/.photoflock` (a library that lives on the same
 machine), or a folder in Dropbox the helper reads and writes through Dropbox's API, with no local copy at all ("With
@@ -157,7 +158,9 @@ The same server runs on a Mac (PhotoFlock's Mac app bundles it as a login agent,
 - makes thumbnails and previews of HEIC, PNG, CR3 and videos with the Mac's own ImageIO and AVFoundation, where a NAS
   uses Synology Photos' (previews default to `generate`: there are no NAS thumbnails to reuse);
 - serves only folders on the Mac's own disks: a photo folder on a network share is refused, since the NAS's own server
-  serves it;
+  serves it. A library kept on the Mac (not in Dropbox) is served with its `.photoflock`: point
+  `PHOTOFLOCK_LIBRARY_FOLDER` at its `.photoflock` and `PHOTOFLOCK_LIBRARY_PHOTOS` at the library's folder, and set
+  `PHOTOFLOCK_PHOTOS=off` when there's no Archive;
 - says `mac` and makes previews by default (`PHOTOFLOCK_DEVICE_KIND` and `PHOTOFLOCK_PREVIEWS` say otherwise).
 
 To run one you built yourself, put the settings in a file and point a `launchd` agent at it, e.g.
@@ -255,7 +258,7 @@ how many. A drive's
 | Flag | Environment | Default |
 |---|---|---|
 | `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
-| `--photos DIR` | `PHOTOFLOCK_PHOTOS` | `/photos` (on Windows none: it must be named) |
+| `--photos DIR` / `--no-photos` | `PHOTOFLOCK_PHOTOS` (a folder, or `off` for no Archive) | `/photos` (on Windows none) |
 | `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` (on Windows none: Dropbox unless one is named) |
 | `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
@@ -295,7 +298,8 @@ page answers (the image's `HEALTHCHECK`).
 
 A preview is a picture of a photo larger than its grid thumbnail (the Mac's face detection works on it, and a phone
 away from home shows it instead of fetching the original), upright, served by content like thumbnails
-(`POST /v1/previews`). The listing tells the apps which photos have one and its long edge.
+(`POST /v1/previews`), for every served folder's photos. The listing tells the apps which photos have one and its
+long edge.
 
 - **`reuse`** (the default) stores nothing new. A pass notes which photos have Synology Photos' own 1280 px thumbnail
   (`@eaDir/<name>/SYNOPHOTO_THUMB_XL.jpg`) newer than the photo, with its size, and the API reads it from there when
@@ -351,8 +355,8 @@ isn't enough: a browser signs in with proof of reading the library or the helper
 - **Another browser:** a signed-in browser's **Sign in another browser** shows a six-digit code, good once for five
   minutes.
 - Wrong codes are counted for each address: five wrong log codes rest log-code sign-in for a minute for that
-  address, and five wrong six-digit codes do the same for pairing codes, so guessing from one address doesn't shut out
-  a browser at another, and neither kind shuts out the other. A pairing code is also dropped after 40 wrong guesses
+  address, and five wrong six-digit codes do the same for sign-in codes, so guessing from one address doesn't shut out
+  a browser at another, and neither kind shuts out the other. A sign-in code is also dropped after 40 wrong guesses
   from everyone together, so someone guessing from many addresses can make you show a new one; the log code and an
   app's link still sign in.
 - A browser stays signed in until it signs out or **Sign out every browser**. Its session lives in the page's own
@@ -369,8 +373,9 @@ port on the LAN.
 
 ## Connecting the apps
 
-The helper serves the Archive to the PhotoFlock apps on its HTTPS API (port 8788), read-only: listings, grid
-thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
+The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), read-only: the Archive, and the
+library's own photos with its `.photoflock` when the library is a folder on this machine's disks (not in Dropbox, which
+the apps read themselves). For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
 are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.md) explains the design.
 
 - **Finding it.** The helper's device file records `helper.connection`: the addresses apps reach it at
@@ -391,10 +396,17 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   the new key reaches the library: while publishing fails, the old key stays accepted. "Replace the connection key
   now" on the status page accepts the old one no longer.
 - **The trade-off.** Anyone who can open the library folder can view the Archive through the helper, from the LAN, a
-  VPN or, with remote access on, from anywhere. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses new
-  apps. The key is never logged, shown on the status page, or sent by the API. Anyone holding the key can also enrol
-  under another app's device ID and replace its token (that app then enrols again): accepted, since the key already
-  grants the same access.
+  VPN or, with remote access on, from anywhere. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses
+  apps enrolling with it. The key is never logged, shown on the status page, or sent by the API. Anyone holding the key
+  can also enrol under another app's device ID and replace its token (that app then enrols again): accepted, since the
+  key already grants the same access.
+- **Device pairing codes.** Any app the helper has let in can, on the home network, ask for a one-time key to show as
+  a pairing code (`POST /v1/pairing`), and the device that reads it is let in, from anywhere, even with
+  `PHOTOFLOCK_AUTO_CONNECT=off`: an app the helper trusts vouches for it. A key is good once, for 15 minutes, and a
+  restart forgets every one; one asked for by an app whose access is then removed stays good until it's used or
+  expires. Like the library key, a pairing key can enrol under another app's device ID and replace its token. There's no
+  switch that turns pairing off: any app still let in can vouch for another, so remove on the status page the apps you
+  don't trust.
 - **Ports and Bonjour on a Synology.** On Docker's bridge network, publish 8788 on the NAS's LAN address and set
   `PHOTOFLOCK_ADDRESSES` to that address and port (`docker-compose.yml`). For Bonjour, use `network_mode: host`
   instead of `ports:` (then the helper binds the NAS's own ports and finds its own addresses); DSM's own Bonjour

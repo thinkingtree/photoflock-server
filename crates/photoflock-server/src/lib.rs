@@ -38,6 +38,7 @@ use flock_format::envelope::Envelope;
 use flock_format::json::Json;
 use flock_format::library::{is_active, is_valid_id, seen_at, LibraryDates, RecordedArchive, COLLECTION_PATH, DIGESTS_FOLDER};
 use flock_media::row::RowRules;
+use flock_protocol::Folder;
 use flock_store::devices;
 use flock_store::folder::ManifestedFolder;
 use flock_store::{Clock, CloudFile, CloudFolder, LocalStore, Store};
@@ -202,6 +203,14 @@ impl LibraryReport {
     }
 }
 
+/// The catalog in `/data` that lists what was read of a served folder: what a pass records and the API serves from.
+pub fn catalog_file(folder: Folder) -> &'static str {
+    match folder {
+        Folder::Archive => "catalog.sqlite",
+        Folder::Library => "library.sqlite",
+    }
+}
+
 /// The catalog state that keeps the library's ID once read, so the Archive's publishing keeps the library's digest
 /// list in a pass that couldn't read `library.json`.
 const LIBRARY_ID_STATE: &str = "library-id";
@@ -282,9 +291,9 @@ impl Helper {
             (Arc::new(library::Library::at(&id, local)), None)
         };
         let store: Arc<dyn Store> = library.clone();
-        let catalog = Catalog::open(&config.data.join("catalog.sqlite")).map_err(|e| e.to_string())?;
+        let catalog = Catalog::open(&config.data.join(catalog_file(Folder::Archive))).map_err(|e| e.to_string())?;
         let library_catalog = match &config.library_photos {
-            Some(_) => Some(Catalog::open(&config.data.join("library.sqlite")).map_err(|e| format!("library catalog: {e}"))?),
+            Some(_) => Some(Catalog::open(&config.data.join(catalog_file(Folder::Library))).map_err(|e| format!("library catalog: {e}"))?),
             None => None,
         };
         let cloud_reads = CloudReads::open(&config.data.join("cloud.sqlite")).map_err(|e| format!("cloud reads: {e}"))?;
@@ -295,7 +304,7 @@ impl Helper {
         };
         let previews = match config.previews {
             previews::Mode::Off => None,
-            mode => Some(Arc::new(previews::Previews::open(&config.data, &config.photos, mode).map_err(|e| format!("previews: {e}"))?)),
+            mode => Some(Arc::new(previews::Previews::open(&config.data, &config.served(), mode).map_err(|e| format!("previews: {e}"))?)),
         };
         if let Some(previews) = &previews {
             status.previews(previews.summary().to_json(previews.mode));
@@ -465,53 +474,57 @@ impl Helper {
         }
         let pass = self.catalog.next_pass().map_err(|e| e.to_string())?;
         self.status.begin_pass(pass, clock());
-        self.status.begin_folder("Archive");
-        let scan = scan::scan(&self.config.photos, &self.catalog, pass, &self.status, &self.stop);
-        report.files = scan.files.len();
-        report.read = scan.read;
-        report.reused = scan.reused;
-        report.unreadable = scan.unreadable;
-        report.in_flux = scan.in_flux;
-        report.bytes_hashed = scan.bytes_hashed;
-        report.complete = scan.complete;
-        report.problems = scan.problems.clone();
-        let forgotten = if scan.complete { self.catalog.forget_unseen(pass).unwrap_or(0) } else { 0 };
-        if scan.read > 0 || forgotten > 0 {
-            let _ = self.catalog.set_state("generation", Some(&pass.to_string()));
-        }
-        let wanted: Vec<thumbs::Wanted> = match self.thumbnails.is_some() || self.previews.is_some() {
-            true => scan
-                .files
-                .iter()
-                .map(|(file, kind)| thumbs::Wanted {
-                    path: file.path.clone(),
-                    sha256: file.hashes.sha256,
-                    kind: *kind,
-                    size: file.size,
-                    modified_ns: file.modified_ns,
-                    orientation: file.facts.orientation.unwrap_or(1),
-                    orientation_known: file.facts.orientation.is_some(),
-                    width: file.facts.width,
-                    height: file.facts.height,
-                })
-                .collect(),
-            false => Vec::new(),
-        };
-        let (complete, stopped) = (scan.complete, scan.stopped);
-        let published = if writing {
-            self.publish(scan, &mut report)
-        } else {
-            report.note = Some(NOT_CONNECTED.into());
-            Ok(())
+        let roots = self.config.served();
+        let pictures = self.thumbnails.is_some() || self.previews.is_some();
+        // What the served folders want thumbnails and previews for, and whether that's all of them (so what no folder
+        // holds any more is forgotten).
+        let mut wanted: Vec<thumbs::Wanted> = Vec::new();
+        let mut complete = true;
+        let mut stopped = false;
+        let published = match self.config.photos.clone() {
+            Some(photos) => {
+                self.status.begin_folder("Archive");
+                let scan = scan::scan(&photos, &self.catalog, pass, &self.status, &self.stop);
+                report.files = scan.files.len();
+                report.read = scan.read;
+                report.reused = scan.reused;
+                report.unreadable = scan.unreadable;
+                report.in_flux = scan.in_flux;
+                report.bytes_hashed = scan.bytes_hashed;
+                report.complete = scan.complete;
+                report.problems = scan.problems.clone();
+                scan.settle(&self.catalog, pass);
+                if pictures {
+                    wanted = scan.wanted(Folder::Archive);
+                }
+                (complete, stopped) = (scan.complete, scan.stopped);
+                if writing {
+                    self.publish(scan, &mut report)
+                } else {
+                    report.note = Some(NOT_CONNECTED.into());
+                    Ok(())
+                }
+            }
+            None => {
+                report.complete = true;
+                if !writing {
+                    report.note = Some(NOT_CONNECTED.into());
+                }
+                Ok(())
+            }
         };
         let indexes_more = self.config.library_photos.is_some() || !self.config.other_folders.is_empty();
+        let library_served = roots.get(Folder::Library).is_some();
         if indexes_more && !stopped && !self.stop.load(std::sync::atomic::Ordering::SeqCst) {
             // The page shows the Archive's counts again for its thumbnails.
             let archive_progress = self.status.progress_now();
             // One download budget for the pass: the library's photos first, then the other folders'.
             let mut budget = Budget::new(self.config.dropbox_read_bytes);
             if self.config.library_photos.is_some() {
-                let library = self.index_library(pass, writing, &mut budget);
+                let mut library_wanted = (pictures && library_served).then(Vec::new);
+                let library = self.index_library(pass, writing, &mut budget, library_wanted.as_mut());
+                complete &= !library_served || library.0.complete;
+                wanted.extend(library_wanted.unwrap_or_default());
                 report.problems.extend(library.1);
                 report.library = Some(library.0);
             }
@@ -520,13 +533,16 @@ impl Helper {
             self.index_folders(&folders, writing, &mut budget, &mut report);
             self.cloud_reads.forget_unused(clock());
             self.status.restore_progress(archive_progress);
+        } else {
+            // The library's photos weren't read: what they want isn't known.
+            complete &= !library_served;
         }
         // A pass that wrote nothing while a library was connected skips its thumbnails, for the pass that follows at
         // once to publish without waiting for them (it makes them).
         let superseded = !writing && self.library_changed();
         if let Some(thumbnails) = self.thumbnails.clone().filter(|_| !stopped && !superseded && !self.stop.load(std::sync::atomic::Ordering::SeqCst))
         {
-            match thumbnails.make(&self.config.photos, &wanted, complete, self.now(), &self.status, &self.stop) {
+            match thumbnails.make(&roots, &wanted, complete, self.now(), &self.status, &self.stop) {
                 Ok(made) => report.thumbnails = Some(made),
                 Err(e) => report.problems.push(format!("thumbnails: {e}")),
             }
@@ -564,7 +580,8 @@ impl Helper {
         let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
         let digests: HashMap<&str, [u8; 32]> = scan.files.iter().map(|(f, _)| (f.path.as_str(), f.hashes.sha256)).collect();
         let on_a_mac = cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac;
-        let archive = archive::resolve(&self.config.photos, &others, &|path| digests.get(path).copied(), clock(), on_a_mac);
+        let Some(photos) = &self.config.photos else { return Ok(()) };
+        let archive = archive::resolve(photos, &others, &|path| digests.get(path).copied(), clock(), on_a_mac);
         self.status.devices(self.seen(&others, archive.as_ref(), clock()));
         let Some(archive) = archive else {
             report.note = Some(
@@ -633,8 +650,14 @@ impl Helper {
     /// complete, publishes their digest list (`facts/<helper>/digests/<library-id>/`) and the library's base layer
     /// (`index/<library-id>.base/`), paired with the cloud's listing (`pairing::pair`). Returns what it did and
     /// the problems it met. Nothing here stops the pass: the Archive's work stands whatever happens to the library's.
-    fn index_library(&mut self, pass: i64, writing: bool, budget: &mut Budget) -> (LibraryReport, Vec<String>) {
-        let result = self.read_and_publish_library(pass, writing, budget);
+    fn index_library(
+        &mut self,
+        pass: i64,
+        writing: bool,
+        budget: &mut Budget,
+        wanted: Option<&mut Vec<thumbs::Wanted>>,
+    ) -> (LibraryReport, Vec<String>) {
+        let result = self.read_and_publish_library(pass, writing, budget, wanted);
         // Published nothing: a drop seen before is watched afresh when publishing resumes.
         if result.0.facts.is_none() {
             let catalog = self.library_catalog.as_ref();
@@ -645,7 +668,14 @@ impl Helper {
         result
     }
 
-    fn read_and_publish_library(&mut self, pass: i64, writing: bool, budget: &mut Budget) -> (LibraryReport, Vec<String>) {
+    /// `wanted`, when given, gets the photos read for their thumbnails and previews (the library's served).
+    fn read_and_publish_library(
+        &mut self,
+        pass: i64,
+        writing: bool,
+        budget: &mut Budget,
+        wanted: Option<&mut Vec<thumbs::Wanted>>,
+    ) -> (LibraryReport, Vec<String>) {
         let clock = self.clock();
         let mut report = LibraryReport::default();
         let (Some(root), Some(catalog)) = (self.config.library_photos.clone(), self.library_catalog.as_ref()) else { return (report, vec![]) };
@@ -655,8 +685,9 @@ impl Helper {
         report.files = scan.files.len();
         report.read = scan.read;
         report.complete = scan.complete;
-        if scan.complete {
-            let _ = catalog.forget_unseen(pass);
+        scan.settle(catalog, pass);
+        if let Some(wanted) = wanted {
+            wanted.extend(scan.wanted(Folder::Library));
         }
         let note = |report: &mut LibraryReport, note: String| report.note = Some(note);
         if !writing {

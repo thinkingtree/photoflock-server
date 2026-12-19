@@ -16,13 +16,13 @@
 //! A file none of these works for is noted (`missing`) and tried again a day later (Synology Photos may not have made
 //! its thumbnail yet), not every pass.
 
-use crate::photos::{self, WHOLE_READ_LIMIT};
+use crate::photos::{self, Roots, WHOLE_READ_LIMIT};
 use crate::status::{Phase, Status};
 use flock_format::media_kind::MediaKind;
 use flock_media::thumbnail::{self, GRID_EDGE, QUALITY};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -43,6 +43,8 @@ pub struct Thumbnails {
 /// A file to have a thumbnail for.
 #[derive(Clone, Debug)]
 pub struct Wanted {
+    /// The served folder it's in, and its path there.
+    pub folder: flock_protocol::Folder,
     pub path: String,
     pub sha256: [u8; 32],
     pub kind: MediaKind,
@@ -64,9 +66,15 @@ impl Wanted {
         Some(thumbnail::upright_size((self.width?, self.height?), self.orientation))
     }
 
-    /// The file, opened read-only under `root`.
-    pub fn open(&self, root: &Path) -> std::io::Result<std::fs::File> {
-        photos::open(&flock_store::paths::native_join(root, &self.path))
+    /// Where the file is, when its folder is one of `roots`.
+    pub fn full_path(&self, roots: &Roots) -> Option<PathBuf> {
+        Some(flock_store::paths::native_join(roots.get(self.folder)?, &self.path))
+    }
+
+    /// The file, opened read-only in its folder.
+    pub fn open(&self, roots: &Roots) -> std::io::Result<std::fs::File> {
+        let full = self.full_path(roots).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "a folder the helper doesn't serve"))?;
+        photos::open(&full)
     }
 
     /// Whether the open file is still as the catalog read it: a picture of anything else is never kept under this
@@ -143,9 +151,9 @@ impl Thumbnails {
         Ok(rows.flatten().filter_map(|(b, o)| Some((b.try_into().ok()?, o as u16))).collect())
     }
 
-    /// Makes what `wanted` lacks, then (when `complete`, so `wanted` is every file) forgets thumbnails of content no
-    /// longer in the folder.
-    pub fn make(&self, root: &Path, wanted: &[Wanted], complete: bool, now: i64, status: &Status, stop: &AtomicBool) -> rusqlite::Result<Made> {
+    /// Makes what `wanted` lacks (a photo in two folders once), then (when `complete`, so `wanted` is every file of
+    /// every served folder) forgets thumbnails of content no longer in any of them.
+    pub fn make(&self, roots: &Roots, wanted: &[Wanted], complete: bool, now: i64, status: &Status, stop: &AtomicBool) -> rusqlite::Result<Made> {
         let mut made = Made::default();
         let known = self.known(now)?;
         let mut seen = HashSet::new();
@@ -164,7 +172,7 @@ impl Thumbnails {
                         return;
                     }
                     let Some(wanted) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
-                    if send.send((wanted, make_one(root, wanted))).is_err() {
+                    if send.send((wanted, make_one(roots, wanted))).is_err() {
                         return;
                     }
                 });
@@ -221,9 +229,9 @@ impl Thumbnails {
 }
 
 /// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
-fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
-    let full = flock_store::paths::native_join(root, &wanted.path);
-    let Ok(file) = wanted.open(root) else { return Outcome::None };
+fn make_one(roots: &Roots, wanted: &Wanted) -> Outcome {
+    let Some(full) = wanted.full_path(roots) else { return Outcome::None };
+    let Ok(file) = photos::open(&full) else { return Outcome::None };
     if !wanted.is_as_read(&file) {
         return Outcome::Changed;
     }
@@ -309,6 +317,7 @@ mod tests {
             std::fs::copy(fixtures.join(name), photos.join(name)).unwrap();
             let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
             wanted.push(Wanted {
+                folder: flock_protocol::Folder::Archive,
                 path: name.into(),
                 sha256: [index as u8 + 10; 32],
                 kind,
@@ -321,7 +330,7 @@ mod tests {
             });
         }
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
-        let made = thumbs.make(&photos, &wanted, true, 1000, &Status::new("h", "Mac", 0), &AtomicBool::new(false)).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &wanted, true, 1000, &Status::new("h", "Mac", 0), &AtomicBool::new(false)).unwrap();
         assert_eq!((made.made, made.missing), (2, 0));
         for w in &wanted {
             let (width, height) = thumbnail::jpeg_size(&thumbs.get(&w.sha256).unwrap()).unwrap();
@@ -343,6 +352,7 @@ mod tests {
         let stamp = |name: &str| photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
         let ((a_size, a_time), (clip_size, clip_time)) = (stamp("a.jpg"), stamp("clip.mov"));
         let a = Wanted {
+            folder: flock_protocol::Folder::Archive,
             path: "a.jpg".into(),
             sha256: [1; 32],
             kind: MediaKind::Image,
@@ -354,6 +364,7 @@ mod tests {
             height: None,
         };
         let clip = Wanted {
+            folder: flock_protocol::Folder::Archive,
             path: "clip.mov".into(),
             sha256: [2; 32],
             kind: MediaKind::Video,
@@ -366,18 +377,18 @@ mod tests {
         };
         // A file that changed since the catalog read it gets nothing, and isn't marked as having none.
         let changed = Wanted { size: a_size + 1, sha256: [3; 32], ..a.clone() };
-        let made = thumbs.make(&photos, std::slice::from_ref(&changed), false, 1000, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&changed), false, 1000, &status, &stop).unwrap();
         assert_eq!((made.made, made.missing), (0, 0));
-        let made = thumbs.make(&photos, &[a.clone(), clip.clone()], true, 1000, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 1000, &status, &stop).unwrap();
         assert_eq!((made.made, made.missing), (1, 1));
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[1; 32]).unwrap()), Some((384, 288)));
         // Nothing is tried again the same day, even what had none.
-        assert_eq!(thumbs.make(&photos, &[a.clone(), clip.clone()], true, 2000, &status, &stop).unwrap(), Made::default());
+        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 2000, &status, &stop).unwrap(), Made::default());
         // A day later the one with none is tried again (Synology may have made its own by then).
-        let made = thumbs.make(&photos, &[a.clone(), clip.clone()], true, 1001 + RETRY_MISSING, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 1001 + RETRY_MISSING, &status, &stop).unwrap();
         assert_eq!((made.made, made.missing), (0, 1));
         // A file gone from a complete pass loses its thumbnail.
-        let made = thumbs.make(&photos, &[clip], true, 3000, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &[clip], true, 3000, &status, &stop).unwrap();
         assert_eq!(made.forgotten, 1);
         assert!(thumbs.get(&[1; 32]).is_none());
         let _ = std::fs::remove_dir_all(temp);
@@ -393,6 +404,7 @@ mod tests {
         let (status, stop) = (Status::new("h", "NAS", 0), AtomicBool::new(false));
         let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join("p.jpg")).unwrap()).unwrap();
         let p = Wanted {
+            folder: flock_protocol::Folder::Archive,
             path: "p.jpg".into(),
             sha256: [4; 32],
             kind: MediaKind::Image,
@@ -403,12 +415,12 @@ mod tests {
             width: None,
             height: None,
         };
-        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((288, 384)));
-        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);
+        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);
         // A sidecar turned it back: made again, the same content.
         let flat = Wanted { orientation: 1, ..p };
-        assert_eq!(thumbs.make(&photos, std::slice::from_ref(&flat), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&flat), true, 1000, &status, &stop).unwrap().made, 1);
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((384, 288)));
         let _ = std::fs::remove_dir_all(temp);
     }

@@ -37,6 +37,38 @@ pub struct Scan {
     pub problems: Vec<String>,
 }
 
+impl Scan {
+    /// After a complete scan, forgets what it didn't see; and when anything listed changed, moves the catalog's
+    /// generation on (`Info` and the listing report it, and a device lists again when it moves). Returns how many were
+    /// forgotten.
+    pub fn settle(&self, catalog: &Catalog, pass: i64) -> usize {
+        let forgotten = if self.complete { catalog.forget_unseen(pass).unwrap_or(0) } else { 0 };
+        if self.read > 0 || forgotten > 0 {
+            let _ = catalog.set_state("generation", Some(&pass.to_string()));
+        }
+        forgotten
+    }
+
+    /// What the served folder `folder` wants thumbnails and previews for: every file the scan found.
+    pub fn wanted(&self, folder: flock_protocol::Folder) -> Vec<crate::thumbs::Wanted> {
+        self.files
+            .iter()
+            .map(|(file, kind)| crate::thumbs::Wanted {
+                folder,
+                path: file.path.clone(),
+                sha256: file.hashes.sha256,
+                kind: *kind,
+                size: file.size,
+                modified_ns: file.modified_ns,
+                orientation: file.facts.orientation.unwrap_or(1),
+                orientation_known: file.facts.orientation.is_some(),
+                width: file.facts.width,
+                height: file.facts.height,
+            })
+            .collect()
+    }
+}
+
 const CHUNK: usize = 1 << 20;
 /// How often what's been read is committed to the catalog, so a stopped pass keeps it.
 const CHECKPOINT: Duration = Duration::from_secs(5);

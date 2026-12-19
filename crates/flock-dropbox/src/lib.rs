@@ -63,16 +63,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Base64 without padding, URL-safe alphabet (RFC 4648 §5), as PKCE wants.
 pub(crate) fn base64url(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        let chars = chunk.len() + 1;
-        for i in 0..chars {
-            out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
-        }
-    }
-    out
+    flock_format::base64url::encode(bytes)
 }
 
 /// Percent-encodes everything but RFC 3986's unreserved characters, for a query string or a form body.
@@ -109,16 +100,6 @@ pub(crate) fn header_json(json: &flock_format::json::Json) -> String {
 mod tests {
     use super::*;
     use flock_format::json::ObjectBuilder;
-
-    #[test]
-    fn base64url_matches_rfc_4648() {
-        assert_eq!(base64url(b""), "");
-        assert_eq!(base64url(b"f"), "Zg");
-        assert_eq!(base64url(b"fo"), "Zm8");
-        assert_eq!(base64url(b"foo"), "Zm9v");
-        assert_eq!(base64url(b"foob"), "Zm9vYg");
-        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
-    }
 
     #[test]
     fn percent_encoding_keeps_unreserved_only() {

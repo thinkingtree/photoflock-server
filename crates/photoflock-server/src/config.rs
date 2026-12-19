@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The photo folder, mounted read-only: only ever opened for reading.
-    pub photos: PathBuf,
+    /// The Archive's folder, mounted read-only: only ever opened for reading. Nil: no Archive (`PHOTOFLOCK_PHOTOS=off`),
+    /// and the helper serves only the library's own photos.
+    pub photos: Option<PathBuf>,
     /// The library's `.photoflock` folder.
     pub library: PathBuf,
     /// The library's own photos, read-only: a mirror of its cloud folder (Cloud Sync's copy of Dropbox), or the
-    /// library's folder on the NAS. Nil: the library's photos aren't indexed. Settled by [`Config::resolve_source`].
+    /// library's folder on the NAS or the Mac. Nil: the library's photos aren't indexed. Settled by
+    /// [`Config::resolve_source`]. Served by the API only when the library is a folder on disk ([`Config::served`]).
     pub library_photos: Option<PathBuf>,
     /// What was asked for `library_photos`, before it's settled.
     pub library_photos_setting: LibraryPhotos,
@@ -133,18 +135,18 @@ pub const OTHER_FOLDERS: &[&str] = &["/Camera Uploads"];
 /// Gigabytes a pass may download to read photos unless another amount is given.
 pub const DROPBOX_READ_GB: u64 = 10;
 
-pub const USAGE: &str = "photoflock-server [--photos DIR] [--library DIR] [--library-photos DIR | --no-library-photos] [--data DIR] [--name NAME] [--interval SECONDS | --once]
+pub const USAGE: &str = "photoflock-server [--photos DIR | --no-photos] [--library DIR] [--library-photos DIR | --no-library-photos] [--data DIR] [--name NAME] [--interval SECONDS | --once]
                 [--other-folders PATH,... | --no-other-folders] [--dropbox-read-gb GB]
                 [--status ADDRESS:PORT | --no-status] [--api ADDRESS:PORT | --no-api] [--dropbox]
 photoflock-server --config FILE   (settings as KEY=value lines, read after the environment; also PHOTOFLOCK_CONFIG)
 photoflock-server --health    (exits 0 when the status page answers on this machine)
   Defaults: --photos /photos --library /library/.photoflock --data /data --name \"NAS\" --interval 3600
             --status 0.0.0.0:8787 --api 0.0.0.0:8788.
-  On Windows: the photo folder must be named, the library is Dropbox's unless one is named,
+  On Windows: the photo folder is named or none, the library is Dropbox's unless one is named,
             --data %ProgramData%\\PhotoFlock\\Server, and settings are also read from settings.conf there.
 photoflock-server service install | uninstall | start | stop    (Windows: the PhotoFlock Server service; as administrator)
   Environment: PHOTOFLOCK_PHOTOS, PHOTOFLOCK_LIBRARY_FOLDER, PHOTOFLOCK_DATA (as --photos, --library and --data; ~/ is the
-                 home folder), PHOTOFLOCK_DEVICE_KIND (nas, mac or windows: what its device file says it runs on; this machine's by default),
+                 home folder; PHOTOFLOCK_PHOTOS=off: no Archive, the library's photos only), PHOTOFLOCK_DEVICE_KIND (nas, mac or windows: what its device file says it runs on; this machine's by default),
                PHOTOFLOCK_NAME, PHOTOFLOCK_INTERVAL, PHOTOFLOCK_STATUS (an address, or \"off\"),
                PHOTOFLOCK_STATUS_HOSTS (names the page answers to besides addresses and .local names), TZ (dates' zone when the library names none),
                PHOTOFLOCK_API (the HTTPS API's address, default 0.0.0.0:8788, or \"off\"),
@@ -158,7 +160,8 @@ photoflock-server service install | uninstall | start | stop    (Windows: the Ph
                PHOTOFLOCK_LIBRARY (\"dropbox\": the library through Dropbox's API, connected on the status page;
                  \"folder\": the folder mounted at --library; unset: that folder when it holds a library, else Dropbox),
                PHOTOFLOCK_DROPBOX_LIBRARY (the library's folder in Dropbox to start with, e.g. /Photos),
-               PHOTOFLOCK_LIBRARY_PHOTOS (the library's own photos, read-only: a mirror of its cloud folder; \"off\", or unset:
+               PHOTOFLOCK_LIBRARY_PHOTOS (the library's own photos, read-only: a mirror of its cloud folder, or the library's
+                 own folder, which the API serves with its .photoflock when the library is a folder; \"off\", or unset:
                  the folder holding --library when it holds more than hidden names),
                PHOTOFLOCK_OTHER_FOLDERS (Dropbox folders indexed beside the library, comma separated, default /Camera Uploads; \"off\"),
                PHOTOFLOCK_DROPBOX_READ_GB (gigabytes a pass may download to read photos no local folder holds, default 10; 0 for none),
@@ -276,8 +279,13 @@ impl Config {
         };
         let library_folder = env("PHOTOFLOCK_LIBRARY_FOLDER").map(|f| expand_home(&f));
         let mut config = Config {
-            // On Windows nothing is mounted for the server: the photo folder is always named (`check` says so).
-            photos: env("PHOTOFLOCK_PHOTOS").map_or_else(|| if cfg!(windows) { PathBuf::new() } else { "/photos".into() }, |f| expand_home(&f)),
+            // On Windows nothing is mounted for the server: no photo folder unless one is named.
+            photos: match env("PHOTOFLOCK_PHOTOS").as_deref() {
+                Some("off") => None,
+                Some(folder) => Some(expand_home(folder)),
+                None if cfg!(windows) => None,
+                None => Some("/photos".into()),
+            },
             library: library_folder.clone().unwrap_or("/library/.photoflock".into()),
             device_kind,
             library_photos: None,
@@ -362,7 +370,8 @@ impl Config {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--config" => drop(value()?),
-                "--photos" => config.photos = expand_home(&value()?),
+                "--photos" => config.photos = Some(expand_home(&value()?)),
+                "--no-photos" => config.photos = None,
                 "--library" => {
                     config.library = expand_home(&value()?);
                     config.library_source = LibrarySource::Folder;
@@ -437,6 +446,14 @@ impl Config {
         };
     }
 
+    /// The folders the API serves and passes make thumbnails and previews for: the Archive, and the library's own
+    /// photos when the library is a folder on disk. A library in Dropbox is read from Dropbox, so its mirror isn't
+    /// served.
+    pub fn served(&self) -> crate::photos::Roots {
+        let library = self.library_photos.clone().filter(|_| !self.uses_dropbox());
+        crate::photos::Roots::new([(flock_protocol::Folder::Archive, self.photos.clone()), (flock_protocol::Folder::Library, library)])
+    }
+
     /// Whether the library is read and written through Dropbox's API (`Auto` counts as Dropbox until resolved).
     pub fn uses_dropbox(&self) -> bool {
         self.library_source != LibrarySource::Folder
@@ -453,25 +470,30 @@ impl Config {
             }
             Ok(full)
         };
-        if self.photos.as_os_str().is_empty() {
+        if self.photos.is_none() && self.library_photos.is_none() {
             let file = default_settings_file().map_or_else(|| "the settings".into(), |f| f.display().to_string());
-            return Err(format!("no photo folder: set PHOTOFLOCK_PHOTOS in {file}"));
+            return Err(format!("no photo folder: set PHOTOFLOCK_PHOTOS or PHOTOFLOCK_LIBRARY_PHOTOS in {file}"));
         }
-        let photos = resolve(&self.photos, "photos")?;
+        let photos = self.photos.as_deref().map(|p| resolve(p, "photos")).transpose()?;
         let data = resolve(&self.data, "data")?;
         let library = if dropbox { None } else { Some(resolve(&self.library, "library")?) };
         let library_photos = self.library_photos.as_deref().map(|p| resolve(p, "library photos")).transpose()?;
-        let mut pairs = vec![(&photos, &data, "the photos and the data folder")];
-        if let Some(library) = &library {
-            pairs.push((&photos, library, "the photos and the library"));
+        let mut pairs = vec![];
+        if let Some(photos) = &photos {
+            pairs.push((photos, &data, "the photos and the data folder"));
+            if let Some(library) = &library {
+                pairs.push((photos, library, "the photos and the library"));
+            }
+            if let Some(library_photos) = &library_photos {
+                pairs.push((photos, library_photos, "the photos and the library's photos"));
+            }
         }
         // The library's photos hold its `.photoflock`, by design: only the Archive and the data folder must stay apart.
         if let Some(library_photos) = &library_photos {
-            pairs.push((&photos, library_photos, "the photos and the library's photos"));
             pairs.push((library_photos, &data, "the library's photos and the data folder"));
         }
         // A server serves only its own disks: a folder on a network share is its NAS's to serve.
-        for (folder, what) in [(Some(&photos), "photos"), (library_photos.as_ref(), "library photos")] {
+        for (folder, what) in [(photos.as_ref(), "photos"), (library_photos.as_ref(), "library photos")] {
             let Some(folder) = folder else { continue };
             if !crate::platform::on_local_disk(folder).map_err(|e| format!("{what}: can't tell whether it's on this machine's disks: {e}"))? {
                 return Err(format!(
@@ -571,7 +593,7 @@ mod tests {
         );
         let config = parse(&["--config", file.to_str().unwrap(), "--once"], &[("PHOTOFLOCK_STATUS", "off")]).unwrap();
         assert_eq!(config.device_kind, HelperKind::Mac);
-        assert_eq!(config.photos, expand_home("~/").join("Pictures/Archive"));
+        assert_eq!(config.photos, Some(expand_home("~/").join("Pictures/Archive")));
         assert_eq!(config.library, PathBuf::from("/Users/x/Dropbox/Photos/.photoflock"));
         assert_eq!(config.library_source, LibrarySource::Folder, "a library folder named is the folder's");
         assert_eq!(config.data, PathBuf::from("/tmp/data"));
@@ -623,7 +645,7 @@ mod tests {
         let config = parse(&["--photos", "~/Archive", "--data", "~/data"], &[]).unwrap();
         // As `expand_home` finds it: `HOME`, or on Windows `USERPROFILE` where `HOME` isn't set.
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap();
-        assert_eq!((config.photos, config.data), (home.join("Archive"), home.join("data")));
+        assert_eq!((config.photos, config.data), (Some(home.join("Archive")), home.join("data")));
     }
 
     #[test]

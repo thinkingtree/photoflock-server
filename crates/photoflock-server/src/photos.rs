@@ -7,6 +7,38 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+/// The folders the helper serves, each with where it is: the Archive, the library's own photos, or both
+/// (`Config::served`). Thumbnails, previews and the API find a photo's file by its folder and its path in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Roots(Vec<(flock_protocol::Folder, PathBuf)>);
+
+impl Roots {
+    /// The folders given a place, in `Folder` order.
+    pub fn new(folders: impl IntoIterator<Item = (flock_protocol::Folder, Option<PathBuf>)>) -> Roots {
+        let mut roots: Vec<_> = folders.into_iter().filter_map(|(folder, root)| Some((folder, root?))).collect();
+        roots.sort_by_key(|(folder, _)| *folder);
+        roots.dedup_by_key(|(folder, _)| *folder);
+        Roots(roots)
+    }
+
+    /// The Archive alone, at `root`.
+    pub fn archive(root: PathBuf) -> Roots {
+        Roots::new([(flock_protocol::Folder::Archive, Some(root))])
+    }
+
+    pub fn get(&self, folder: flock_protocol::Folder) -> Option<&Path> {
+        self.0.iter().find(|(f, _)| *f == folder).map(|(_, root)| root.as_path())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (flock_protocol::Folder, &Path)> {
+        self.0.iter().map(|(folder, root)| (*folder, root.as_path()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The largest file read whole: a JPEG a thumbnail is made from. Anything larger is read only in parts.
 pub const WHOLE_READ_LIMIT: u64 = 64 << 20;
 /// The largest embedded preview read.

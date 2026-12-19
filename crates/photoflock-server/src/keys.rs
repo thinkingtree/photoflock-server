@@ -67,6 +67,58 @@ pub struct Keys {
     ring: Mutex<Option<Ring>>,
 }
 
+/// How long a pairing key is good for: long enough to scan or paste a code, short enough that one left on a screen or in
+/// a message soon reads as nothing.
+pub const PAIRING_LIFETIME: i64 = 15 * 60;
+/// The most pairing keys outstanding: asking for another drops the oldest.
+const PAIRING_HELD: usize = 8;
+
+/// One-time keys for pairing a device that can't read the library (`POST /v1/pairing`): kept in memory only, so a
+/// restart forgets them (a code shown before is asked for again). Each is good once, until it expires, whether or not
+/// automatic connection is on: an enrolled device on the home network asked for it.
+pub struct PairingKeys {
+    clock: Clock,
+    keys: Mutex<Vec<flock_protocol::PairingKey>>,
+}
+
+impl PairingKeys {
+    pub fn new(clock: Clock) -> PairingKeys {
+        PairingKeys { clock, keys: Mutex::new(Vec::new()) }
+    }
+
+    /// A new key, good for `PAIRING_LIFETIME`.
+    pub fn issue(&self) -> Result<flock_protocol::PairingKey, String> {
+        let now = (self.clock)();
+        let key = flock_protocol::PairingKey {
+            key_id: format!("{}{}", flock_protocol::PAIRING_PREFIX, crate::random_hex(8)?),
+            secret: crate::random_bytes()?,
+            expires_at: now + PAIRING_LIFETIME,
+        };
+        let mut keys = crate::db::lock(&self.keys);
+        keys.retain(|k| k.expires_at > now);
+        if keys.len() >= PAIRING_HELD {
+            keys.remove(0);
+        }
+        keys.push(key.clone());
+        Ok(key)
+    }
+
+    /// The secret of the key named `key_id`, taken: it's used up whether or not the proof made with it holds, so a code
+    /// can't be tried twice.
+    pub fn take(&self, key_id: &str) -> Option<[u8; 32]> {
+        let now = (self.clock)();
+        let mut keys = crate::db::lock(&self.keys);
+        let index = keys.iter().position(|k| k.key_id == key_id)?;
+        let key = keys.remove(index);
+        (key.expires_at > now).then_some(key.secret)
+    }
+
+    /// Whether `key_id` names a pairing key (any, current or not), not a library key.
+    pub fn names(key_id: &str) -> bool {
+        key_id.starts_with(flock_protocol::PAIRING_PREFIX)
+    }
+}
+
 fn new_key(helper: &str, now: i64) -> Result<ConnectKey, String> {
     Ok(ConnectKey { helper: helper.into(), key_id: crate::random_hex(8)?, secret: crate::random_bytes()?, created_at: now })
 }
@@ -256,5 +308,31 @@ impl Keys {
             previous_accepted_until: ring.and_then(|r| r.previous.as_ref()).and_then(|p| p.until).filter(|until| *until > now),
             published: ring.is_some_and(|r| r.published),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[test]
+    fn a_pairing_key_works_once_until_it_expires() {
+        let now = Arc::new(AtomicI64::new(1_000));
+        let clock = now.clone();
+        let keys = PairingKeys::new(Arc::new(move || clock.load(Ordering::SeqCst)));
+        let first = keys.issue().unwrap();
+        assert!(PairingKeys::names(&first.key_id));
+        assert_eq!(keys.take(&first.key_id), Some(first.secret));
+        assert_eq!(keys.take(&first.key_id), None, "used once");
+
+        let late = keys.issue().unwrap();
+        now.fetch_add(PAIRING_LIFETIME, Ordering::SeqCst);
+        assert_eq!(keys.take(&late.key_id), None, "expired");
+
+        // Asking for more than are held drops the oldest.
+        let held: Vec<_> = (0..=PAIRING_HELD).map(|_| keys.issue().unwrap()).collect();
+        assert_eq!(keys.take(&held[0].key_id), None);
+        assert!(keys.take(&held[PAIRING_HELD].key_id).is_some());
     }
 }

@@ -39,13 +39,14 @@ Each pass, hourly by default:
 4. With the library's photos available (a mirror on the same machine, or Dropbox's API), publishes the library's digest
    list and base layer, and base layers for other Dropbox folders such as Camera Uploads
    ([library-mirror.md](library-mirror.md)).
-5. Makes grid thumbnails for the Archive.
-6. Decides the Archive's previews: the NAS's own larger thumbnails, or ones it makes (`PHOTOFLOCK_PREVIEWS`).
+5. Makes grid thumbnails for the folders it serves: the Archive, and the library's photos when the library is a folder
+   on its own disks.
+6. Decides their previews: the NAS's own larger thumbnails, or ones it makes (`PHOTOFLOCK_PREVIEWS`).
 
 Between passes, with the library in Dropbox, it watches a Mac's Inbox there and passes over that folder alone soon
 after photos arrive ([dropbox.md](dropbox.md#watching-the-inbox)).
 
-Alongside, it serves the Archive to the apps over HTTPS on the LAN ([connecting-apps.md](connecting-apps.md)) and,
+Alongside, it serves those folders to the apps over HTTPS on the LAN ([connecting-apps.md](connecting-apps.md)) and,
 when turned on, over iroh from anywhere ([remote-access.md](remote-access.md)). A status page shows what it's doing
 and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
 
@@ -73,8 +74,11 @@ and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
 1. **A cloud library with no Archive.** No helper needed.
 2. **A cloud library and an Archive on a NAS.** The helper indexes and serves the Archive, and writes its files into
    the library through Dropbox's API ([dropbox.md](dropbox.md)), so the NAS needs no copy of the library.
-3. **Everything on the NAS.** The library's `.photoflock` is a folder on the NAS, mounted read-write, with its photos
-   beside it; the folder's own walk is the truth. Supported by the code, less exercised than the others.
+3. **Everything on the NAS (or a Mac).** The library's `.photoflock` is a folder on the server's own disks, mounted
+   read-write, with its photos beside it; the folder's own walk is the truth. The helper serves the library's photos
+   and its `.photoflock` to the apps, which can't read that folder themselves, and a device connects with a pairing
+   code ([connecting-apps.md](connecting-apps.md#pairing-a-device-that-cant-read-the-library)). With no Archive,
+   `PHOTOFLOCK_PHOTOS=off`.
 4. **A cloud library with a read-only mirror on the NAS.** As 2, plus the library's photos read from the mirror, with
    Dropbox's listing deciding what exists ([library-mirror.md](library-mirror.md)).
 

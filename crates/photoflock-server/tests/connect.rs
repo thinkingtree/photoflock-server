@@ -21,6 +21,11 @@ const DEVICE: &str = "A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF";
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
 
+/// The path of one of the Archive's routes.
+fn archive(route: paths::FolderRoute) -> String {
+    paths::folder(Folder::Archive, route)
+}
+
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -303,8 +308,12 @@ fn helper(root: &Path) -> Helper {
 }
 
 fn helper_with(root: &Path, previews: photoflock_server::previews::Mode) -> Helper {
-    let config = Config {
-        photos: root.join("photos"),
+    Helper::open(config_with(root, previews)).unwrap()
+}
+
+fn config_with(root: &Path, previews: photoflock_server::previews::Mode) -> Config {
+    Config {
+        photos: Some(root.join("photos")),
         library: root.join("library/.photoflock"),
         data: root.join("data"),
         name: "DiskStation".into(),
@@ -333,8 +342,7 @@ fn helper_with(root: &Path, previews: photoflock_server::previews::Mode) -> Help
         other_folders: vec![],
         watch_inbox: false,
         dropbox_read_bytes: 0,
-    };
-    Helper::open(config).unwrap()
+    }
 }
 
 fn enrol(client: &Client, key: &ConnectKey, device: &str) -> Answer {
@@ -386,16 +394,15 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
 
     let client = Client::new(running.address, &connection.fingerprint);
     // Nothing but hello and enrolment without a token.
-    for target in [paths::INFO, paths::LISTING, "/v1/original?path=2024/clip.mov"] {
-        let answer = client.get(target, None);
+    for target in [paths::INFO.to_string(), archive(paths::FolderRoute::Listing), "/v1/archive/original?path=2024/clip.mov".to_string()] {
+        let answer = client.get(&target, None);
         assert_eq!((answer.code, code(&answer)), (401, ErrorCode::Token), "{target}");
     }
-    assert_eq!(client.get(&format!("{}?path=2024/clip.mov", paths::ORIGINAL), Some(&"f".repeat(64))).code, 401);
+    assert_eq!(client.get(&format!("{}?path=2024/clip.mov", archive(paths::FolderRoute::Original)), Some(&"f".repeat(64))).code, 401);
 
     // Enrolment: wrong proofs, reused and unknown nonces and unknown keys are refused, each with its own code.
     let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
     assert_eq!((hello.helper.as_str(), hello.protocols.as_slice(), hello.auto_connect), (HELPER, PROTOCOLS, true));
-    assert!(hello.features.is_empty(), "previews off: no features");
     let mut wrong = EnrolRequest::new(&key, &hello.nonce, DEVICE, "Phone");
     wrong.proof = "0".repeat(64);
     assert_eq!(code(&client.post(paths::ENROL, None, &wrong.to_json())), ErrorCode::Proof);
@@ -412,7 +419,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert!(!std::fs::read(temp.0.join("data/access.sqlite")).unwrap().windows(64).any(|w| w == token.as_bytes()), "kept hashed only");
 
     let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
-    assert_eq!((info.files, info.device.as_str(), info.name.as_str()), (2, DEVICE, "DiskStation"));
+    assert_eq!((info.folder(Folder::Archive).unwrap().files, info.device.as_str(), info.name.as_str()), (2, DEVICE, "DiskStation"));
 
     // A link that opens the status page signed in, for an enrolled device only; its ticket works once.
     assert_eq!(client.post(paths::CONSOLE, None, &Json::parse(b"{}").unwrap()).code, 401);
@@ -423,13 +430,15 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert!(owner.session(&session) && owner.ticket_sign_in(ticket).is_none());
 
     // The listing, in pages.
-    let first = ListingPage::decode(&client.get(&format!("{}?limit=1", paths::LISTING), Some(&token)).body).unwrap();
+    let first = ListingPage::decode(&client.get(&format!("{}?limit=1", archive(paths::FolderRoute::Listing)), Some(&token)).body).unwrap();
     assert_eq!(first.entries.len(), 1);
     assert_eq!(first.entries[0].path, "2024/Summer/IMG 1+2.jpg");
     assert_eq!((first.entries[0].width, first.entries[0].kind), (Some(1200), FileKind::Image));
     assert_eq!(first.entries[0].sha256, sha256_hex(&big));
     let next = first.next.clone().unwrap();
-    let second = ListingPage::decode(&client.get(&format!("{}?limit=1&after={}", paths::LISTING, encode(&next)), Some(&token)).body).unwrap();
+    let second =
+        ListingPage::decode(&client.get(&format!("{}?limit=1&after={}", archive(paths::FolderRoute::Listing), encode(&next)), Some(&token)).body)
+            .unwrap();
     assert_eq!(second.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["2024/clip.mov"]);
     assert_eq!(second.next, None);
     assert_eq!(second.generation, first.generation);
@@ -443,13 +452,15 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert_eq!(flock_media::thumbnail::jpeg_size(items[0].as_ref().unwrap()), Some((384, 256)));
     assert_eq!((items[1].is_none(), items[2].is_none()), (true, true));
     assert_eq!(client.post(paths::THUMBNAILS, Some(&token), &Json::parse(br#"{"digests":["../x"]}"#).unwrap()).code, 400);
-    // Previews are off on this helper: the listing says nothing of them, and asking gets not-found.
+    // Previews are off on this helper: the listing says nothing of them, and every one asked for is missing.
     assert_eq!(first.entries[0].preview, None);
     let asked = PreviewsRequest { digests: vec![sha256_hex(&big)] };
-    assert_eq!(code(&client.post(paths::PREVIEWS, Some(&token), &asked.to_json())), ErrorCode::NotFound);
+    let answer = client.post(paths::PREVIEWS, Some(&token), &asked.to_json());
+    assert_eq!(answer.code, 200);
+    assert_eq!(decode_previews(&answer.body).unwrap(), vec![(PreviewHeader { sha256: sha256_hex(&big), preview: None }, None)]);
 
     // Originals, whole and in ranges.
-    let target = format!("{}?path={}", paths::ORIGINAL, encode("2024/Summer/IMG 1+2.jpg"));
+    let target = format!("{}?path={}", archive(paths::FolderRoute::Original), encode("2024/Summer/IMG 1+2.jpg"));
     let whole = client.get(&target, Some(&token));
     assert_eq!((whole.code, whole.body == big), (200, true));
     assert!(whole.headers.contains("Content-Type: image/jpeg"));
@@ -467,11 +478,11 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     let other = client.send("GET", &target, Some(&token), &format!("Range: bytes=10-19\r\nIf-Range: \"{}\"\r\n", "0".repeat(64)), b"").unwrap();
     assert_eq!((other.code, other.body == big), (200, true), "another version's range gets the whole file");
     // A JPEG has no preview to give: the original is it.
-    assert_eq!(client.get(&format!("{}?path={}", paths::PREVIEW, encode("2024/Summer/IMG 1+2.jpg")), Some(&token)).code, 404);
+    assert_eq!(client.get(&format!("{}?path={}", archive(paths::FolderRoute::Preview), encode("2024/Summer/IMG 1+2.jpg")), Some(&token)).code, 404);
 
     // Only what the catalog lists: no other file, no link out, nothing outside the folder.
     for path in ["notes.txt", "link.jpg", "../secret.jpg", "2024/../2024/clip.mov", "/etc/passwd", "../data/access.sqlite", "2024", ""] {
-        let answer = client.get(&format!("{}?path={}", paths::ORIGINAL, encode(path)), Some(&token));
+        let answer = client.get(&format!("{}?path={}", archive(paths::FolderRoute::Original), encode(path)), Some(&token));
         assert_eq!(answer.code, 404, "{path}");
     }
     for (method, target) in [("DELETE", "/v1/original?path=2024/clip.mov"), ("PUT", "/v1/listing"), ("GET", "/v1/../data")] {
@@ -531,20 +542,15 @@ fn previews_are_listed_and_served_by_content_to_enrolled_devices() {
     assert_eq!((made.made, made.nas, made.missing), (1, 0, 1));
     let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
     let client = Client::new(running.address, &running.fingerprint);
-    let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
-    assert_eq!(hello.features, vec![FEATURE_PREVIEWS.to_string()]);
-
     // Only for a device holding a token.
     let asked = PreviewsRequest { digests: vec![sha256_hex(&big), sha256_hex(&vec![7u8; 5000]), "c".repeat(64)] };
     let answer = client.post(paths::PREVIEWS, None, &asked.to_json());
     assert_eq!((answer.code, code(&answer)), (401, ErrorCode::Token));
     let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
     let token = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
-    let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
-    assert_eq!(info.features, vec![FEATURE_PREVIEWS.to_string()]);
 
     // The listing says which photos have one, and its long edge.
-    let page = ListingPage::decode(&client.get(paths::LISTING, Some(&token)).body).unwrap();
+    let page = ListingPage::decode(&client.get(&archive(paths::FolderRoute::Listing), Some(&token)).body).unwrap();
     let edges: Vec<(&str, Option<u32>)> = page.entries.iter().map(|e| (e.path.as_str(), e.preview)).collect();
     assert_eq!(edges, vec![("big.jpg", Some(2048)), ("clip.mov", None)]);
 
@@ -592,7 +598,10 @@ fn a_row_that_does_not_read_at_a_page_boundary_neither_ends_the_listing_nor_repe
     let token = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
     let (mut listed, mut pages, mut after) = (Vec::new(), 0, String::new());
     loop {
-        let page = ListingPage::decode(&client.get(&format!("{}?limit=2&after={}", paths::LISTING, encode(&after)), Some(&token)).body).unwrap();
+        let page = ListingPage::decode(
+            &client.get(&format!("{}?limit=2&after={}", archive(paths::FolderRoute::Listing), encode(&after)), Some(&token)).body,
+        )
+        .unwrap();
         pages += 1;
         listed.extend(page.entries.into_iter().map(|e| e.path));
         match page.next {
@@ -633,7 +642,13 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
     let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
     let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
     let (address, fingerprint) = (running.address, running.fingerprint.clone());
-    let enrol_at_home = move |key: &ConnectKey| enrol(&Client::new(address, &fingerprint), key, DEVICE);
+    let enrol_at_home = {
+        let fingerprint = fingerprint.clone();
+        move |key: &ConnectKey| enrol(&Client::new(address, &fingerprint), key, DEVICE)
+    };
+    let pairing_at_home = move |token: &str| {
+        PairingKey::decode(&Client::new(address, &fingerprint).post(paths::PAIRING, Some(token), &Json::parse(b"{}").unwrap()).body).unwrap()
+    };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let device = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
@@ -667,16 +682,43 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
         assert_eq!(at_home.code, 200, "{}", String::from_utf8_lossy(&at_home.body));
         let token = Enrolled::decode(&at_home.body).unwrap().token;
         let info = Info::decode(&get(paths::INFO.into(), Some(token.clone())).await.body).unwrap();
-        assert_eq!((info.files, info.device.as_str()), (1, DEVICE));
+        assert_eq!((info.folder(Folder::Archive).unwrap().files, info.device.as_str()), (1, DEVICE));
         // Two at once, on streams of their own.
-        let together =
-            tokio::join!(get(format!("{}?path=a.jpg", paths::ORIGINAL), Some(token.clone())), get(paths::LISTING.into(), Some(token.clone())));
+        let together = tokio::join!(
+            get(format!("{}?path=a.jpg", archive(paths::FolderRoute::Original)), Some(token.clone())),
+            get(archive(paths::FolderRoute::Listing), Some(token.clone()))
+        );
         assert_eq!((together.0.code, together.0.body == big), (200, true));
         let listing = ListingPage::decode(&together.1.body).unwrap();
         assert_eq!(listing.entries[0].sha256, sha256_hex(&big));
         let asked = ThumbnailsRequest { digests: vec![sha256_hex(&big)] }.to_json().to_compact();
         let thumbnails = exchange(&connection, "POST", paths::THUMBNAILS, Some(&token), asked.as_bytes(), 1 << 22).await.unwrap();
         assert!(frame::decode(&thumbnails.body).unwrap()[0].is_some());
+
+        // A pairing key is asked for at home only, even with a token; it enrols another device from away, once.
+        let refused = exchange(&connection, "POST", paths::PAIRING, Some(&token), b"{}", 1 << 16).await.unwrap();
+        assert_eq!(refused.code, 400, "{}", String::from_utf8_lossy(&refused.body));
+        let pairing = tokio::task::spawn_blocking({
+            let token = token.clone();
+            move || pairing_at_home(&token)
+        })
+        .await
+        .unwrap();
+        let paired = PairingCode {
+            helper: HELPER.into(),
+            name: "DiskStation".into(),
+            connection: Connection::from_device(&device_file).unwrap(),
+            key: pairing,
+        };
+        let enrol_away = |nonce: &str| {
+            EnrolRequest::new(&paired.connect_key(), nonce, "B1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF", "Paired phone").to_json().to_compact()
+        };
+        let hello = Hello::decode(&get(paths::HELLO.into(), None).await.body).unwrap();
+        let enrolled = exchange(&connection, "POST", paths::ENROL, None, enrol_away(&hello.nonce).as_bytes(), 1 << 16).await.unwrap();
+        assert_eq!(enrolled.code, 200, "{}", String::from_utf8_lossy(&enrolled.body));
+        let hello = Hello::decode(&get(paths::HELLO.into(), None).await.body).unwrap();
+        let again = exchange(&connection, "POST", paths::ENROL, None, enrol_away(&hello.nonce).as_bytes(), 1 << 16).await.unwrap();
+        assert_eq!(ApiError::decode(&again.body).unwrap().code, ErrorCode::StaleKey, "used up");
 
         // Another protocol is refused at the handshake.
         assert!(device.connect(address.clone(), b"something-else").await.is_err());
@@ -738,4 +780,108 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
         device.close().await;
     });
     started.close();
+}
+
+/// A helper with no Archive serving a library on its own disks (a Mac's, or a NAS's library share): the library's photos
+/// are listed, served and given thumbnails under `library`, and its `.photoflock` is read through the API, all but the
+/// enrolment key. A device that can't read the library enrols with a pairing key another device asked for.
+#[test]
+fn a_library_on_the_servers_own_disks_is_served_with_its_photoflock() {
+    let temp = temp("library");
+    let library = temp.0.join("library");
+    std::fs::create_dir_all(library.join("2023")).unwrap();
+    let photo = jpeg(900, 600);
+    std::fs::write(library.join("2023/beach.jpg"), &photo).unwrap();
+    std::fs::write(library.join(".photoflock/.tmp-xyz.photoflock-tmp"), b"half written").unwrap();
+    std::fs::create_dir_all(library.join(".photoflock/settings")).unwrap();
+    std::fs::write(library.join(".photoflock/settings/people.json"), b"{}").unwrap();
+    let mut config = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    config.photos = None;
+    config.library_photos_setting = LibraryPhotos::At(library.clone());
+    let mut helper = Helper::open(config).unwrap();
+    let report = helper.pass().unwrap();
+    assert_eq!(report.thumbnails.as_ref().map(|t| t.made), Some(1), "{report:?}");
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let client = Client::new(running.address, &running.fingerprint);
+    let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
+    let token = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
+
+    let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
+    assert_eq!(info.folders.iter().map(|f| (f.folder, f.files)).collect::<Vec<_>>(), vec![(Folder::Library, 1)]);
+    assert!(info.folder(Folder::Library).unwrap().generation > 0);
+    let listing = |folder: Folder| client.get(&paths::folder(folder, paths::FolderRoute::Listing), Some(&token));
+    assert_eq!(code(&listing(Folder::Archive)), ErrorCode::NotFound, "no Archive here");
+    let page = ListingPage::decode(&listing(Folder::Library).body).unwrap();
+    assert_eq!(page.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["2023/beach.jpg"]);
+    let original = format!("{}?path=2023/beach.jpg", paths::folder(Folder::Library, paths::FolderRoute::Original));
+    assert_eq!(client.get(&original, Some(&token)).body, photo);
+    let asked = ThumbnailsRequest { digests: vec![sha256_hex(&photo)] };
+    assert!(frame::decode(&client.post(paths::THUMBNAILS, Some(&token), &asked.to_json()).body).unwrap()[0].is_some());
+    // The Archive's routes don't reach the library's files, nor the library's its .photoflock.
+    let through_archive = format!("{}?path=2023/beach.jpg", paths::folder(Folder::Archive, paths::FolderRoute::Original));
+    assert_eq!(client.get(&through_archive, Some(&token)).code, 404);
+    let through_listing = format!("{}?path=.photoflock/library.json", paths::folder(Folder::Library, paths::FolderRoute::Original));
+    assert_eq!(client.get(&through_listing, Some(&token)).code, 404);
+
+    // .photoflock, as it is now: no hidden files and no enrolment key, listed in pages.
+    let data_listing = paths::folder(Folder::Library, paths::FolderRoute::DataListing);
+    let page = DataPage::decode(&client.get(&data_listing, Some(&token)).body).unwrap();
+    let listed: Vec<&str> = page.entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(listed.contains(&"settings/people.json") && listed.contains(&format!("devices/{HELPER}.json").as_str()), "{listed:?}");
+    assert!(listed.iter().all(|p| !p.contains("connect.json") && !p.contains(".tmp")), "{listed:?}");
+    assert!(listed.windows(2).all(|w| w[0] < w[1]));
+    let first = DataPage::decode(&client.get(&format!("{data_listing}?limit=1"), Some(&token)).body).unwrap();
+    let rest = DataPage::decode(&client.get(&format!("{data_listing}?after={}", encode(first.next.as_deref().unwrap())), Some(&token)).body).unwrap();
+    assert_eq!(first.entries.len() + rest.entries.len(), page.entries.len());
+    let data = |path: &str| client.get(&format!("{}?path={}", paths::folder(Folder::Library, paths::FolderRoute::Data), encode(path)), Some(&token));
+    assert_eq!(data("settings/people.json").body, b"{}");
+    // The enrolment key under another spelling too: macOS and Windows open names ignoring case.
+    let shouted = connect_path(HELPER).to_uppercase();
+    let mixed = connect_path(HELPER).replace("connect.json", "Connect.JSON");
+    for refused in [connect_path(HELPER), shouted, mixed, ".tmp-xyz.photoflock-tmp".into(), "../2023/beach.jpg".into(), "/etc/hosts".into()] {
+        assert_eq!(data(&refused).code, 404, "{refused}");
+    }
+    // Only for a device holding a token.
+    assert_eq!(client.get(&data_listing, None).code, 401);
+
+    // Pairing: an enrolled device asks for a key; another device enrols with it once; a key the helper never made, or
+    // one used, is refused.
+    let pairing = PairingKey::decode(&client.post(paths::PAIRING, Some(&token), &Json::parse(b"{}").unwrap()).body).unwrap();
+    assert!(pairing.key_id.starts_with(PAIRING_PREFIX));
+    assert_eq!(client.post(paths::PAIRING, None, &Json::parse(b"{}").unwrap()).code, 401);
+    let code_for = |key: PairingKey| PairingCode {
+        helper: HELPER.into(),
+        name: "Mac".into(),
+        connection: Connection::from_device(&Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap())
+            .unwrap(),
+        key,
+    };
+    let phone = "C1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF";
+    let forged = code_for(PairingKey { key_id: "pair-0000000000000000".into(), secret: [1; 32], expires_at: i64::MAX });
+    assert_eq!(code(&enrol(&client, &forged.connect_key(), phone)), ErrorCode::StaleKey);
+    let paired = code_for(pairing);
+    let answer = enrol(&client, &PairingCode::parse(&paired.to_text()).unwrap().connect_key(), phone);
+    assert_eq!(answer.code, 200, "{}", String::from_utf8_lossy(&answer.body));
+    let phone_token = Enrolled::decode(&answer.body).unwrap().token;
+    assert_eq!(DataPage::decode(&client.get(&data_listing, Some(&phone_token)).body).unwrap(), page);
+    assert_eq!(code(&enrol(&client, &paired.connect_key(), phone)), ErrorCode::StaleKey, "used once");
+}
+
+/// Thumbnails for the Archive and the library together: a photo in both is made once, and a complete pass over both
+/// forgets none of either's.
+#[test]
+fn thumbnails_cover_every_served_folder_once() {
+    let temp = temp("both");
+    let library = temp.0.join("library");
+    let (shared, own) = (jpeg(640, 480), jpeg(480, 640));
+    std::fs::write(temp.0.join("photos/shared.jpg"), &shared).unwrap();
+    std::fs::write(library.join("shared.jpg"), &shared).unwrap();
+    std::fs::write(library.join("own.jpg"), &own).unwrap();
+    let mut config = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    config.library_photos_setting = LibraryPhotos::At(library);
+    let mut helper = Helper::open(config).unwrap();
+    let made = helper.pass().unwrap().thumbnails.unwrap();
+    assert_eq!((made.made, made.forgotten), (2, 0));
+    let made = helper.pass().unwrap().thumbnails.unwrap();
+    assert_eq!((made.made, made.forgotten), (0, 0), "the library's stay");
 }

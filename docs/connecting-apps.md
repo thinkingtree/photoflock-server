@@ -1,7 +1,8 @@
 # Connecting the apps
 
-The helper serves the Archive to the PhotoFlock apps on an HTTPS API (port 8788 by default), read-only: listings,
-grid thumbnails, RAW previews and originals, with byte ranges. The same API is served over iroh for apps away from
+The helper serves its folders to the PhotoFlock apps on an HTTPS API (port 8788 by default), read-only: listings,
+grid thumbnails, previews, RAW previews and originals, with byte ranges, and a library's `.photoflock` when it serves
+the library. The same API is served over iroh for apps away from
 home ([remote-access.md](remote-access.md)). This note covers how an app finds the helper, how it proves it may use
 it, and what each app takes from it. Settings are in the README's "Connecting the apps".
 
@@ -88,16 +89,36 @@ so:
   key from `connect.json` and enrols again under a new ID; replacing the key doesn't stop it either, since it reads
   the new one the same way. Revoking a token is for a device that has lost the library (a phone given away, a person
   removed from a shared folder): take away its access to the library first, then remove it and replace the key.
-- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses new apps; apps already connected keep working
+- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses apps enrolling with it (a device pairing code still lets one in); apps already connected keep working
   until removed on the status page. Approving apps one by one isn't built.
 - **A key holder can enrol under another app's device ID** and replace its token (that app then enrols again). This is
   accepted: the key already grants the same access.
 - The key is never logged, shown on the status page, or sent by the API.
 
+## Pairing a device that can't read the library
+
+A library on a server's own disks (a Mac's, or a NAS's library share) can't be read by a phone, so the phone can't
+find the helper's device file or its `connect.json`. A device that is enrolled hands it on instead:
+
+1. On the home network, it asks `POST /v1/pairing` (with its token) for a one-time key (`PairingKey`). The helper keeps
+   it in memory, good once, for 15 minutes; a restart forgets it.
+2. It shows a `PairingCode`: the helper's ID, name, `connection` (as in its device file) and that key, as text
+   (`photoflock-pair:` and the JSON in base64url) and a QR code.
+3. The new device reads the code, connects to the certificate it names, and enrols as with `connect.json`, with the
+   pairing key's ID and secret. Its proof is the same HMAC. A pairing key works from anywhere, over remote access too,
+   and whether or not `PHOTOFLOCK_AUTO_CONNECT` is on: the device that asked for it was already trusted at home.
+4. From then on it reads the library through the helper: the library folder's listing and originals, and the
+   `.photoflock` files (`GET /v1/library/data-listing`, `GET /v1/library/data?path=`).
+
+A key that was used, expired or never made is answered `stale-key`. Like the library key, a pairing key can enrol under
+a device ID already in use and replace that device's token. Asking for a key over remote access, or from a
+public address, is refused: a token copied off a phone shouldn't let anyone add devices from anywhere.
+
 ## What each app takes
 
 - **The iPhone app** takes the whole Archive from the helper (listing, thumbnails, files by range) when there is one,
-  and falls back to reading the share itself when there isn't. The library itself is still read the usual way.
+  and falls back to reading the share itself when there isn't. A library in the cloud is read the usual way; a library
+  only a helper can reach is read from the helper, `.photoflock` included.
 - **The Mac app** takes only the Archive's grid thumbnails, since those are what make it read every photo over the
   network. It checks each against the photo's modification time and reads the share for anything the helper doesn't
   have. Previews, originals, sweeps and writes keep using the mounted share, which the Mac needs anyway.
@@ -113,15 +134,20 @@ so:
   changes. Thumbnails the NAS made itself (Synology Photos' `@eaDir`) are upright already. The apps show them as sent.
 - **Batches.** Thumbnails are asked for in batches (the Mac asks for 64 at a time) with the answer framed in one
   response (`thumbnails-request.json` and `thumbnails-response.bin` in `conformance/protocol/`).
-- **Previews.** A helper whose `Hello` (and `Info`) lists `"features":["previews"]` serves previews: `POST
-  /v1/previews` with up to 16 digests (`PreviewsRequest`), answered in the same frame as thumbnails with two items
+- **Folders.** `Info.folders` lists what the helper serves, each with its file count and listing generation:
+  `archive`, and `library` when the library is a folder on its own disks. Each has its own routes,
+  `/v1/<folder>/listing`, `/v1/<folder>/original?path=` and `/v1/<folder>/preview?path=`, with paths relative to that
+  folder; the library's also has `data-listing` and `data` for `.photoflock`, read when asked (the Macs change it
+  between passes), never its hidden files or `helpers/<id>/connect.json`. A folder it doesn't serve answers
+  `not-found`. Thumbnails and previews are by content, whichever folder holds the photo (`conformance/protocol/`:
+  `info.json`, `data-page.json`, `pairing-key.json`, `pairing-code.txt`).
+- **Previews.** Every helper answers `POST /v1/previews` with up to 16 digests (`PreviewsRequest`), answered in the same frame as thumbnails with two items
   per digest, in order: a JSON `PreviewHeader` (`sha256`; then `width`, `height`, `originalWidth`, `originalHeight`
   and `source`, `generated` or `nas`; or `"missing":true`), then the JPEG, empty when missing. The sizes are upright
   pixels, so a box found in the preview maps onto the original by proportion; the original's size is left out when
   the helper doesn't know it. Each listing entry has `preview`, the long edge of the one the helper has, absent when
-  it has none, so an app chooses without asking. A helper without the feature answers `not-found` to
-  `/v1/previews` and lists no `preview`; protocol 1 is unchanged (`hello-features.json`, `info-features.json`,
-  `listing-page-previews.json`, `previews-request.json`, `preview-header*.json`, `previews-response.bin`).
+  it has none, so an app chooses without asking. With previews off, every one is missing
+  (`listing-page-previews.json`, `previews-request.json`, `preview-header*.json`, `previews-response.bin`).
 - **Protocol versions.** The helper names every protocol it speaks, oldest first, as `protocols` in its device file's
   `connection`, in `Hello` and in `Info`; the connection and `Hello` also write the oldest as `protocol` for readers
   that know only one. A message without `protocols` speaks `[protocol]` (`Info`, which had no `protocol`: `[1]`).
@@ -143,4 +169,5 @@ so:
 - Using Bonjour when the helper's address changed (the apps use the device file's addresses only).
 - Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
 - Ranged reads with `If-Range`, so a file changed between two ranges isn't stitched together.
-- Previews of the library's own photos and Camera Uploads (only the Archive's).
+- Previews of Camera Uploads and other folders read only through the cloud.
+- Writing through the API: a device that reads the library through a helper can't change it yet.

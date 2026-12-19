@@ -126,7 +126,7 @@ fn sample() -> Sample {
 
 fn config(sample: &Sample, id: &str, now: i64) -> Config {
     Config {
-        photos: sample.photos.clone(),
+        photos: Some(sample.photos.clone()),
         library: sample.library.clone(),
         data: sample.data.clone(),
         name: "DiskStation".into(),
