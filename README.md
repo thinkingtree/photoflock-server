@@ -99,7 +99,11 @@ cargo test --release --no-run --target x86_64-pc-windows-gnu    # compiles the t
 ```
 
 On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC toolchain); CI
-(`.github/workflows/ci.yml`) runs them on `windows-latest` for every push to `main` and every pull request.
+(`.github/workflows/ci.yml`) runs them on `windows-latest` for every push to `main` and every pull request. On an ARM64
+PC the TLS library (ring) is compiled with Clang: add **C++ Clang Compiler for Windows** to the Visual Studio Build
+Tools and put its `VC\Tools\Llvm\ARM64\bin` folder on `PATH`. `.gitattributes` keeps the conformance fixtures' LF
+line endings, which Git for Windows would otherwise turn into CRLF (a clone made before it needs
+`git rm -r --cached -q conformance && git checkout HEAD -- conformance` once).
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
@@ -180,7 +184,8 @@ The same server runs on Windows, as a service started with Windows, or in a cons
 named `PC` unless `PHOTOFLOCK_NAME` says, and makes previews by default (`generate`: there are no NAS thumbnails to
 reuse). A packaged Windows installer will come separately; this section covers building and installing the server by hand.
 
-**Build.** On a Windows PC with Rust (`rustup`, the default MSVC toolchain): `cargo build --release`, which makes
+**Build.** On a Windows PC with Rust (`rustup`, the default MSVC toolchain; on ARM64 also Clang, see
+[Build and test](#build-and-test)): `cargo build --release`, which makes
 `target\release\photoflock-server.exe`. Copy it to `C:\Program Files\PhotoFlock\`: the service runs it from where it
 was when it was installed, and only administrators may change what's under Program Files (`install` warns otherwise).
 
