@@ -25,9 +25,6 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # Windows isn't supported on main yet (flock-store and photoflock-server use Unix-only APIs): its job runs, but a
-    # failure doesn't fail the workflow. Drop this once the Windows port (pull request #9) is in.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,7 +60,7 @@ jobs:
         run: cargo build --workspace --all-targets --locked
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       # The macOS-only code (ImageIO, AVFoundation) is out of the Linux clippy job's sight.
       - name: clippy (macOS code)

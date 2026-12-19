@@ -18,11 +18,16 @@ pub fn native_join(root: &Path, relative: &str) -> PathBuf {
 /// The format's form of `path` under `root`: its names joined with `/`, whatever the system's separator. Nil when
 /// `path` isn't under `root` or a name isn't UTF-8.
 pub fn format_relative(root: &Path, path: &Path) -> Option<String> {
+    use std::path::Component;
     let rest = path.strip_prefix(root).ok()?;
+    // A root that is only a verbatim prefix (`\\?\UNC\nas\photo`) has no root folder of its own, so the separator
+    // after it is left over as `rest`'s first component.
+    let bare_prefix = !root.components().any(|c| c == Component::RootDir);
     let mut parts = Vec::new();
-    for component in rest.components() {
+    for (i, component) in rest.components().enumerate() {
         match component {
-            std::path::Component::Normal(name) => parts.push(name.to_str()?),
+            Component::Normal(name) => parts.push(name.to_str()?),
+            Component::RootDir if i == 0 && bare_prefix => {}
             _ => return None,
         }
     }
