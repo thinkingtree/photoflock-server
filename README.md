@@ -77,8 +77,7 @@ See [docs/overview.md](docs/overview.md) for why the helper exists and how its p
 | `flock-remote` | A device's end of remote access over iroh: dialing the helper and HTTP/1.1 exchanges over QUIC streams. |
 | `photoflock-server` | The daemon: config, catalogs, scan, Archive ID, publishing, the API, remote access, the status page. |
 
-The apps use `flock-protocol` and `flock-remote` through their own bindings (a UniFFI wrapper that lives with the
-apps, not in this repository).
+The PhotoFlock apps use `flock-protocol` and `flock-remote` through their own bindings.
 
 ## Build and test
 
@@ -108,8 +107,8 @@ file system. Prebuilt images are published as `ghcr.io/thinkingtree/photoflock-s
 
 ## Conformance fixtures
 
-This repository is the canonical home of the fixtures that pin the helper's output to the PhotoFlock apps'. The app
-repository syncs them from a tagged release of this one.
+This repository is the canonical home of the fixtures that pin the helper's output to the PhotoFlock apps'. The apps
+take them from a tagged release of this one.
 
 - **`conformance/format/`**: the on-disk format of `.photoflock` ([specification](docs/format/README.md)).
   - `inputs/`: the values each golden is made from.
