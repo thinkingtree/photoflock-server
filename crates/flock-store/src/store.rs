@@ -5,6 +5,7 @@ use crate::{Result, StoreError};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -125,6 +126,10 @@ impl LocalStore {
         if path.is_empty() || path.contains('\0') || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
             return Err(unsafe_path());
         }
+        // On Windows `\` separates too, and a name like `a.json:x` or `NUL` isn't a file of its own.
+        if cfg!(windows) && !crate::paths::is_native_relative(path) {
+            return Err(unsafe_path());
+        }
         let mut full = self.root.clone();
         for component in relative.components() {
             full.push(component);
@@ -135,7 +140,7 @@ impl LocalStore {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(self.root.join(relative))
+        Ok(crate::paths::native_join(&self.root, path))
     }
 
     fn make_parent(&self, full: &Path) -> Result<()> {
@@ -161,9 +166,101 @@ impl Drop for Temporary {
     }
 }
 
+/// Makes a rename in `folder` durable. Windows has no handle to a folder to sync: NTFS logs the rename itself.
 fn sync_folder(folder: &Path) {
+    #[cfg(unix)]
     if let Ok(handle) = fs::File::open(folder) {
         let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
+/// A new file only this system's user and its administrators can change (0644 on Unix); on Windows the folder's
+/// permissions are inherited.
+fn create_new(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o644);
+    options.open(path)
+}
+
+/// `fs::rename` over an existing file. On Windows the replace fails while another program holds the file open
+/// without sharing its deletion (a virus scanner, the search indexer, a sync client reading it): access denied, or a
+/// sharing or lock violation. Retried for a few seconds.
+pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut wait = std::time::Duration::from_millis(20);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            match fs::rename(from, to) {
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && waited < std::time::Duration::from_secs(5) => {
+                    std::thread::sleep(wait);
+                    waited += wait;
+                    wait = (wait * 2).min(std::time::Duration::from_millis(500));
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
+/// When `path` last changed where it's stored, in seconds: Unix's `st_ctime` (set by the system on any change, never
+/// by a program copying a file in), or NTFS's change time, which the system sets the same way but a program with
+/// the right to write a file's attributes could set too (no sync client does). A file system that keeps none (0) is
+/// an error, never "long ago".
+fn change_time(path: &Path) -> io::Result<i64> {
+    #[cfg(unix)]
+    {
+        Ok(fs::symlink_metadata(path)?.ctime())
+    }
+    #[cfg(windows)]
+    {
+        windows::change_time(path)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+
+    /// 100-nanosecond intervals between 1601 and 1970.
+    const UNIX_EPOCH: i64 = 116_444_736_000_000_000;
+
+    pub fn change_time(path: &Path) -> io::Result<i64> {
+        // Attributes only, of the file or folder itself (a link isn't followed), sharing everything.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffer is a FILE_BASIC_INFO of the size given, for a handle this function owns.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.ChangeTime <= 0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "no change time kept here"));
+        }
+        Ok(info.ChangeTime.saturating_sub(UNIX_EPOCH).div_euclid(10_000_000))
     }
 }
 
@@ -207,11 +304,11 @@ impl Store for LocalStore {
         let destination = self.resolve(path)?;
         self.make_parent(&destination)?;
         let temporary = self.temporary("");
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&temporary.0)?;
+        let mut file = create_new(&temporary.0)?;
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary.0, &destination)?;
+        rename_over(&temporary.0, &destination)?;
         if let Some(parent) = destination.parent() {
             sync_folder(parent);
         }
@@ -221,7 +318,7 @@ impl Store for LocalStore {
     fn create_exclusively(&self, path: &str, data: &[u8]) -> Result<bool> {
         let destination = self.resolve(path)?;
         self.make_parent(&destination)?;
-        let mut file = match fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&destination) {
+        let mut file = match create_new(&destination) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
             Err(e) => return Err(e.into()),
@@ -239,7 +336,7 @@ impl Store for LocalStore {
         let source = self.resolve(path)?;
         // Named like a temporary write, so a crash before the unlink is cleaned up by the Mac's sweep of leftover temporary files.
         let retired = self.temporary("retired-");
-        match fs::rename(&source, &retired.0) {
+        match rename_over(&source, &retired.0) {
             Ok(()) => Ok(Some(fs::read(&retired.0)?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -283,8 +380,8 @@ impl Store for LocalStore {
     }
 
     fn changed_at(&self, path: &str) -> Result<Option<i64>> {
-        match fs::symlink_metadata(self.resolve(path)?) {
-            Ok(meta) => Ok(Some(meta.ctime())),
+        match change_time(&self.resolve(path)?) {
+            Ok(changed) => Ok(Some(changed)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -318,14 +415,20 @@ impl Store for LocalStore {
         fs::create_dir_all(&full)?;
         let lock = keyed_lock(full.clone());
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let handle = fs::File::open(&full)?;
-        // Best effort, as on the Mac: a file system without `flock` still has the in-process lock.
-        let locked = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&handle), libc::LOCK_EX) } == 0;
-        let result = body();
-        if locked {
-            unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&handle), libc::LOCK_UN) };
+        // Best effort, as on the Mac: a file system without `flock` still has the in-process lock. Windows locks no
+        // folder, so there only the in-process lock is held (one server per library on a host).
+        #[cfg(unix)]
+        {
+            let handle = fs::File::open(&full)?;
+            let locked = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&handle), libc::LOCK_EX) } == 0;
+            let result = body();
+            if locked {
+                unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&handle), libc::LOCK_UN) };
+            }
+            result
         }
-        result
+        #[cfg(not(unix))]
+        body()
     }
 }
 

@@ -8,6 +8,7 @@
 pub mod devices;
 pub mod folder;
 pub mod lease;
+pub mod paths;
 pub mod store;
 
 pub use folder::{ManifestedFolder, Transaction, Update};

@@ -285,7 +285,7 @@ impl Previews {
     fn nas(&self, path: &str, stamp: (i64, i64), turn: u16) -> Option<(Vec<u8>, u32, u32)> {
         let file = photos::open_inside(&self.photos, path)?;
         let (_, modified_ns) = photos::stamp(&file).filter(|now| *now == stamp)?;
-        let data = thumbs::synology_thumbnail(&self.photos.join(path), modified_ns, thumbs::SYNOLOGY_XL)?;
+        let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(&self.photos, path), modified_ns, thumbs::SYNOLOGY_XL)?;
         let data = thumbnail::upright(&data, turn, QUALITY)?;
         let (width, height) = thumbnail::jpeg_size(&data)?;
         Some((data, width, height))
@@ -567,7 +567,7 @@ impl Previews {
     /// it needs. Synology makes it upright by the photo's own orientation; a RAW's sidecar may say otherwise. A RAW
     /// whose own orientation can't be read here (CR3, RAF) is taken as Synology made it.
     fn nas_from(&self, wanted: &Wanted, file: &std::fs::File) -> Option<Outcome> {
-        let data = thumbs::synology_thumbnail(&self.photos.join(&wanted.path), wanted.modified_ns, thumbs::SYNOLOGY_XL)?;
+        let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(&self.photos, &wanted.path), wanted.modified_ns, thumbs::SYNOLOGY_XL)?;
         let size = thumbnail::jpeg_size(&data)?;
         let turn = match wanted.kind {
             MediaKind::Raw => flock_media::read(file).orientation.map_or(1, |own| thumbnail::relative_orientation(own, wanted.orientation)),
@@ -697,13 +697,19 @@ impl Previews {
     }
 }
 
-/// Makes this thread run behind the helper's others (and DSM's): niced on Linux.
+/// Makes this thread run behind the helper's others (and DSM's): niced on Linux, below normal on Windows.
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     // SAFETY: setpriority on this thread's own ID.
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+    #[cfg(windows)]
+    // SAFETY: the pseudo-handle of this thread.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 

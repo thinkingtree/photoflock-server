@@ -8,10 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 /// Opens the database at `path` (made with mode 0600, which SQLite gives its `-wal` and `-shm` files too). When its
 /// `user_version` isn't `version`, `drop` runs first; then `schema` (`CREATE … IF NOT EXISTS`), in WAL mode.
 pub fn open_versioned(path: &Path, version: i64, drop: &str, schema: &str) -> rusqlite::Result<Connection> {
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
-    }
+    let _ = crate::private_options().write(true).create_new(true).open(path);
     let db = Connection::open(path)?;
     let found: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found != version {

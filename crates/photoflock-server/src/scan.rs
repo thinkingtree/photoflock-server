@@ -14,7 +14,6 @@ use flock_media::sidecar;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -205,13 +204,34 @@ fn keep_previous(path: &str, catalog: &Catalog, pass: i64, scan: &mut Scan) {
     }
 }
 
+/// On Windows, what the system keeps in a folder for itself, hidden and marked as the system's: a drive's
+/// `$RECYCLE.BIN` (deleted photos) and `System Volume Information` (which only the system may list), `desktop.ini`.
+/// Never photos, and never read. Nothing elsewhere.
+fn is_system_entry(entry: &fs::DirEntry) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+        let both = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        let name = entry.file_name();
+        name.eq_ignore_ascii_case("$RECYCLE.BIN")
+            || name.eq_ignore_ascii_case("System Volume Information")
+            || entry.metadata().is_ok_and(|m| m.file_attributes() & both == both)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
 fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec<String>, scan: &mut Scan, status: &Status, stop: &AtomicBool) {
     if stop.load(Ordering::SeqCst) {
         scan.stopped = true;
         scan.complete = false;
         return;
     }
-    let folder = if relative.is_empty() { root.to_path_buf() } else { root.join(relative) };
+    let folder = flock_store::paths::native_join(root, relative);
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
         Err(e) => {
@@ -223,6 +243,7 @@ fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec
     let mut names = Vec::new();
     for entry in entries {
         match entry {
+            Ok(entry) if is_system_entry(&entry) => {}
             Ok(entry) => names.push(entry),
             Err(e) => {
                 scan.complete = false;
@@ -267,7 +288,7 @@ fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec
             Some(MediaKind::Sidecar) | None => continue,
             Some(media) => media,
         };
-        let meta = match fs::symlink_metadata(root.join(&path)) {
+        let meta = match fs::symlink_metadata(flock_store::paths::native_join(root, &path)) {
             Ok(meta) => meta,
             Err(e) => {
                 scan.problems.push(format!("{path}: {e}"));
@@ -279,11 +300,12 @@ fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec
             .then(|| sidecar::names(&name).into_iter().find_map(|candidate| present.get(&candidate.to_lowercase()).cloned()))
             .flatten()
             .and_then(|candidate| {
-                let meta = fs::symlink_metadata(root.join(join(&candidate))).ok().filter(|m| m.is_file())?;
+                let meta = fs::symlink_metadata(flock_store::paths::native_join(root, &join(&candidate))).ok().filter(|m| m.is_file())?;
                 let stamp = format!("{candidate}|{}|{}", meta.len(), modified_ns(&meta));
                 Some((candidate, stamp))
             });
-        let file = Listed { path, kind: media, size: meta.len() as i64, modified_ns: modified_ns(&meta), inode: meta.ino() as i64, sidecar };
+        let file =
+            Listed { path, kind: media, size: meta.len() as i64, modified_ns: modified_ns(&meta), inode: crate::photos::file_number(&meta), sidecar };
         status.progress(|p| {
             p.listed += 1;
             p.listed_bytes += file.size.max(0) as u64;
@@ -294,7 +316,7 @@ fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec
 
 /// Reads and hashes one changed file, with its sidecar applied: what the catalog keeps, and the bytes hashed.
 fn read(root: &Path, file: &Listed, scan: &mut Scan, stop: &AtomicBool) -> Result<(Known, u64), Skipped> {
-    let full = root.join(&file.path);
+    let full = flock_store::paths::native_join(root, &file.path);
     let mut handle = open_read_only(&full).map_err(|e| Skipped::Unreadable(e.to_string()))?;
     let mut facts = flock_media::read(&handle);
     if let Some((name, _)) = &file.sidecar {

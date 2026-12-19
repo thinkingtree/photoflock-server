@@ -26,6 +26,8 @@ pub mod server;
 pub mod status;
 pub mod thumbs;
 pub mod tls;
+#[cfg(windows)]
+pub mod windows;
 
 use catalog::Catalog;
 use cloud_reads::{Budget, CloudReads, Fetched};
@@ -64,17 +66,28 @@ pub fn random_hex(n: usize) -> Result<String, String> {
     Ok(flock_format::hashes::hex(&bytes))
 }
 
+/// Opens a new file for writing that only its owner can read: mode 0600 on Unix. On Windows a file takes its folder's
+/// permissions, and the data folder's are the service's and administrators' only (`service install`).
+pub fn private_options() -> fs::OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
 /// Writes a file only its owner can read, whole or not at all: a temporary file beside it, synced, then renamed over.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+        let mut file = private_options().write(true).create(true).truncate(true).open(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        // The rename reaches the disk with the folder's entry, so a crash can't lose the new file.
+        flock_store::store::rename_over(&temporary, path)?;
+        // The rename reaches the disk with the folder's entry, so a crash can't lose the new file. (No folder is
+        // opened on Windows, where NTFS logs the rename itself.)
+        #[cfg(unix)]
         if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::File::open(folder)?.sync_all()?;
         }

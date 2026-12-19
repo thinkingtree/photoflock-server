@@ -14,10 +14,17 @@ use std::path::Path;
 pub fn default_kind() -> HelperKind {
     if cfg!(target_os = "macos") {
         HelperKind::Mac
+    } else if cfg!(windows) {
+        HelperKind::Windows
     } else {
         HelperKind::Nas
     }
 }
+
+/// Whether previews are made (`generate`) unless `PHOTOFLOCK_PREVIEWS` says otherwise: wherever there are no NAS
+/// thumbnails to reuse, a Mac (which makes pictures with its frameworks) and Windows (which makes them from JPEGs and
+/// TIFF-based RAWs only, so far).
+pub const GENERATES_PREVIEWS: bool = MAKES_PICTURES || cfg!(windows);
 
 /// Whether this build makes pictures with the system's frameworks ([`picture`]): only on a Mac. Where it does, there
 /// are no NAS thumbnails to reuse, so previews are made by default.
@@ -84,7 +91,8 @@ pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u
 }
 
 /// Whether `folder` is on one of this machine's own disks rather than a network share; an error when it can't be
-/// told. Told apart only on a Mac (`MNT_LOCAL`): a NAS's container sees its own volumes as whatever Docker mounts.
+/// told. Told apart on a Mac (`MNT_LOCAL`) and on Windows (a UNC path, or a network drive by `GetDriveTypeW`); a NAS's
+/// container sees its own volumes as whatever Docker mounts.
 pub fn on_local_disk(folder: &Path) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
@@ -97,10 +105,69 @@ pub fn on_local_disk(folder: &Path) -> Result<bool, String> {
         }
         Ok(stats.f_flags & libc::MNT_LOCAL as u32 != 0)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let text = folder.to_string_lossy();
+        if is_unc(&text) {
+            return Ok(false);
+        }
+        let root = drive_root(&text).ok_or_else(|| format!("{}: no drive letter", folder.display()))?;
+        let wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated root path.
+        match unsafe { GetDriveTypeW(wide.as_ptr()) } {
+            // DRIVE_UNKNOWN, DRIVE_NO_ROOT_DIR
+            0 | 1 => Err(format!("{}: can't tell what drive {root} is", folder.display())),
+            // DRIVE_REMOTE: a network drive (`Z:` mapped to a share).
+            4 => Ok(false),
+            _ => Ok(true),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = folder;
         Ok(true)
+    }
+}
+
+/// Whether a Windows path names a network share by its UNC path: `\\server\share`, or the `\\?\UNC\` form
+/// `canonicalize` gives (also for a network drive). Not `\\?\C:\` or a device path (`\\.\`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_unc(path: &str) -> bool {
+    let path = path.replace('/', "\\");
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        return rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\"));
+    }
+    path.starts_with(r"\\") && !path.starts_with(r"\\.\")
+}
+
+/// The drive a Windows path is on, as `C:\` (from `C:\…` or `\\?\C:\…`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn drive_root(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => Some(format!("{letter}:\\")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod windows_paths {
+    use super::{drive_root, is_unc};
+
+    #[test]
+    fn network_shares_are_told_by_their_paths() {
+        for unc in [r"\\nas\photo", r"\\nas\photo\2024", r"\\?\UNC\nas\photo", r"\\?\unc\nas\photo", "//nas/photo"] {
+            assert!(is_unc(unc), "{unc}");
+        }
+        for local in [r"C:\Photos", r"\\?\C:\Photos", r"\\.\PhysicalDrive0", r"D:\", "relative"] {
+            assert!(!is_unc(local), "{local}");
+        }
+        assert_eq!(drive_root(r"\\?\D:\Photos").as_deref(), Some(r"D:\"));
+        assert_eq!(drive_root(r"e:\x").as_deref(), Some(r"e:\"));
+        assert_eq!(drive_root(r"\\nas\photo"), None);
     }
 }
 

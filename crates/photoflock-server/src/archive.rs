@@ -11,10 +11,13 @@ use std::path::{Component, Path};
 /// the helper's own, from its catalog). Only a plain relative path inside `root` is looked at.
 fn found(root: &Path, sample: &FolderSample, digest: &dyn Fn(&str) -> Option<[u8; 32]>) -> bool {
     let relative = Path::new(&sample.path);
-    if sample.path.is_empty() || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if sample.path.is_empty()
+        || relative.components().any(|c| !matches!(c, Component::Normal(_)))
+        || (cfg!(windows) && !flock_store::paths::is_native_relative(&sample.path))
+    {
         return false;
     }
-    let Ok(meta) = std::fs::symlink_metadata(root.join(relative)) else { return false };
+    let Ok(meta) = std::fs::symlink_metadata(flock_store::paths::native_join(root, &sample.path)) else { return false };
     if !meta.is_file() || meta.len() as i64 != sample.size {
         return false;
     }

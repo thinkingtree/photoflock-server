@@ -33,6 +33,11 @@ impl Drop for Temp {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[cfg(not(unix))]
+fn make_writable(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+#[cfg(unix)]
 fn make_writable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     for entry in fs::read_dir(path)? {
@@ -292,6 +297,7 @@ fn a_layer_a_newer_app_wrote_in_a_newer_row_format_is_left_alone() {
     assert_eq!(fs::read_to_string(folder.join("manifest.json")).unwrap(), manifest);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_read_keeps_what_was_read_of_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -360,6 +366,7 @@ fn base_row(sample: &Sample, path: &str) -> flock_format::browse_index::Row {
         .unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn an_incomplete_scan_publishes_nothing() {
     use std::os::unix::fs::PermissionsExt;
@@ -434,6 +441,7 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
     let saved = fs::read_to_string(sample.data.join("dropbox.json")).unwrap();
     assert!(saved.contains("refresh-1"));
     assert!(!status.to_compact().contains("refresh-1"), "never the token on the page");
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(sample.data.join("dropbox.json")).unwrap().permissions().mode() & 0o777, 0o600);

@@ -15,7 +15,6 @@ use flock_media::MediaFacts;
 use flock_store::{CloudFile, CloudFolder, Download, Store};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
-use std::fs::OpenOptions;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -201,9 +200,8 @@ fn download_and_read(
     scratch: &Path,
     stop: &AtomicBool,
 ) -> Result<Option<(ContentHashes, MediaFacts, u64)>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(scratch);
-    let mut file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(scratch).map_err(|e| e.to_string())?;
+    let mut file = crate::private_options().read(true).write(true).create_new(true).open(scratch).map_err(|e| e.to_string())?;
     if !store.cloud_download(folder, path, Download { file: &file, size, stop }).map_err(|e| e.to_string())? {
         return Ok(None);
     }

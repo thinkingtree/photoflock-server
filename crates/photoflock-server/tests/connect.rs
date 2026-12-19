@@ -73,8 +73,11 @@ fn the_key_is_made_published_and_kept_private_in_data() {
     assert_eq!(published.helper, HELPER);
     assert_eq!(keys.secret(&published.key_id), Some(published.secret));
     assert_eq!(keys.tick().unwrap(), None, "nothing to do until it's due");
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(f.data.join("connect-keys.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(f.data.join("connect-keys.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     // A restart keeps the key: devices that haven't synced since aren't turned away.
     let reopened = f.keys(true);
     assert_eq!(reopened.tick().unwrap(), None);
@@ -114,6 +117,7 @@ fn a_daily_rotation_keeps_the_key_before_for_the_grace_period() {
     assert_eq!(keys.state().previous_accepted_until, None);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_grace_starts_when_the_new_key_reaches_the_library() {
     use std::os::unix::fs::PermissionsExt;
@@ -352,7 +356,13 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     std::fs::write(photos.join("2024/clip.mov"), vec![7u8; 5000]).unwrap();
     std::fs::write(photos.join("notes.txt"), b"not a photo").unwrap();
     std::fs::write(temp.0.join("secret.jpg"), jpeg(10, 10)).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(temp.0.join("secret.jpg"), photos.join("link.jpg")).unwrap();
+    // Windows makes links only with Developer Mode or an administrator's rights.
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(temp.0.join("secret.jpg"), photos.join("link.jpg")).is_err() {
+        return;
+    }
 
     let mut helper = helper(&temp.0);
     let report = helper.pass().unwrap();

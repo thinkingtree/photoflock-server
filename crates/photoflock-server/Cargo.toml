@@ -25,6 +25,11 @@ uuid.workspace = true
 iroh = { workspace = true, features = ["portmapper"] }
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+if-addrs = "0.13"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Threading"] }
+windows-service.workspace = true
+
 [features]
 # Test hooks for the integration tests (the log code); never in the helper's build.
 test-support = []

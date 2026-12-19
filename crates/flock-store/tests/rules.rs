@@ -55,15 +55,57 @@ fn paths_never_leave_the_store() {
         assert!(matches!(store.write(path, b"x"), Err(StoreError::UnsafePath(_))), "{path}");
     }
     // A link planted in the folder (pointing at the photos, say) is never followed.
-    std::os::unix::fs::symlink(&outside.0, temp.0.join("index")).unwrap();
+    if !symlink_dir(&outside.0, &temp.0.join("index")) {
+        return; // Windows without the right to make links.
+    }
     assert!(matches!(store.write("index/x.rows", b"x"), Err(StoreError::UnsafePath(_))));
     assert!(matches!(store.remove("index/anything"), Err(StoreError::UnsafePath(_))));
     assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
     // And a store that is itself a link isn't opened.
     let link = std::env::temp_dir().join(format!("flock-link-{}", uuid::Uuid::new_v4()));
-    std::os::unix::fs::symlink(&outside.0, &link).unwrap();
+    assert!(symlink_dir(&outside.0, &link));
     assert!(LocalStore::open(&link).is_err());
-    fs::remove_file(link).unwrap();
+    let _ = fs::remove_file(&link).or_else(|_| fs::remove_dir(&link));
+}
+
+/// A symbolic link to a folder; false where the system won't make one (Windows without Developer Mode or an
+/// administrator's rights).
+fn symlink_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+/// A junction (which any user may make, unlike a symbolic link) planted in the folder is never followed either.
+#[cfg(windows)]
+#[test]
+fn junctions_are_never_followed() {
+    let temp = Temp::new();
+    let outside = Temp::new();
+    let store = store(&temp);
+    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(temp.0.join("index")).arg(&outside.0).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert!(matches!(store.write("index/x.rows", b"x"), Err(StoreError::UnsafePath(_))));
+    assert!(matches!(store.remove("index/anything"), Err(StoreError::UnsafePath(_))));
+    assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
+    let _ = fs::remove_dir(temp.0.join("index"));
+}
+
+/// On Windows a path from elsewhere never names a stream, a device or a name Win32 changes.
+#[cfg(windows)]
+#[test]
+fn windows_names_are_refused() {
+    let temp = Temp::new();
+    let store = store(&temp);
+    for path in ["a.json:stream", "NUL", "index/con.json", "a.", "a\\..\\..\\b", "C:/x"] {
+        assert!(matches!(store.write(path, b"x"), Err(StoreError::UnsafePath(_))), "{path}");
+    }
 }
 
 #[test]
@@ -306,6 +348,10 @@ fn the_helpers_device_file_never_takes_over_anothers() {
     assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Mac, "0.2", Some(&connection), NOW + 300).unwrap(), Recorded::Written);
     let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
     assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Mac));
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Windows, "0.2", Some(&connection), NOW + 360).unwrap(), Recorded::Written);
+    let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
+    assert_eq!(mine.value.get("helper").unwrap().get("kind").and_then(Json::as_str), Some("windows"));
+    assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Windows));
 }
 
 #[test]

@@ -58,6 +58,37 @@ impl Source for std::fs::File {
     }
 }
 
+/// Windows reads at an offset by moving the file's position (`seek_read`): it's put back after, so a reader of the same
+/// file from its start (hashing after the facts are read) starts where it was.
+#[cfg(windows)]
+impl Source for std::fs::File {
+    fn size(&self) -> u64 {
+        self.metadata().map(|m| m.len()).unwrap_or(0)
+    }
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        use std::io::Seek;
+        use std::os::windows::fs::FileExt;
+        let position = (&mut &*self).stream_position()?;
+        let mut buffer = vec![0u8; len];
+        let mut filled = 0;
+        let result = loop {
+            if filled >= len {
+                break Ok(());
+            }
+            match FileExt::seek_read(self, &mut buffer[filled..], offset + filled as u64) {
+                Ok(0) => break Ok(()),
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            }
+        };
+        (&mut &*self).seek(io::SeekFrom::Start(position))?;
+        result?;
+        buffer.truncate(filled);
+        Ok(buffer)
+    }
+}
+
 /// What a file's metadata says, as text and numbers before any rule is applied.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaFacts {
