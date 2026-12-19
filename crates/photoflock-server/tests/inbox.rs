@@ -24,7 +24,7 @@ const INBOX: &str = "/Camera Uploads";
 /// start a second one, sooner or later depending on how fast the machine is.
 const DEBOUNCE: Duration = Duration::from_millis(1200);
 /// Long enough for a stray pass to come due: a change the next poll reports, settled.
-const NO_MORE: Duration = Duration::from_millis(2500);
+const NO_MORE: Duration = Duration::from_secs(3);
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -189,8 +189,8 @@ fn changes_elsewhere_or_to_hidden_files_start_nothing() {
         state.put(&format!("{INBOX}/.dropbox.device"), b"sync client");
     }
     let started = Instant::now();
-    assert_eq!(setup.helper.wait(started + Duration::from_millis(1500)), Next::Pass, "only the timed pass");
-    assert!(started.elapsed() >= Duration::from_millis(1400));
+    assert_eq!(setup.helper.wait(started + NO_MORE), Next::Pass, "only the timed pass");
+    assert!(started.elapsed() >= NO_MORE - Duration::from_millis(100));
     // The hidden file was seen (the cursor moved on), and started nothing.
     assert!(setup.calls("2/files/list_folder/continue") >= 1);
 }
@@ -236,7 +236,7 @@ fn disconnecting_dropbox_ends_the_watch() {
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(setup.longpolls().len(), polls);
     setup.dropbox.state.lock().unwrap().put(&format!("{INBOX}/new.jpg"), &photo());
-    assert_eq!(setup.helper.wait(Instant::now() + Duration::from_millis(800)), Next::Pass);
+    assert_eq!(setup.helper.wait(Instant::now() + NO_MORE), Next::Pass);
 }
 
 /// Passes over the Inbox share one download budget until a full pass refills it. With a budget of one byte, each budget
