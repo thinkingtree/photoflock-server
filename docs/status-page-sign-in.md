@@ -31,18 +31,18 @@ The alternatives show why:
   helper's log at each start and again each time it's used. It's how the first browser signs in, before any app can
   connect (a Dropbox library has no apps until Dropbox is connected on this page), and the way back in when nothing
   else is at hand. Reading a container's log on a NAS takes the NAS's administrator.
-- **Another browser.** A signed-in browser can show a six-digit pairing code, good once for five minutes.
+- **Another browser.** A signed-in browser can show a six-digit sign-in code, good once for five minutes.
 
 Codes and tickets live only in memory. Wrong codes are counted per address and per kind: five rest that kind for a
 minute for that address only, so guessing from one address doesn't shut out a browser at another, and guessing
-pairing codes can't shut out the log code. Addresses count whole, not grouped by IPv6 /64 as remote access groups
+sign-in codes can't shut out the log code. Addresses count whole, not grouped by IPv6 /64 as remote access groups
 handshakes: on a LAN every host is in one /64. Behind something that shows every client as one address (a NAT, a
 proxy) they share one count. The addresses kept are bounded; when full, the one that guessed longest ago goes, a
 resting one only when all are resting.
 
-A rest per address alone would let someone with many addresses keep guessing a six-digit code, so a pairing code is
+A rest per address alone would let someone with many addresses keep guessing a six-digit code, so a sign-in code is
 also dropped after 40 wrong guesses from everyone together (odds of 1 in 25,000 at most). The cost: someone guessing
-from many addresses can keep dropping pairing codes, and the owner then signs in with the log code or an app's link
+from many addresses can keep dropping sign-in codes, and the owner then signs in with the log code or an app's link
 instead. The log code needs no such cap: at about 50 bits, it can't be guessed from any number of addresses.
 
 ## Sessions

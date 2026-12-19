@@ -835,7 +835,10 @@ fn a_library_on_the_servers_own_disks_is_served_with_its_photoflock() {
     assert_eq!(first.entries.len() + rest.entries.len(), page.entries.len());
     let data = |path: &str| client.get(&format!("{}?path={}", paths::folder(Folder::Library, paths::FolderRoute::Data), encode(path)), Some(&token));
     assert_eq!(data("settings/people.json").body, b"{}");
-    for refused in [connect_path(HELPER), ".tmp-xyz.photoflock-tmp".into(), "../2023/beach.jpg".into(), "/etc/hosts".into()] {
+    // The enrolment key under another spelling too: macOS and Windows open names ignoring case.
+    let shouted = connect_path(HELPER).to_uppercase();
+    let mixed = connect_path(HELPER).replace("connect.json", "Connect.JSON");
+    for refused in [connect_path(HELPER), shouted, mixed, ".tmp-xyz.photoflock-tmp".into(), "../2023/beach.jpg".into(), "/etc/hosts".into()] {
         assert_eq!(data(&refused).code, 404, "{refused}");
     }
     // Only for a device holding a token.

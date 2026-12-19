@@ -117,27 +117,53 @@ pub fn is_local(peer: Peer) -> bool {
 
 /// Whether a path in `.photoflock` may be served: no hidden name on the way (temporary files, locks), and never the
 /// enrolment key (`helpers/<id>/connect.json`), which would let a device that can't read the library enrol others.
+/// Compared ignoring case, as macOS and Windows open names; `data` checks the path the file opened as too.
 pub fn is_served_data(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let plain = parts.iter().all(|p| !p.is_empty() && !p.starts_with('.'));
-    let connect_key = matches!(parts.as_slice(), [helpers, _, "connect.json"] if *helpers == flock_protocol::HELPERS_FOLDER);
+    let connect_key = match parts.as_slice() {
+        [helpers, _, file] => helpers.eq_ignore_ascii_case(flock_protocol::HELPERS_FOLDER) && file.eq_ignore_ascii_case("connect.json"),
+        _ => false,
+    };
     plain && !connect_key
 }
 
+/// `path` (as `photos::path_of` gives an open file's) relative to `root`, `/`-separated; nil when it isn't inside.
+fn relative_inside(root: &Path, path: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = path.strip_prefix(root).ok()?.components().map(|c| c.as_os_str().to_str()).collect();
+    Some(parts?.join("/"))
+}
+
 /// The files in `.photoflock` that may be served, as they are now, in path order: plain files only, never through a
-/// link, and none the API won't serve (`is_served_data`).
+/// link, and none the API won't serve (`is_served_data`). Walked afresh for each page: `.photoflock` holds hundreds of
+/// files, not the photos' hundreds of thousands. A file or folder removed during the walk (the Macs rewrite index
+/// files) is left out, not an error.
 fn data_files(root: &Path) -> std::io::Result<Vec<DataEntry>> {
+    fn gone(e: &std::io::Error) -> bool {
+        e.kind() == std::io::ErrorKind::NotFound
+    }
     fn walk(folder: &Path, relative: &str, into: &mut Vec<DataEntry>) -> std::io::Result<()> {
         for entry in std::fs::read_dir(folder)? {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e),
+            };
             let Ok(name) = entry.file_name().into_string() else { continue };
             if name.starts_with('.') {
                 continue;
             }
             let path = if relative.is_empty() { name } else { format!("{relative}/{name}") };
-            let meta = std::fs::symlink_metadata(entry.path())?;
+            let meta = match std::fs::symlink_metadata(entry.path()) {
+                Ok(meta) => meta,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e),
+            };
             if meta.is_dir() {
-                walk(&entry.path(), &path, into)?;
+                match walk(&entry.path(), &path, into) {
+                    Err(e) if gone(&e) => {}
+                    other => other?,
+                }
             } else if meta.is_file() && is_served_data(&path) {
                 into.push(DataEntry { path, size: meta.len() as i64, modified_ns: photos::modified_ns(&meta) });
             }
@@ -370,6 +396,12 @@ impl Api {
             return not_found();
         }
         let Some(file) = photos::open_inside(root, path) else { return not_found() };
+        // The name it opened as, checked again: another spelling of a name the check refuses (`CONNEC~1.JSO`, a
+        // Windows short name) is still that file.
+        let opened = root.canonicalize().ok().zip(photos::path_of(&file)).and_then(|(root, path)| relative_inside(&root, &path));
+        if !opened.is_some_and(|path| is_served_data(&path)) {
+            return not_found();
+        }
         let Some((size, _)) = photos::stamp(&file) else { return not_found() };
         let content_type = if path.ends_with(".json") { "application/json" } else { "application/octet-stream" };
         Response { code: 200, content_type, headers: vec![], body: Body::File { file, start: 0, length: size as u64 } }

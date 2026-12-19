@@ -757,14 +757,14 @@ impl PairingCode {
 
     /// The code as text: `PAIRING_CODE_PREFIX` and its JSON in base64url, without padding.
     pub fn to_text(&self) -> String {
-        format!("{PAIRING_CODE_PREFIX}{}", crate::base64url::encode(self.to_json().to_compact().as_bytes()))
+        format!("{PAIRING_CODE_PREFIX}{}", flock_format::base64url::encode(self.to_json().to_compact().as_bytes()))
     }
 
     /// A code read back from its text, with any white space around or inside it (a code wrapped in a message) ignored.
     pub fn parse(text: &str) -> Result<PairingCode> {
         let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let body = text.strip_prefix(PAIRING_CODE_PREFIX).ok_or_else(|| ProtocolError("not a PhotoFlock pairing code".into()))?;
-        let json = crate::base64url::decode(body).ok_or_else(|| ProtocolError("a pairing code that's been cut short or changed".into()))?;
+        let json = flock_format::base64url::decode(body).ok_or_else(|| ProtocolError("a pairing code that's been cut short or changed".into()))?;
         PairingCode::from_json(&parse(&json)?)
     }
 

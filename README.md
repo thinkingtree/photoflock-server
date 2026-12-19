@@ -355,8 +355,8 @@ isn't enough: a browser signs in with proof of reading the library or the helper
 - **Another browser:** a signed-in browser's **Sign in another browser** shows a six-digit code, good once for five
   minutes.
 - Wrong codes are counted for each address: five wrong log codes rest log-code sign-in for a minute for that
-  address, and five wrong six-digit codes do the same for pairing codes, so guessing from one address doesn't shut out
-  a browser at another, and neither kind shuts out the other. A pairing code is also dropped after 40 wrong guesses
+  address, and five wrong six-digit codes do the same for sign-in codes, so guessing from one address doesn't shut out
+  a browser at another, and neither kind shuts out the other. A sign-in code is also dropped after 40 wrong guesses
   from everyone together, so someone guessing from many addresses can make you show a new one; the log code and an
   app's link still sign in.
 - A browser stays signed in until it signs out or **Sign out every browser**. Its session lives in the page's own
@@ -396,10 +396,16 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   the new key reaches the library: while publishing fails, the old key stays accepted. "Replace the connection key
   now" on the status page accepts the old one no longer.
 - **The trade-off.** Anyone who can open the library folder can view the Archive through the helper, from the LAN, a
-  VPN or, with remote access on, from anywhere. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses new
-  apps. The key is never logged, shown on the status page, or sent by the API. Anyone holding the key can also enrol
-  under another app's device ID and replace its token (that app then enrols again): accepted, since the key already
-  grants the same access.
+  VPN or, with remote access on, from anywhere. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses
+  apps enrolling with it. The key is never logged, shown on the status page, or sent by the API. Anyone holding the key
+  can also enrol under another app's device ID and replace its token (that app then enrols again): accepted, since the
+  key already grants the same access.
+- **Device pairing codes.** Any app the helper has let in can, on the home network, ask for a one-time key to show as
+  a pairing code (`POST /v1/pairing`), and the device that reads it is let in, from anywhere, even with
+  `PHOTOFLOCK_AUTO_CONNECT=off`: an app the helper trusts vouches for it. A key is good once, for 15 minutes, and a
+  restart forgets every one; one asked for by an app whose access is then removed stays good until it's used or
+  expires. Like the library key, a pairing key can enrol under another app's device ID and replace its token. To stop
+  new devices altogether, remove the apps you don't trust on the status page and leave automatic connection off.
 - **Ports and Bonjour on a Synology.** On Docker's bridge network, publish 8788 on the NAS's LAN address and set
   `PHOTOFLOCK_ADDRESSES` to that address and port (`docker-compose.yml`). For Bonjour, use `network_mode: host`
   instead of `ports:` (then the helper binds the NAS's own ports and finds its own addresses); DSM's own Bonjour

@@ -310,3 +310,29 @@ impl Keys {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[test]
+    fn a_pairing_key_works_once_until_it_expires() {
+        let now = Arc::new(AtomicI64::new(1_000));
+        let clock = now.clone();
+        let keys = PairingKeys::new(Arc::new(move || clock.load(Ordering::SeqCst)));
+        let first = keys.issue().unwrap();
+        assert!(PairingKeys::names(&first.key_id));
+        assert_eq!(keys.take(&first.key_id), Some(first.secret));
+        assert_eq!(keys.take(&first.key_id), None, "used once");
+
+        let late = keys.issue().unwrap();
+        now.fetch_add(PAIRING_LIFETIME, Ordering::SeqCst);
+        assert_eq!(keys.take(&late.key_id), None, "expired");
+
+        // Asking for more than are held drops the oldest.
+        let held: Vec<_> = (0..=PAIRING_HELD).map(|_| keys.issue().unwrap()).collect();
+        assert_eq!(keys.take(&held[0].key_id), None);
+        assert!(keys.take(&held[PAIRING_HELD].key_id).is_some());
+    }
+}

@@ -10,7 +10,6 @@
 //! (`Enrolled`). The secret itself never crosses the network. The helper replaces the secret daily and accepts the
 //! one before for a grace period, so a device whose copy of `connect.json` is a sync behind still enrols.
 
-pub mod base64url;
 pub mod frame;
 pub mod hmac;
 pub mod messages;

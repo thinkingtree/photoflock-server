@@ -802,7 +802,6 @@ mod tests {
 
     const GENERATE: Mode = Mode::Generate { edge: 2048, limit: None };
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn schema_2_keeps_its_rows_as_the_archives() {
         let f = Fixture::new("upgrade");
@@ -825,6 +824,7 @@ mod tests {
         assert_eq!(previews.db().query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_mac_makes_previews_of_what_the_helper_cant_decode() {
         let f = Fixture::new("system");

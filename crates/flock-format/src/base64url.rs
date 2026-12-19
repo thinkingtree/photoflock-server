@@ -1,4 +1,4 @@
-//! Base64url without padding (RFC 4648 §5), for pairing codes: text that survives a URL, a QR code and a message.
+//! Base64url without padding (RFC 4648 §5): text that survives a URL, a QR code and a message (pairing codes, PKCE).
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

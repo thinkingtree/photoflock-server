@@ -89,7 +89,7 @@ so:
   key from `connect.json` and enrols again under a new ID; replacing the key doesn't stop it either, since it reads
   the new one the same way. Revoking a token is for a device that has lost the library (a phone given away, a person
   removed from a shared folder): take away its access to the library first, then remove it and replace the key.
-- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses new apps; apps already connected keep working
+- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses apps enrolling with it (a device pairing code still lets one in); apps already connected keep working
   until removed on the status page. Approving apps one by one isn't built.
 - **A key holder can enrol under another app's device ID** and replace its token (that app then enrols again). This is
   accepted: the key already grants the same access.
@@ -110,7 +110,8 @@ find the helper's device file or its `connect.json`. A device that is enrolled h
 4. From then on it reads the library through the helper: the library folder's listing and originals, and the
    `.photoflock` files (`GET /v1/library/data-listing`, `GET /v1/library/data?path=`).
 
-A key that was used, expired or never made is answered `stale-key`. Asking for a key over remote access, or from a
+A key that was used, expired or never made is answered `stale-key`. Like the library key, a pairing key can enrol under
+a device ID already in use and replace that device's token. Asking for a key over remote access, or from a
 public address, is refused: a token copied off a phone shouldn't let anyone add devices from anywhere.
 
 ## What each app takes
