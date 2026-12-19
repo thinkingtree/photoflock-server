@@ -332,13 +332,13 @@ impl Helper {
         })
     }
 
-    /// The clock every time written is read from when it's written (fixed with `--now`, for tests).
     /// Whether this server runs beside the PhotoFlock Mac app, on the Mac's own disks: an Archive is matched by the
     /// Mac's record of it there, and digest records carry inodes for the app to check its files against.
     fn on_a_mac(&self) -> bool {
         cfg!(target_os = "macos") && self.config.device_kind == flock_format::library::HelperKind::Mac
     }
 
+    /// The clock every time written is read from when it's written (fixed with `--now`, for tests).
     pub fn clock(&self) -> Clock {
         clock_for(&self.config)
     }
