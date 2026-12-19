@@ -99,8 +99,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 cargo test --release --no-run --target x86_64-pc-windows-gnu    # compiles the tests; running them needs Windows
 ```
 
-On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC toolchain); the `Windows` workflow in
-`.github/workflows/windows.yml` runs them, started by hand.
+On Windows itself `cargo build` and `cargo test` work as anywhere (the MSVC toolchain); CI
+(`.github/workflows/ci.yml`) runs them on every push to main and every pull request.
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
