@@ -28,7 +28,7 @@ pub struct Config {
     pub data: PathBuf,
     /// The name Macs show for the helper.
     pub name: String,
-    /// What it runs on, as its device file says (`PHOTOFLOCK_DEVICE_KIND`): a NAS unless told otherwise.
+    /// What it runs on, as its device file says (`PHOTOFLOCK_DEVICE_KIND`): this system's kind unless told otherwise.
     pub device_kind: HelperKind,
     /// Seconds between passes; nil runs one pass and exits.
     pub interval: Option<u64>,
@@ -144,7 +144,7 @@ photoflock-server --health    (exits 0 when the status page answers on this mach
             --data %ProgramData%\\PhotoFlock\\Server, and settings are also read from settings.conf there.
 photoflock-server service install | uninstall | start | stop    (Windows: the PhotoFlock Server service; as administrator)
   Environment: PHOTOFLOCK_PHOTOS, PHOTOFLOCK_LIBRARY_FOLDER, PHOTOFLOCK_DATA (as --photos, --library and --data; ~/ is the
-                 home folder), PHOTOFLOCK_DEVICE_KIND (nas, or mac: what its device file says it runs on; this machine's by default),
+                 home folder), PHOTOFLOCK_DEVICE_KIND (nas, mac or windows: what its device file says it runs on; this machine's by default),
                PHOTOFLOCK_NAME, PHOTOFLOCK_INTERVAL, PHOTOFLOCK_STATUS (an address, or \"off\"),
                PHOTOFLOCK_STATUS_HOSTS (names the page answers to besides addresses and .local names), TZ (dates' zone when the library names none),
                PHOTOFLOCK_API (the HTTPS API's address, default 0.0.0.0:8788, or \"off\"),
@@ -272,7 +272,7 @@ impl Config {
         let env = |key: &str| environment(key).filter(|v| !v.is_empty()).or_else(|| file.get(key).filter(|v| !v.is_empty()).cloned());
         let device_kind = match env("PHOTOFLOCK_DEVICE_KIND") {
             None => crate::platform::default_kind(),
-            Some(kind) => HelperKind::parse(&kind.to_ascii_lowercase()).ok_or(format!("PHOTOFLOCK_DEVICE_KIND {kind}: nas or mac"))?,
+            Some(kind) => HelperKind::parse(&kind.to_ascii_lowercase()).ok_or(format!("PHOTOFLOCK_DEVICE_KIND {kind}: nas, mac or windows"))?,
         };
         let library_folder = env("PHOTOFLOCK_LIBRARY_FOLDER").map(|f| expand_home(&f));
         let mut config = Config {
@@ -297,6 +297,7 @@ impl Config {
             name: env("PHOTOFLOCK_NAME").unwrap_or_else(|| match device_kind {
                 HelperKind::Nas => "NAS".into(),
                 HelperKind::Mac => "Mac".into(),
+                HelperKind::Windows => "PC".into(),
             }),
             interval: Some(
                 env("PHOTOFLOCK_INTERVAL").map(|v| v.parse().map_err(|_| "PHOTOFLOCK_INTERVAL: not a number")).transpose()?.unwrap_or(3600),
@@ -327,7 +328,7 @@ impl Config {
             thumbnails: switch("PHOTOFLOCK_THUMBNAILS", env("PHOTOFLOCK_THUMBNAILS"), true)?,
             // Where the system makes pictures there are no NAS thumbnails to reuse: previews are made unless told otherwise.
             previews: crate::previews::Mode::parse(
-                env("PHOTOFLOCK_PREVIEWS").or(crate::platform::MAKES_PICTURES.then(|| "generate".into())).as_deref(),
+                env("PHOTOFLOCK_PREVIEWS").or(crate::platform::GENERATES_PREVIEWS.then(|| "generate".into())).as_deref(),
                 env("PHOTOFLOCK_PREVIEW_SIZE").as_deref(),
                 env("PHOTOFLOCK_PREVIEW_LIMIT_GB").as_deref(),
             )?,
@@ -588,12 +589,14 @@ mod tests {
     fn the_platform_decides_the_defaults() {
         let config = parse(&[], &[]).unwrap();
         assert_eq!(config.device_kind, crate::platform::default_kind());
-        let previews = if crate::platform::MAKES_PICTURES { "generate" } else { "reuse" };
+        let previews = if crate::platform::GENERATES_PREVIEWS { "generate" } else { "reuse" };
         assert_eq!(config.previews.as_str(), previews);
         let nas = parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "nas")]).unwrap();
         assert_eq!((nas.device_kind, nas.name.as_str()), (HelperKind::Nas, "NAS"));
         let mac = parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "MAC")]).unwrap();
         assert_eq!((mac.device_kind, mac.name.as_str()), (HelperKind::Mac, "Mac"));
+        let windows = parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "windows")]).unwrap();
+        assert_eq!((windows.device_kind, windows.name.as_str()), (HelperKind::Windows, "PC"));
     }
 
     #[test]

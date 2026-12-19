@@ -2,9 +2,11 @@
 //! default, whether it makes pictures with the system's own frameworks, and whether a folder is on its own disks. A NAS
 //! (Linux, in a container) has none of the extras; a Mac has all of them. Another system adds its arm to each.
 
+#[cfg(target_os = "macos")]
 use crate::photos::{self, WHOLE_READ_LIMIT};
 use crate::thumbs::Wanted;
 use flock_format::library::HelperKind;
+#[cfg(target_os = "macos")]
 use flock_media::thumbnail;
 use std::path::Path;
 
@@ -12,10 +14,17 @@ use std::path::Path;
 pub fn default_kind() -> HelperKind {
     if cfg!(target_os = "macos") {
         HelperKind::Mac
+    } else if cfg!(windows) {
+        HelperKind::Windows
     } else {
         HelperKind::Nas
     }
 }
+
+/// Whether previews are made (`generate`) unless `PHOTOFLOCK_PREVIEWS` says otherwise: wherever there are no NAS
+/// thumbnails to reuse, a Mac (which makes pictures with its frameworks) and Windows (which makes them from JPEGs and
+/// TIFF-based RAWs only, so far).
+pub const GENERATES_PREVIEWS: bool = MAKES_PICTURES || cfg!(windows);
 
 /// Whether this build makes pictures with the system's frameworks ([`picture`]): only on a Mac. Where it does, there
 /// are no NAS thumbnails to reuse, so previews are made by default.

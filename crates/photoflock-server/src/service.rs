@@ -264,11 +264,8 @@ const SETTINGS_TEMPLATE: &str = "# PhotoFlock Server's settings: KEY=value, one 
 # status page, http://localhost:8787/
 #PHOTOFLOCK_LIBRARY_FOLDER=C:\\Users\\you\\Dropbox\\Photos\\.photoflock
 
-# The name devices show for this server.
-#PHOTOFLOCK_NAME=PC
-
-# Previews made and kept here: there are no NAS thumbnails to reuse.
-PHOTOFLOCK_PREVIEWS=generate
+# The name devices show for this server (PC unless set).
+#PHOTOFLOCK_NAME=Study PC
 
 # Every other setting of `photoflock-server --help` works here too, such as:
 #PHOTOFLOCK_INTERVAL=3600

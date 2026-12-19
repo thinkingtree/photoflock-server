@@ -218,7 +218,7 @@ whose samples its own folder holds, and publishes under the ID the Macs agreed o
 
 | `helper` key | Type | Meaning |
 |---|---|---|
-| `kind` | string | What the helper runs on: `nas` (a NAS, in a container) or `mac` (a Mac). Readers take a kind they don't know as any helper; more kinds may follow. |
+| `kind` | string | What the helper runs on: `nas` (a NAS, in a container), `mac` (a Mac) or `windows` (a Windows PC). Readers take a kind they don't know as any helper; more kinds may follow. |
 | `version` | string | The helper's version. |
 | `connection` | object, optional | How devices reach the helper's API. Never holds a secret. |
 

@@ -250,6 +250,16 @@ fn full_pass(helper: &mut Helper) -> Option<Instant> {
                     .unwrap_or_else(|| "-".into()),
                 report.note.as_ref().map(|n| format!("; {n}")).unwrap_or_default()
             ));
+            // Windows makes pictures only from JPEGs and TIFF-based RAWs so far: said, so "with none" is explained.
+            if cfg!(windows) {
+                let thumbnails = report.thumbnails.as_ref().map_or(0, |t| t.missing);
+                let previews = report.previews.as_ref().map_or(0, |p| p.missing);
+                if thumbnails + previews > 0 {
+                    log(&format!(
+                        "{thumbnails} thumbnails and {previews} previews weren't made: on Windows they're made only from JPEGs and TIFF-based RAWs; HEIC, PNG, CR3 and videos get none yet"
+                    ));
+                }
+            }
             if let Some(library) = &report.library {
                 log(&format!(
                     "library: {} {} files ({} read), {} photos indexed from it, {} through Dropbox ({} downloaded), {} not read yet; facts {}; browse index {}{}",

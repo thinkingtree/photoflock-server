@@ -167,11 +167,25 @@ pub fn path_of(file: &File) -> Option<PathBuf> {
 
 /// Whether `path` is now the file open as `file` (the same device and inode): a path read from an open file can be
 /// swapped for another before it's opened again by name.
+#[cfg(unix)]
 pub fn same_file(file: &File, path: &Path) -> bool {
     match (file.metadata(), fs::symlink_metadata(path)) {
         (Ok(open), Ok(named)) => named.is_file() && open.dev() == named.dev() && open.ino() == named.ino(),
         _ => false,
     }
+}
+
+/// Whether `path` is now the file open as `file` (the same volume and file index), never through a link.
+#[cfg(windows)]
+pub fn same_file(file: &File, path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+    let Ok(named) =
+        fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path)
+    else {
+        return false;
+    };
+    named.metadata().is_ok_and(|m| m.is_file()) && file_id(file).is_some() && file_id(file) == file_id(&named)
 }
 
 /// Opens `relative` inside `root` for serving: a plain relative path (no `..`, `.` or empty parts), a plain file,

@@ -176,7 +176,10 @@ login agent runs only while you're signed in: after a restart with FileVault on,
 
 ## On Windows
 
-The same server runs on Windows, as a service started with Windows, or in a console to try it.
+The same server runs on Windows, as a service started with Windows, or in a console to try it. There it says
+`"kind": "windows"` in its device file (so the apps can name it as a PC; `PHOTOFLOCK_DEVICE_KIND` says otherwise), is
+named `PC` unless `PHOTOFLOCK_NAME` says, and makes previews by default (`generate`: there are no NAS thumbnails to
+reuse).
 
 **Build.** On a Windows PC with Rust (`rustup`, the default MSVC toolchain): `cargo build --release`, which makes
 `target\release\photoflock-server.exe`. Copy it to `C:\Program Files\PhotoFlock\`: the service runs it from where it
@@ -202,11 +205,10 @@ is where they go; a variable set in the environment still wins. The console read
 
 ```
 PHOTOFLOCK_PHOTOS=D:\Photos
-PHOTOFLOCK_NAME=PC
-PHOTOFLOCK_PREVIEWS=generate
+PHOTOFLOCK_NAME=Study PC
 ```
 
-(`generate`: there are no NAS thumbnails to reuse), and either `PHOTOFLOCK_LIBRARY_FOLDER` (a `.photoflock` synced to this PC) or nothing, to connect Dropbox on the status
+and either `PHOTOFLOCK_LIBRARY_FOLDER` (a `.photoflock` synced to this PC) or nothing, to connect Dropbox on the status
 page. Then `service stop` and `service start` to read it again. The service's log is `photoflock-server.log` beside it
 (moved to `.old` past 10 MB).
 
@@ -242,7 +244,8 @@ needs an administrator's terminal (or `--data` another folder, which should be p
 uses a data folder: stop the service before running it in a console.
 
 **Not yet on Windows.** Thumbnails and previews of HEIC, PNG, CR3 and videos (a NAS uses Synology Photos', a Mac its
-own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as having none. A drive's
+own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as having none, and each pass's log says
+how many. A drive's
 `$RECYCLE.BIN`, `System Volume Information` and other hidden system entries are never read.
 
 ## Settings
@@ -261,7 +264,7 @@ own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as h
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | `PHOTOFLOCK_DATA` | `/data` (on Windows `%ProgramData%\PhotoFlock\Server`) |
 | `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` (`Mac` on a Mac) |
-| | `PHOTOFLOCK_DEVICE_KIND` | `nas` (`mac` on a Mac): what the device file says it runs on |
+| | `PHOTOFLOCK_DEVICE_KIND` | `nas` (`mac` on a Mac, `windows` on Windows): what the device file says it runs on |
 | `--interval SECONDS` / `--once` | `PHOTOFLOCK_INTERVAL` | `3600` |
 | | `TZ` | dates' zone when `collection.json` names none (else UTC) |
 | `--status ADDR:PORT` / `--no-status` | `PHOTOFLOCK_STATUS` (`off` turns it off) | `0.0.0.0:8787` |
@@ -273,7 +276,7 @@ own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as h
 | | `PHOTOFLOCK_KEY_GRACE` | `3600`: seconds the key before a replacement is still accepted |
 | | `PHOTOFLOCK_BONJOUR` | `on`: advertise `_photoflock._tcp` (reaches the LAN only with host networking) |
 | | `PHOTOFLOCK_THUMBNAILS` | `on`: make grid thumbnails each pass |
-| | `PHOTOFLOCK_PREVIEWS` | `reuse` (`generate` on a Mac): `reuse` serves the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
+| | `PHOTOFLOCK_PREVIEWS` | `reuse` (`generate` on a Mac and on Windows): `reuse` serves the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
 | | `PHOTOFLOCK_PREVIEW_SIZE` | `2048`: with `generate`, the previews' long edge in pixels (512 to 4096; never larger than the photo) |
 | | `PHOTOFLOCK_PREVIEW_LIMIT_GB` | unset (no limit): with `generate`, the most gigabytes of previews kept |
 | | `PHOTOFLOCK_REMOTE` | `off`: `on` serves the API over iroh for apps away from home ([docs/remote-access.md](docs/remote-access.md)) |

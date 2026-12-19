@@ -348,6 +348,10 @@ fn the_helpers_device_file_never_takes_over_anothers() {
     assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Mac, "0.2", Some(&connection), NOW + 300).unwrap(), Recorded::Written);
     let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
     assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Mac));
+    assert_eq!(devices::record_self(&store, "nas", "NAS", HelperKind::Windows, "0.2", Some(&connection), NOW + 360).unwrap(), Recorded::Written);
+    let mine = Envelope::decode(&store.data("devices/nas.json").unwrap().unwrap()).unwrap();
+    assert_eq!(mine.value.get("helper").unwrap().get("kind").and_then(Json::as_str), Some("windows"));
+    assert_eq!(HelperKind::of_device(&mine), Some(HelperKind::Windows));
 }
 
 #[test]

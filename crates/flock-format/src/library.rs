@@ -178,6 +178,8 @@ pub enum HelperKind {
     Nas,
     /// A Mac, as a login agent of the Mac app (or built and run by hand).
     Mac,
+    /// A Windows PC, as a service (or run in a console).
+    Windows,
 }
 
 impl HelperKind {
@@ -185,6 +187,7 @@ impl HelperKind {
         match self {
             HelperKind::Nas => "nas",
             HelperKind::Mac => "mac",
+            HelperKind::Windows => "windows",
         }
     }
 
@@ -192,6 +195,7 @@ impl HelperKind {
         match text {
             "nas" => Some(HelperKind::Nas),
             "mac" => Some(HelperKind::Mac),
+            "windows" => Some(HelperKind::Windows),
             _ => None,
         }
     }
