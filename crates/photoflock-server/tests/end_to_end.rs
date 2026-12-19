@@ -66,11 +66,14 @@ fn copy(from: &Path, to: &Path, modified: Option<u64>) {
     }
 }
 
-/// Fails unless every path is a format path: `/`-separated, never a `\`. A path the helper built with the system's
-/// separator would show here on Windows as `a\b`, and on Unix as a file named `a\b`.
+/// Fails unless every path is a format path: `/`-separated (one leading `/` allowed, as Dropbox paths have), no empty
+/// name, never a `\`. Given the paths the helper sent Dropbox, as they were sent, this shows a path built with the
+/// system's separator on Windows. On a mounted library `tree()` rebuilds the paths from the files' names, so there it
+/// shows only a `\` written into a file's name.
 fn assert_format_paths<'a>(paths: impl IntoIterator<Item = &'a String>) {
     for path in paths {
-        assert!(!path.contains('\\') && !path.split('/').any(str::is_empty), "not a format path: {path:?}");
+        let names = path.strip_prefix('/').unwrap_or(path);
+        assert!(!names.contains('\\') && !names.split('/').any(str::is_empty), "not a format path: {path:?}");
     }
 }
 
@@ -470,7 +473,7 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
         .values()
         .filter_map(|f| Some((f.display.strip_prefix("/Photos/.photoflock/")?.to_string(), f.data.clone())))
         .collect();
-    assert_format_paths(made.keys());
+    assert_format_paths(dropbox.state.lock().unwrap().files.values().map(|f| &f.display));
     let stored = tree(&conformance().join("rust-output/.photoflock"));
     assert_eq!(made.keys().collect::<Vec<_>>(), stored.keys().collect::<Vec<_>>());
     for (path, data) in &made {
@@ -605,7 +608,7 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
         .values()
         .filter_map(|f| Some((f.display.strip_prefix("/Photos/.photoflock/")?.to_string(), f.data.clone())))
         .collect();
-    assert_format_paths(made.keys());
+    assert_format_paths(dropbox.state.lock().unwrap().files.values().map(|f| &f.display));
     // The base layer: a library's, only photos read from bytes Dropbox holds.
     let base = format!("index/{LIBRARY}.base/");
     let manifest = flock_format::manifest::Manifest::decode(&made[&format!("{base}manifest.json")]).unwrap();
@@ -737,7 +740,7 @@ fn photos_no_nas_folder_holds_are_read_through_dropbox_once() {
         .values()
         .filter_map(|f| Some((f.display.strip_prefix("/Photos/.photoflock/")?.to_string(), f.data.clone())))
         .collect();
-    assert_format_paths(made.keys());
+    assert_format_paths(dropbox.state.lock().unwrap().files.values().map(|f| &f.display));
     let rows = |base: &str| -> (BTreeMap<String, String>, BTreeMap<String, flock_format::browse_index::Row>) {
         let manifest = flock_format::manifest::Manifest::decode(&made[&format!("{base}manifest.json")]).unwrap();
         let rows = manifest
