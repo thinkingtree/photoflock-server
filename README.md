@@ -212,8 +212,8 @@ and either `PHOTOFLOCK_LIBRARY_FOLDER` (a `.photoflock` synced to this PC) or no
 page. Then `service stop` and `service start` to read it again. The service's log is `photoflock-server.log` beside it
 (moved to `.old` past 10 MB).
 
-**Which account, and NAS shares.** The service's account may read only what it's given. Give it the photo folder to
-read, and the library's `.photoflock` folder (when it's a folder) to change, as administrator:
+**Which account.** The service's account may read only what it's given. Give it the photo folder to read, and the
+library's `.photoflock` folder (when it's a folder) to change, as administrator:
 
 ```
 icacls "D:\Photos" /grant "NT SERVICE\PhotoFlockServer:(OI)(CI)RX"
@@ -224,16 +224,9 @@ icacls "C:\Users\you\Dropbox\Photos" /grant "NT SERVICE\PhotoFlockServer:(OI)(CI
 The last is the library's own photos, the folder holding `.photoflock`, which are indexed too unless
 `PHOTOFLOCK_LIBRARY_PHOTOS=off`.
 
-That account reaches other machines as the computer itself, which a NAS doesn't let in. For photos on a NAS share
-(one whose NAS doesn't run its own PhotoFlock server):
-
-- name the share by its UNC path, `PHOTOFLOCK_PHOTOS=\\nas\photo`: drive letters mapped at sign-in (`Z:`) belong to
-  the signed-in user and a service never sees them;
-- in Services, open PhotoFlock Server → Log On → This account, and give an account the NAS lets read the share (a
-  local account with the same name and password as the NAS user works on a home network);
-- give that account the data folder, as administrator:
-  `icacls "C:\ProgramData\PhotoFlock\Server" /grant "PCNAME\photoflock:(OI)(CI)M"`, and again after installing
-  the service again, which gives the folder back to the service's own account only.
+**Only this PC's own disks.** As on a Mac, a photo folder (or the library's photos) on a network share is refused: a
+UNC path (`\\nas\photo`) or a network drive (`Z:`); the NAS's own server serves those. An external disk counts as
+this PC's.
 
 The server only ever reads the photo folder. Paths in the library stay `/`-separated as on every other server, so a
 library written on Windows reads the same everywhere.

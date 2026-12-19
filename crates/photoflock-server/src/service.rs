@@ -21,7 +21,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 
 const NAME: &str = "PhotoFlockServer";
 /// The service's own account (a virtual account Windows makes for it): no password, no rights beyond what it's
-/// given. It reaches other machines as the computer, so a NAS share needs another account (see the README).
+/// given.
 const ACCOUNT: &str = r"NT SERVICE\PhotoFlockServer";
 const DISPLAY_NAME: &str = "PhotoFlock Server";
 const DESCRIPTION: &str = "Indexes a photo folder for PhotoFlock and serves it to the household's devices.";
@@ -171,7 +171,6 @@ fn install() -> Result<String, String> {
         executable_path: program.clone(),
         launch_arguments: vec!["service".into(), "run".into()],
         dependencies: vec![],
-        // To read a NAS share, the service's Log On account is changed to one with access to it.
         account_name: Some(ACCOUNT.into()),
         account_password: None,
     };
@@ -237,7 +236,7 @@ fn prepare_data(data: &Path) -> Result<String, String> {
     // A settings file found there may be anyone's from before the folder was limited: it's set aside, not used.
     let settings = data.join("settings.conf");
     let mut note = format!(
-        "Data folder: {} (the service's, the system's and administrators' only; an account given it before, for a NAS share, must be given it again).",
+        "Data folder: {} (the service's, the system's and administrators' only; another account given it before must be given it again).",
         data.display()
     );
     if settings.exists() {
@@ -263,8 +262,8 @@ const SETTINGS_TEMPLATE: &str = "# PhotoFlock Server's settings: KEY=value, one 
 # A setting in the environment wins over this file. They take effect when the service starts again:
 #   photoflock-server service stop, then photoflock-server service start (as administrator).
 
-# The photo folder, read and never written. A NAS share is named by its UNC path (\\\\nas\\photo): a service doesn't
-# see drive letters mapped at sign-in. Its account must be able to read the share (see the docs).
+# The photo folder, read and never written: on this PC's own disks (a network share is its NAS's server's to serve).
+# The service's account must be able to read it (see the docs).
 #PHOTOFLOCK_PHOTOS=D:\\Photos
 
 # The library's .photoflock folder on this PC (a Dropbox folder synced here, say). Unset: connect Dropbox on the
