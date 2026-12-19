@@ -17,6 +17,7 @@ pub mod library;
 pub mod owner;
 pub mod pairing;
 pub mod photos;
+pub mod platform;
 pub mod previews;
 pub mod publish;
 pub mod remote;

@@ -103,7 +103,9 @@ Each value describes where the folder is:
 | `provider` | string, cloud only | The cloud service's name: `Dropbox`, `OneDrive`, `iCloud Drive`, `Google Drive`, `Synology Drive`. |
 | `samples` | array, optional | Up to 5 files inside the folder, so another device can tell whether a folder it sees is the same. |
 
-A `local` folder is written as `{"kind": "local", "path": ""}` with no samples: no other device can reach it.
+A `local` folder is written as `{"kind": "local", "path": ""}`, with samples like any other: no other Mac can reach it,
+but a helper running on the same Mac (`helper.kind` `mac`) finds the Archive it serves by them. Files written before
+helpers ran on Macs have no samples for a `local` folder.
 
 Each sample is `{"path": string, "size": integer, "sha256"?: string}`: a path relative to the folder, the file's size
 in bytes, and its SHA-256 in lowercase hex when the Mac knew it. The Mac picks up to 5 top-level entries spread

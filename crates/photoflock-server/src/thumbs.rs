@@ -5,7 +5,7 @@
 //! - **A JPEG or a TIFF-based RAW** (CR2, NEF, ARW, RW2, DNG…): an embedded preview of the right size, else the largest
 //!   embedded JPEG or the JPEG itself decoded at a reduced DCT scale and made 384 px on its long edge.
 //! - **Anything else** (HEIC, PNG, CR3, videos), and anything the above fails on: on a Mac, a picture made by its own
-//!   frameworks (ImageIO, AVFoundation: [`system_picture`]); elsewhere Synology Photos' own thumbnail in `@eaDir`, but
+//!   frameworks (ImageIO, AVFoundation: `platform::picture`); elsewhere Synology Photos' own thumbnail in `@eaDir`, but
 //!   only when it's newer than the file, so a replaced photo never shows its old picture.
 //!
 //! Every thumbnail is sent upright: one cut from the file is turned by the photo's orientation (a RAW's sidecar's when
@@ -232,55 +232,13 @@ fn make_one(root: &Path, wanted: &Wanted) -> Outcome {
         None => None,
     };
     // On a Mac, its own frameworks: made upright, so turned by the photo's orientation.
-    let made = made.or_else(|| system_picture(&file, wanted, GRID_EDGE, QUALITY).map(|(t, _, _)| (t, "system", wanted.orientation)));
+    let made = made.or_else(|| crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY).map(|p| (p.jpeg, "system", wanted.orientation)));
     // Synology Photos makes its thumbnails upright.
     let made = made.or_else(|| synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0)));
     match made {
         _ if !wanted.is_as_read(&file) => Outcome::Changed,
         Some((jpeg, source, orientation)) => Outcome::Made(jpeg, source, orientation),
         None => Outcome::None,
-    }
-}
-
-/// Whether this build makes pictures with the system's frameworks ([`system_picture`]): only on a Mac.
-pub const SYSTEM_PICTURES: bool = cfg!(target_os = "macos");
-
-/// A picture of `wanted` (open as `file`) made by the Mac's own frameworks (`flock_media::system`): ImageIO from the
-/// open file's bytes, AVFoundation from a video at the path the open file resolves to (so never through a link). Made
-/// upright by the file's own orientation, and a RAW whose sidecar turns it otherwise is turned by the difference; at
-/// most `long_edge` on its long edge, with its size. Nil on other systems, and for what the frameworks can't read.
-pub fn system_picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8) -> Option<(Vec<u8>, u32, u32)> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::io::Read;
-        let picture = match wanted.kind {
-            MediaKind::Video => flock_media::system::video(&photos::path_of(file)?, long_edge, quality)?,
-            _ => {
-                let mut data = Vec::new();
-                let mut reader = file.try_clone().ok()?;
-                std::io::Seek::rewind(&mut reader).ok()?;
-                reader.take(WHOLE_READ_LIMIT + 1).read_to_end(&mut data).ok()?;
-                if data.len() as u64 > WHOLE_READ_LIMIT {
-                    return None;
-                }
-                flock_media::system::image(&data, long_edge, quality)?
-            }
-        };
-        let turn = match wanted.kind {
-            MediaKind::Raw => flock_media::read(file).orientation.map_or(1, |own| thumbnail::relative_orientation(own, wanted.orientation)),
-            _ => 1,
-        };
-        if turn == 1 {
-            return Some((picture.jpeg, picture.width, picture.height));
-        }
-        let jpeg = thumbnail::upright(&picture.jpeg, turn, quality)?;
-        let (width, height) = thumbnail::jpeg_size(&jpeg)?;
-        Some((jpeg, width, height))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (file, wanted, long_edge, quality);
-        None
     }
 }
 

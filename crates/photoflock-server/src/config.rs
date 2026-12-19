@@ -141,7 +141,7 @@ photoflock-server --health    (exits 0 when the status page answers on this mach
   Defaults: --photos /photos --library /library/.photoflock --data /data --name \"NAS\" --interval 3600
             --status 0.0.0.0:8787 --api 0.0.0.0:8788.
   Environment: PHOTOFLOCK_PHOTOS, PHOTOFLOCK_LIBRARY_FOLDER, PHOTOFLOCK_DATA (as --photos, --library and --data; ~/ is the
-                 home folder), PHOTOFLOCK_DEVICE_KIND (nas, the default, or mac: what its device file says it runs on),
+                 home folder), PHOTOFLOCK_DEVICE_KIND (nas, or mac: what its device file says it runs on; this machine's by default),
                PHOTOFLOCK_NAME, PHOTOFLOCK_INTERVAL, PHOTOFLOCK_STATUS (an address, or \"off\"),
                PHOTOFLOCK_STATUS_HOSTS (names the page answers to besides addresses and .local names), TZ (dates' zone when the library names none),
                PHOTOFLOCK_API (the HTTPS API's address, default 0.0.0.0:8788, or \"off\"),
@@ -166,9 +166,10 @@ photoflock-server --health    (exits 0 when the status page answers on this mach
                PHOTOFLOCK_REMOTE_PORT (the UDP port, default 8789; 0 for any),
                PHOTOFLOCK_REMOTE_PORTMAP (on/off, default off: ask the router to forward that port; host networking only).";
 
-/// A settings file (`--config FILE` or `PHOTOFLOCK_CONFIG`): `KEY=value` lines with the environment's names, `#`
-/// comments and blank lines skipped. The Mac app writes one for its login agent, whose environment is fixed in the
-/// app's bundle. A variable set in the environment wins over the file's.
+/// A settings file (`--config FILE` or `PHOTOFLOCK_CONFIG`): `KEY=value` lines with the environment's names
+/// (`PHOTOFLOCK_…` or `TZ`), a value in one pair of matching quotes taken without them, `#` comments and blank lines
+/// skipped. The Mac app writes one for its login agent, whose environment is fixed in the app's bundle. A variable set
+/// in the environment wins over the file's.
 pub fn read_settings_file(path: &Path) -> Result<HashMap<String, String>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("settings file {}: {e}", path.display()))?;
     let mut settings = HashMap::new();
@@ -177,13 +178,21 @@ pub fn read_settings_file(path: &Path) -> Result<HashMap<String, String>, String
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, value) = line.split_once('=').ok_or(format!("settings file {} line {}: not KEY=value", path.display(), number + 1))?;
-        settings.insert(key.trim().to_string(), value.trim().to_string());
+        let at = || format!("settings file {} line {}", path.display(), number + 1);
+        let (key, value) = line.split_once('=').ok_or_else(|| format!("{}: not KEY=value", at()))?;
+        let key = key.trim();
+        if !(key.starts_with("PHOTOFLOCK_") || key == "TZ") {
+            return Err(format!("{}: {key} is not a setting (PHOTOFLOCK_… or TZ)", at()));
+        }
+        let value = value.trim();
+        let unquoted = ['"', '\''].iter().find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(value);
+        settings.insert(key.to_string(), unquoted.to_string());
     }
     Ok(settings)
 }
 
-/// `path` with a leading `~/` made the home folder (`HOME`): a login agent's arguments and settings can't name it.
+/// `path` with a leading `~/` made the home folder (`HOME`): launchd passes a login agent's arguments as written, and a
+/// settings file has no shell to expand it.
 pub fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
@@ -191,18 +200,46 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// The flags that take a value: the next argument is that value, never a flag.
+const VALUE_FLAGS: &[&str] = &[
+    "--config",
+    "--photos",
+    "--library",
+    "--library-photos",
+    "--other-folders",
+    "--dropbox-read-gb",
+    "--data",
+    "--name",
+    "--interval",
+    "--now",
+    "--device-id",
+    "--status",
+    "--api",
+];
+
 impl Config {
     pub fn from_args(args: impl Iterator<Item = String>) -> Result<Config, String> {
+        Config::from_args_and(args, &|key| std::env::var(key).ok())
+    }
+
+    /// As `from_args`, reading the environment through `environment` (tests give their own).
+    pub fn from_args_and(args: impl Iterator<Item = String>, environment: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
         let args: Vec<String> = args.collect();
-        // The settings file first, so every setting below reads the environment, then the file.
-        let file = match args.iter().position(|a| a == "--config") {
-            Some(i) => Some(args.get(i + 1).ok_or("--config needs a value")?.clone()),
-            None => std::env::var("PHOTOFLOCK_CONFIG").ok().filter(|v| !v.is_empty()),
-        };
+        // The settings file first, so every setting below reads the environment, then the file. Found as a flag, not
+        // as another flag's value.
+        let mut file = None;
+        let mut index = 0;
+        while index < args.len() {
+            if args[index] == "--config" {
+                file = Some(args.get(index + 1).ok_or("--config needs a value")?.clone());
+            }
+            index += if VALUE_FLAGS.contains(&args[index].as_str()) { 2 } else { 1 };
+        }
+        let file = file.or_else(|| environment("PHOTOFLOCK_CONFIG").filter(|v| !v.is_empty()));
         let file = file.map(|f| read_settings_file(&expand_home(&f))).transpose()?.unwrap_or_default();
-        let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty()).or_else(|| file.get(key).filter(|v| !v.is_empty()).cloned());
+        let env = |key: &str| environment(key).filter(|v| !v.is_empty()).or_else(|| file.get(key).filter(|v| !v.is_empty()).cloned());
         let device_kind = match env("PHOTOFLOCK_DEVICE_KIND") {
-            None => HelperKind::Nas,
+            None => crate::platform::default_kind(),
             Some(kind) => HelperKind::parse(&kind.to_ascii_lowercase()).ok_or(format!("PHOTOFLOCK_DEVICE_KIND {kind}: nas or mac"))?,
         };
         let library_folder = env("PHOTOFLOCK_LIBRARY_FOLDER").map(|f| expand_home(&f));
@@ -214,7 +251,7 @@ impl Config {
             library_photos_setting: match env("PHOTOFLOCK_LIBRARY_PHOTOS").as_deref() {
                 None | Some("" | "auto") => LibraryPhotos::Auto,
                 Some("off") => LibraryPhotos::Off,
-                Some(path) => LibraryPhotos::At(path.into()),
+                Some(path) => LibraryPhotos::At(expand_home(path)),
             },
             other_folders: match env("PHOTOFLOCK_OTHER_FOLDERS").as_deref() {
                 Some("off") => vec![],
@@ -224,7 +261,10 @@ impl Config {
             watch_inbox: switch("PHOTOFLOCK_WATCH_INBOX", env("PHOTOFLOCK_WATCH_INBOX"), true)?,
             dropbox_read_bytes: gigabytes("PHOTOFLOCK_DROPBOX_READ_GB", env("PHOTOFLOCK_DROPBOX_READ_GB").as_deref())?,
             data: env("PHOTOFLOCK_DATA").map_or("/data".into(), |f| expand_home(&f)),
-            name: env("PHOTOFLOCK_NAME").unwrap_or_else(|| "NAS".into()),
+            name: env("PHOTOFLOCK_NAME").unwrap_or_else(|| match device_kind {
+                HelperKind::Nas => "NAS".into(),
+                HelperKind::Mac => "Mac".into(),
+            }),
             interval: Some(
                 env("PHOTOFLOCK_INTERVAL").map(|v| v.parse().map_err(|_| "PHOTOFLOCK_INTERVAL: not a number")).transpose()?.unwrap_or(3600),
             ),
@@ -252,9 +292,9 @@ impl Config {
             key_grace: seconds("PHOTOFLOCK_KEY_GRACE", env("PHOTOFLOCK_KEY_GRACE"), KEY_GRACE)?,
             bonjour: switch("PHOTOFLOCK_BONJOUR", env("PHOTOFLOCK_BONJOUR"), true)?,
             thumbnails: switch("PHOTOFLOCK_THUMBNAILS", env("PHOTOFLOCK_THUMBNAILS"), true)?,
-            // A Mac has no NAS thumbnails to reuse: it makes previews unless told otherwise.
+            // Where the system makes pictures there are no NAS thumbnails to reuse: previews are made unless told otherwise.
             previews: crate::previews::Mode::parse(
-                env("PHOTOFLOCK_PREVIEWS").or((device_kind == HelperKind::Mac).then(|| "generate".into())).as_deref(),
+                env("PHOTOFLOCK_PREVIEWS").or(crate::platform::MAKES_PICTURES.then(|| "generate".into())).as_deref(),
                 env("PHOTOFLOCK_PREVIEW_SIZE").as_deref(),
                 env("PHOTOFLOCK_PREVIEW_LIMIT_GB").as_deref(),
             )?,
@@ -281,23 +321,23 @@ impl Config {
                 }),
             },
         };
-        let mut args = args.into_iter().peekable();
+        let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--config" => drop(value()?),
-                "--photos" => config.photos = value()?.into(),
+                "--photos" => config.photos = expand_home(&value()?),
                 "--library" => {
-                    config.library = value()?.into();
+                    config.library = expand_home(&value()?);
                     config.library_source = LibrarySource::Folder;
                 }
                 "--dropbox" => config.library_source = LibrarySource::Dropbox,
-                "--library-photos" => config.library_photos_setting = LibraryPhotos::At(value()?.into()),
+                "--library-photos" => config.library_photos_setting = LibraryPhotos::At(expand_home(&value()?)),
                 "--no-library-photos" => config.library_photos_setting = LibraryPhotos::Off,
                 "--other-folders" => config.other_folders = folders(&value()?),
                 "--no-other-folders" => config.other_folders = vec![],
                 "--dropbox-read-gb" => config.dropbox_read_bytes = gigabytes("--dropbox-read-gb", Some(&value()?))?,
-                "--data" => config.data = value()?.into(),
+                "--data" => config.data = expand_home(&value()?),
                 "--name" => config.name = value()?,
                 "--interval" => config.interval = Some(value()?.parse().map_err(|_| "--interval: not a number")?),
                 "--once" => config.interval = None,
@@ -388,7 +428,8 @@ impl Config {
         }
         // A server serves only its own disks: a folder on a network share is its NAS's to serve.
         for (folder, what) in [(Some(&photos), "photos"), (library_photos.as_ref(), "library photos")] {
-            if let Some(folder) = folder.filter(|f| !on_local_disk(f)) {
+            let Some(folder) = folder else { continue };
+            if !crate::platform::on_local_disk(folder).map_err(|e| format!("{what}: can't tell whether it's on this machine's disks: {e}"))? {
                 return Err(format!(
                     "{what} {} is on a network share: a server serves only folders on its own disks (the NAS's server serves this one)",
                     folder.display()
@@ -408,27 +449,6 @@ impl Config {
             return Err(format!("library {} is not a .photoflock folder", library.display()));
         }
         Ok(())
-    }
-}
-
-/// Whether `folder` is on one of this machine's own disks rather than a network share. Told apart only on a Mac
-/// (`MNT_LOCAL`); a NAS's container sees its own volumes as whatever Docker mounts, so there it's always true.
-pub fn on_local_disk(folder: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
-        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
-        // SAFETY: statfs fills the struct passed for a NUL-terminated path.
-        if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
-            return false;
-        }
-        stats.f_flags & libc::MNT_LOCAL as u32 != 0
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = folder;
-        true
     }
 }
 
@@ -475,40 +495,68 @@ mod tests {
         path
     }
 
+    fn parse(args: &[&str], environment: &[(&str, &str)]) -> Result<Config, String> {
+        let environment: HashMap<String, String> = environment.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Config::from_args_and(args.iter().map(|a| a.to_string()), &|key| environment.get(key).cloned())
+    }
+
     #[test]
     fn a_settings_file_sets_what_the_environment_doesnt() {
         let file = with_file(
             "mac",
-            "# written by the Mac app\nPHOTOFLOCK_DEVICE_KIND=mac\nPHOTOFLOCK_PHOTOS=~/Pictures/Archive\n\nPHOTOFLOCK_LIBRARY_FOLDER=/Users/x/Dropbox/Photos/.photoflock\nPHOTOFLOCK_DATA=/tmp/data\nPHOTOFLOCK_NAME=Mac mini\nPHOTOFLOCK_STATUS=127.0.0.1:8787\n",
+            "# written by the Mac app\nPHOTOFLOCK_DEVICE_KIND=mac\nPHOTOFLOCK_PHOTOS=~/Pictures/Archive\n\nPHOTOFLOCK_LIBRARY_FOLDER=/Users/x/Dropbox/Photos/.photoflock\nPHOTOFLOCK_DATA=/tmp/data\nPHOTOFLOCK_NAME=\"Mac mini\"\nPHOTOFLOCK_STATUS=127.0.0.1:8787\nPHOTOFLOCK_PREVIEWS=generate\n",
         );
-        let config = Config::from_args(["--config".to_string(), file.display().to_string(), "--once".into()].into_iter()).unwrap();
+        let config = parse(&["--config", file.to_str().unwrap(), "--once"], &[("PHOTOFLOCK_STATUS", "off")]).unwrap();
         assert_eq!(config.device_kind, HelperKind::Mac);
         assert_eq!(config.photos, PathBuf::from(std::env::var("HOME").unwrap()).join("Pictures/Archive"));
         assert_eq!(config.library, PathBuf::from("/Users/x/Dropbox/Photos/.photoflock"));
         assert_eq!(config.library_source, LibrarySource::Folder, "a library folder named is the folder's");
         assert_eq!(config.data, PathBuf::from("/tmp/data"));
-        assert_eq!(config.name, "Mac mini");
-        assert_eq!(config.status, Some("127.0.0.1:8787".parse().unwrap()));
-        assert_eq!(config.previews.as_str(), "generate", "a Mac has no NAS thumbnails to reuse");
+        assert_eq!(config.name, "Mac mini", "quotes taken off");
+        assert_eq!(config.status, None, "the environment wins over the file");
+        assert_eq!(config.previews.as_str(), "generate");
         assert_eq!(config.interval, None);
+        // From the environment's PHOTOFLOCK_CONFIG too; a flag still wins over both.
+        let config = parse(&["--name", "Studio"], &[("PHOTOFLOCK_CONFIG", file.to_str().unwrap())]).unwrap();
+        assert_eq!((config.name.as_str(), config.device_kind), ("Studio", HelperKind::Mac));
         std::fs::remove_file(file).unwrap();
     }
 
     #[test]
-    fn a_nas_is_the_default_kind_and_a_bad_one_is_refused() {
-        let config = Config::from_args(std::iter::empty()).unwrap();
-        assert_eq!(config.device_kind, HelperKind::Nas);
-        assert_eq!(config.previews.as_str(), "reuse");
-        let file = with_file("bad", "PHOTOFLOCK_DEVICE_KIND=toaster\n");
-        assert!(Config::from_args(["--config".to_string(), file.display().to_string()].into_iter()).is_err());
-        let file2 = with_file("broken", "no equals sign\n");
-        assert!(Config::from_args(["--config".to_string(), file2.display().to_string()].into_iter()).is_err());
-        assert!(Config::from_args(["--config".to_string()].into_iter()).is_err());
-        let _ = (std::fs::remove_file(file), std::fs::remove_file(file2));
+    fn the_platform_decides_the_defaults() {
+        let config = parse(&[], &[]).unwrap();
+        assert_eq!(config.device_kind, crate::platform::default_kind());
+        let previews = if crate::platform::MAKES_PICTURES { "generate" } else { "reuse" };
+        assert_eq!(config.previews.as_str(), previews);
+        let nas = parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "nas")]).unwrap();
+        assert_eq!((nas.device_kind, nas.name.as_str()), (HelperKind::Nas, "NAS"));
+        let mac = parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "MAC")]).unwrap();
+        assert_eq!((mac.device_kind, mac.name.as_str()), (HelperKind::Mac, "Mac"));
     }
 
     #[test]
-    fn a_temporary_folder_is_on_a_local_disk() {
-        assert!(on_local_disk(&std::env::temp_dir()));
+    fn bad_settings_are_refused() {
+        assert!(parse(&[], &[("PHOTOFLOCK_DEVICE_KIND", "toaster")]).is_err());
+        let broken = with_file("broken", "no equals sign\n");
+        assert!(parse(&["--config", broken.to_str().unwrap()], &[]).is_err());
+        let typo = with_file("typo", "PHOTFLOCK_NAME=x\n");
+        assert!(parse(&["--config", typo.to_str().unwrap()], &[]).is_err());
+        assert!(parse(&["--config"], &[]).is_err());
+        assert!(parse(&["--config", "/nonexistent/settings"], &[]).is_err());
+        let _ = (std::fs::remove_file(broken), std::fs::remove_file(typo));
+    }
+
+    #[test]
+    fn a_config_flag_is_only_one_given_as_a_flag() {
+        // `--config` as another flag's value is that value, not a settings file to read.
+        let config = parse(&["--name", "--config"], &[]).unwrap();
+        assert_eq!(config.name, "--config");
+    }
+
+    #[test]
+    fn flags_take_the_home_folder_too() {
+        let config = parse(&["--photos", "~/Archive", "--data", "~/data"], &[]).unwrap();
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        assert_eq!((config.photos, config.data), (home.join("Archive"), home.join("data")));
     }
 }

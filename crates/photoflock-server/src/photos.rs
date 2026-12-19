@@ -72,6 +72,15 @@ pub fn path_of(file: &File) -> Option<PathBuf> {
     }
 }
 
+/// Whether `path` is now the file open as `file` (the same device and inode): a path read from an open file can be
+/// swapped for another before it's opened again by name.
+pub fn same_file(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(open), Ok(named)) => named.is_file() && open.dev() == named.dev() && open.ino() == named.ino(),
+        _ => false,
+    }
+}
+
 /// Opens `relative` inside `root` for serving: a plain relative path (no `..`, `.` or empty parts), a plain file,
 /// and, checked on the open file itself, inside the folder (so a folder on the way swapped for a link is refused).
 pub fn open_inside(root: &Path, relative: &str) -> Option<File> {

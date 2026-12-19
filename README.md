@@ -142,7 +142,8 @@ The same server runs on a Mac (PhotoFlock's Mac app bundles it as a login agent,
 - makes thumbnails and previews of HEIC, PNG, CR3 and videos with the Mac's own ImageIO and AVFoundation, where a NAS
   uses Synology Photos' (previews default to `generate`: there are no NAS thumbnails to reuse);
 - serves only folders on the Mac's own disks: a photo folder on a network share is refused, since the NAS's own server
-  serves it.
+  serves it;
+- says `mac` and makes previews by default (`PHOTOFLOCK_DEVICE_KIND` and `PHOTOFLOCK_PREVIEWS` say otherwise).
 
 To run one you built yourself, put the settings in a file and point a `launchd` agent at it, e.g.
 `~/Library/Application Support/photoflock-server/settings`:
@@ -176,8 +177,8 @@ login agent runs only while you're signed in: after a restart with FileVault on,
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | `PHOTOFLOCK_DATA` | `/data` |
-| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` |
-| | `PHOTOFLOCK_DEVICE_KIND` | `nas`: what the device file says it runs on (`nas` or `mac`) |
+| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` (`Mac` on a Mac) |
+| | `PHOTOFLOCK_DEVICE_KIND` | `nas` (`mac` on a Mac): what the device file says it runs on |
 | `--interval SECONDS` / `--once` | `PHOTOFLOCK_INTERVAL` | `3600` |
 | | `TZ` | dates' zone when `collection.json` names none (else UTC) |
 | `--status ADDR:PORT` / `--no-status` | `PHOTOFLOCK_STATUS` (`off` turns it off) | `0.0.0.0:8787` |
@@ -219,7 +220,7 @@ away from home shows it instead of fetching the original), upright, served by co
   about 50 GB), indexed in `/data/previews.sqlite`. HEIC, PNG, CR3, videos and RAWs with only a small preview are made
   by the system's own frameworks on a Mac, and get the NAS's thumbnail as with `reuse` elsewhere. With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
   made before this pass) are removed to make room; when nothing is left to remove, the rest aren't made. Either way
-  the photo is held out: it gets the NAS's thumbnail and isn't made again until the limit is raised. Lowering the
+  the photo is held out: it gets the NAS's thumbnail (on a Mac, none) and isn't made again until the limit is raised. Lowering the
   limit removes what's over it at the next pass.
 - **`off`**: none, and `/data/previews*` is left as it is.
 

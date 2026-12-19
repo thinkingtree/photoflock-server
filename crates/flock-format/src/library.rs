@@ -196,7 +196,7 @@ impl HelperKind {
         }
     }
 
-    /// The kind a helper's device file records: nil for a Mac's file, or a kind this build doesn't know.
+    /// The kind a helper's device file records: nil for a device that isn't a helper, or a kind this build doesn't know.
     pub fn of_device(envelope: &Envelope) -> Option<HelperKind> {
         envelope.value.get("helper")?.get("kind")?.as_str().and_then(HelperKind::parse)
     }

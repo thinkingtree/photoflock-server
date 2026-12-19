@@ -1,0 +1,156 @@
+//! What depends on the system the server runs on, decided here and only here: the kind its device file says by
+//! default, whether it makes pictures with the system's own frameworks, and whether a folder is on its own disks. A NAS
+//! (Linux, in a container) has none of the extras; a Mac has all of them. Another system adds its arm to each.
+
+use crate::photos::{self, WHOLE_READ_LIMIT};
+use crate::thumbs::Wanted;
+use flock_format::library::HelperKind;
+use flock_media::thumbnail;
+use std::path::Path;
+
+/// The kind a server says it is when `PHOTOFLOCK_DEVICE_KIND` doesn't say.
+pub fn default_kind() -> HelperKind {
+    if cfg!(target_os = "macos") {
+        HelperKind::Mac
+    } else {
+        HelperKind::Nas
+    }
+}
+
+/// Whether this build makes pictures with the system's frameworks ([`picture`]): only on a Mac. Where it does, there
+/// are no NAS thumbnails to reuse, so previews are made by default.
+pub const MAKES_PICTURES: bool = cfg!(target_os = "macos");
+
+/// A picture made by the system's frameworks, upright as the catalog says the photo is.
+#[derive(Debug)]
+pub struct Picture {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// What it was made from as stored (before orientation), when known.
+    pub source: Option<(u32, u32)>,
+}
+
+/// A picture of `wanted` (open as `file`) made by the Mac's own frameworks (`flock_media::system`): ImageIO from the
+/// open file's bytes, AVFoundation from a video at the path the open file resolves to (checked to be the same file
+/// before and after, so never another file through a link swapped in). Upright by `wanted.orientation`: what the
+/// frameworks applied (the file's own) is turned by the difference, so a RAW's sidecar counts. At most `long_edge` on
+/// its long edge. Nil on other systems, and for what the frameworks can't read.
+pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8) -> Option<Picture> {
+    #[cfg(target_os = "macos")]
+    {
+        use flock_format::media_kind::MediaKind;
+        use std::io::Read;
+        let made = match wanted.kind {
+            MediaKind::Video => {
+                let path = photos::path_of(file)?;
+                let same = || photos::same_file(file, &path);
+                if !same() {
+                    return None;
+                }
+                let made = flock_media::system::video(&path, long_edge, quality)?;
+                same().then_some(made)?
+            }
+            _ => {
+                let mut data = Vec::new();
+                let mut reader = file.try_clone().ok()?;
+                std::io::Seek::rewind(&mut reader).ok()?;
+                reader.take(WHOLE_READ_LIMIT + 1).read_to_end(&mut data).ok()?;
+                if data.len() as u64 > WHOLE_READ_LIMIT {
+                    return None;
+                }
+                flock_media::system::image(&data, long_edge, quality)?
+            }
+        };
+        let turn = thumbnail::relative_orientation(made.applied, wanted.orientation);
+        if turn == 1 {
+            return Some(Picture { jpeg: made.jpeg, width: made.width, height: made.height, source: made.source });
+        }
+        let jpeg = thumbnail::upright(&made.jpeg, turn, quality)?;
+        let (width, height) = thumbnail::jpeg_size(&jpeg)?;
+        Some(Picture { jpeg, width, height, source: made.source })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (file, wanted, long_edge, quality);
+        None
+    }
+}
+
+/// Whether `folder` is on one of this machine's own disks rather than a network share; an error when it can't be
+/// told. Told apart only on a Mac (`MNT_LOCAL`): a NAS's container sees its own volumes as whatever Docker mounts.
+pub fn on_local_disk(folder: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(|_| format!("{}: not a path", folder.display()))?;
+        let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: statfs fills the struct passed for a NUL-terminated path.
+        if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
+            return Err(format!("{}: {}", folder.display(), std::io::Error::last_os_error()));
+        }
+        Ok(stats.f_flags & libc::MNT_LOCAL as u32 != 0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = folder;
+        Ok(true)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use flock_format::media_kind::MediaKind;
+
+    fn jpeg(width: u16, height: u16) -> Vec<u8> {
+        let pixels = vec![120u8; width as usize * height as usize * 3];
+        let mut out = Vec::new();
+        jpeg_encoder::Encoder::new(&mut out, 90).encode(&pixels, width, height, jpeg_encoder::ColorType::Rgb).unwrap();
+        out
+    }
+
+    /// `jpeg` with an EXIF orientation (a big-endian TIFF with one IFD entry).
+    fn oriented(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        let mut app1 = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        app1.extend_from_slice(&orientation.to_be_bytes());
+        app1.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    fn made(name: &str, bytes: &[u8], kind: MediaKind, orientation: u16) -> Picture {
+        let folder = std::env::temp_dir().join(format!("platform-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = photos::open(&path).unwrap();
+        let wanted = Wanted { path: name.into(), sha256: [0; 32], kind, size: 0, modified_ns: 0, orientation, width: None, height: None };
+        let picture = picture(&file, &wanted, 400, 80).expect("a picture");
+        let _ = std::fs::remove_dir_all(folder);
+        picture
+    }
+
+    #[test]
+    fn a_picture_is_upright_as_the_catalog_says_the_photo_is() {
+        // Its own orientation, as the catalog read it: turned once.
+        let own = made("own.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Image, 6);
+        assert_eq!((own.width, own.height, own.source), (300, 400, Some((800, 600))));
+        // A sidecar that says upright, over a file that says turned (a RAW's case): left as stored.
+        let sidecar = made("sidecar.jpg", &oriented(&jpeg(800, 600), 6), MediaKind::Raw, 1);
+        assert_eq!((sidecar.width, sidecar.height), (400, 300));
+        // And the reverse: a sidecar turning a file that says upright.
+        let turned = made("turned.jpg", &jpeg(800, 600), MediaKind::Raw, 6);
+        assert_eq!((turned.width, turned.height), (300, 400));
+    }
+
+    #[test]
+    fn a_temporary_folder_is_on_a_local_disk_and_a_missing_one_cant_be_told() {
+        assert_eq!(on_local_disk(&std::env::temp_dir()), Ok(true));
+        assert!(on_local_disk(Path::new("/nonexistent/folder")).is_err());
+    }
+}
