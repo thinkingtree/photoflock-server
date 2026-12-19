@@ -1,6 +1,6 @@
 //! The messages, each with its JSON form. Readers ignore keys they don't know, so either end can add optional fields.
 
-use crate::{ProtocolError, Result, PROTOCOL};
+use crate::{Folder, ProtocolError, Result, PROTOCOL};
 use flock_format::envelope::Envelope;
 use flock_format::hashes::{hex, unhex};
 use flock_format::json::{Json, ObjectBuilder};
@@ -29,16 +29,6 @@ fn strings(json: &Json, key: &str) -> Result<Vec<String>> {
         .iter()
         .map(|item| item.as_str().map(String::from).ok_or_else(|| missing(key)))
         .collect()
-}
-
-/// An optional list of strings: empty when absent (an older helper's message).
-fn optional_strings(json: &Json, key: &str) -> Vec<String> {
-    json.get(key).and_then(Json::as_array).map(|items| items.iter().filter_map(|i| i.as_str().map(String::from)).collect()).unwrap_or_default()
-}
-
-/// A list of strings, or nothing when it's empty, so a message with none encodes as it did before the key existed.
-fn nonempty(list: &[String]) -> Option<Json> {
-    (!list.is_empty()).then(|| list.to_vec().into())
 }
 
 /// `protocols`, sorted and without repeats; from a writer that predates the list, the one it names in `protocol`, or
@@ -209,15 +199,12 @@ pub struct Hello {
     pub nonce: String,
     /// Whether devices may enrol with the library key now.
     pub auto_connect: bool,
-    /// What this helper offers beyond protocol 1 (`FEATURE_PREVIEWS`); empty from an older helper.
-    pub features: Vec<String>,
 }
 
 impl Hello {
     pub fn to_json(&self) -> Json {
         let builder = ObjectBuilder::new()
             .set("autoConnect", self.auto_connect)
-            .maybe("features", nonempty(&self.features))
             .set("helper", self.helper.as_str())
             .set("name", self.name.as_str())
             .set("nonce", self.nonce.as_str());
@@ -232,7 +219,6 @@ impl Hello {
             protocols: protocols(&json, None)?,
             nonce: string(&json, "nonce")?,
             auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
-            features: optional_strings(&json, "features"),
         })
     }
 }
@@ -427,6 +413,28 @@ impl ApiError {
     }
 }
 
+/// A folder a helper serves, as `Info` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedFolder {
+    pub folder: Folder,
+    /// Photos and videos its listing has.
+    pub files: i64,
+    /// Its listing's generation (`ListingPage.generation`): a device whose copy is of it needn't list it again.
+    pub generation: i64,
+}
+
+impl ServedFolder {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("files", self.files).set("folder", self.folder.as_str()).set("generation", self.generation).build()
+    }
+
+    /// Nil for a folder this reader doesn't know (one a later helper serves).
+    pub fn from_json(json: &Json) -> Result<Option<ServedFolder>> {
+        let Some(folder) = Folder::parse(&string(json, "folder")?) else { return Ok(None) };
+        Ok(Some(ServedFolder { folder, files: int(json, "files")?, generation: int(json, "generation")? }))
+    }
+}
+
 /// `GET /v1/info`: what the helper has, for a device's status line ("DiskStation · connected · indexed 2 hours ago").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -435,14 +443,11 @@ pub struct Info {
     pub version: String,
     /// When the last complete pass finished.
     pub indexed_at: Option<i64>,
-    pub files: i64,
-    /// The listing's generation (`ListingPage.generation`): a device whose copy is of it needn't list again.
-    pub generation: i64,
+    /// The folders it serves, in `Folder` order; a device asks only for these.
+    pub folders: Vec<ServedFolder>,
     /// The device this token belongs to.
     pub device: String,
-    /// What this helper offers beyond protocol 1, as in `Hello`.
-    pub features: Vec<String>,
-    /// The protocols it speaks, as in `Hello`; `[1]` from a helper that predates the list.
+    /// The protocols it speaks, as in `Hello`.
     pub protocols: Vec<i64>,
 }
 
@@ -450,9 +455,7 @@ impl Info {
     pub fn to_json(&self) -> Json {
         ObjectBuilder::new()
             .set("device", self.device.as_str())
-            .maybe("features", nonempty(&self.features))
-            .set("files", self.files)
-            .set("generation", self.generation)
+            .set("folders", Json::Array(self.folders.iter().map(ServedFolder::to_json).collect()))
             .set("helper", self.helper.as_str())
             .maybe("indexedAt", self.indexed_at)
             .set("name", self.name.as_str())
@@ -462,18 +465,21 @@ impl Info {
     }
     pub fn decode(bytes: &[u8]) -> Result<Info> {
         let json = parse(bytes)?;
+        let folders = json.get("folders").and_then(Json::as_array).ok_or_else(|| missing("folders"))?;
         Ok(Info {
             helper: string(&json, "helper")?,
             name: string(&json, "name")?,
             version: string(&json, "version")?,
             indexed_at: json.get("indexedAt").and_then(Json::as_i64),
-            files: int(&json, "files")?,
-            generation: int(&json, "generation")?,
+            folders: folders.iter().filter_map(|f| ServedFolder::from_json(f).transpose()).collect::<Result<_>>()?,
             device: string(&json, "device")?,
-            features: optional_strings(&json, "features"),
-            // Before the list, every helper spoke protocol 1 and Info named none.
-            protocols: protocols(&json, Some(1))?,
+            protocols: protocols(&json, None)?,
         })
+    }
+
+    /// The folder it serves as `folder`, if it serves one.
+    pub fn folder(&self, folder: Folder) -> Option<&ServedFolder> {
+        self.folders.iter().find(|f| f.folder == folder)
     }
 }
 
@@ -509,10 +515,10 @@ impl FileKind {
     }
 }
 
-/// One file of the Archive, as the helper last read it.
+/// One photo or video of a served folder, as the helper last read it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListingEntry {
-    /// Relative to the Archive's root, `/`-separated, as the file system spells it.
+    /// Relative to the folder's root, `/`-separated, as the file system spells it.
     pub path: String,
     pub size: i64,
     /// Whole seconds since 1970.
@@ -524,8 +530,7 @@ pub struct ListingEntry {
     /// EXIF orientation 1–8 (a RAW's sidecar's when it has one): how to turn the original and its previews.
     /// Thumbnails come upright.
     pub orientation: Option<u16>,
-    /// The long edge of the preview the helper has for it (`POST /v1/previews`), in pixels; nil when it has none (or,
-    /// from a helper without `FEATURE_PREVIEWS`, doesn't say).
+    /// The long edge of the preview the helper has for it (`POST /v1/previews`), in pixels; nil when it has none.
     pub preview: Option<u32>,
 }
 
@@ -559,7 +564,7 @@ impl ListingEntry {
     }
 }
 
-/// `GET /v1/listing?after=<cursor>&limit=<n>`: a page of the Archive's files in path order.
+/// `GET /v1/<folder>/listing?after=<cursor>&limit=<n>`: a page of a folder's photos and videos in path order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListingPage {
     /// Changes whenever a pass changes what's listed: a device whose whole listing is of this generation is current.
@@ -616,10 +621,6 @@ fn digests(bytes: &[u8], max: usize) -> Result<Vec<String>> {
     Ok(digests)
 }
 
-/// `Hello.features`/`Info.features`: the helper serves previews (`POST /v1/previews`) and the listing says which
-/// photos have one (`ListingEntry.preview`).
-pub const FEATURE_PREVIEWS: &str = "previews";
-
 /// `POST /v1/previews`: previews by content (SHA-256), larger than grid thumbnails (up to the helper's
 /// `PHOTOFLOCK_PREVIEW_SIZE`, 2048 px by default, or the NAS's own 1280 px thumbnail), upright, with no metadata. The
 /// answer is a frame (`frame.rs`) with two items per digest, in order: its `PreviewHeader` (JSON), then the JPEG, empty
@@ -638,6 +639,138 @@ impl PreviewsRequest {
     }
     pub fn decode(bytes: &[u8]) -> Result<PreviewsRequest> {
         Ok(PreviewsRequest { digests: digests(bytes, Self::MAX)? })
+    }
+}
+
+/// One file of the library's `.photoflock`, as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataEntry {
+    /// Relative to `.photoflock`, `/`-separated (`library.json`, `index/<id>.base/manifest.json`).
+    pub path: String,
+    pub size: i64,
+    /// Nanoseconds since 1970: with `size`, what tells a device the file changed.
+    pub modified_ns: i64,
+}
+
+impl DataEntry {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("modifiedNs", self.modified_ns).set("path", self.path.as_str()).set("size", self.size).build()
+    }
+    pub fn from_json(json: &Json) -> Result<DataEntry> {
+        Ok(DataEntry { path: string(json, "path")?, size: int(json, "size")?, modified_ns: int(json, "modifiedNs")? })
+    }
+}
+
+/// `GET /v1/library/data-listing?after=<cursor>&limit=<n>`: a page of the library's `.photoflock` files in path order,
+/// read when asked. The enrolment key (`helpers/<id>/connect.json`) and hidden files are never listed or served.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataPage {
+    pub entries: Vec<DataEntry>,
+    /// The cursor for the next page; absent on the last.
+    pub next: Option<String>,
+}
+
+impl DataPage {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("entries", Json::Array(self.entries.iter().map(DataEntry::to_json).collect()))
+            .maybe("next", self.next.clone())
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DataPage> {
+        let json = parse(bytes)?;
+        let entries = json.get("entries").and_then(Json::as_array).ok_or_else(|| missing("entries"))?;
+        Ok(DataPage { entries: entries.iter().map(DataEntry::from_json).collect::<Result<_>>()?, next: optional_string(&json, "next") })
+    }
+}
+
+/// `POST /v1/pairing`'s answer: a key one more device can enrol with, once, until `expires_at`, from anywhere (over
+/// remote access too) and whether or not enrolling with the library key is on. Asked for by a device already enrolled,
+/// on the home network, to hand on in a `PairingCode`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingKey {
+    /// Starts with `PAIRING_PREFIX`, so it's never taken for a library key's ID.
+    pub key_id: String,
+    pub secret: [u8; 32],
+    pub expires_at: i64,
+}
+
+/// The start of every pairing key's ID.
+pub const PAIRING_PREFIX: &str = "pair-";
+
+impl std::fmt::Debug for PairingKey {
+    /// Never prints the secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingKey").field("key_id", &self.key_id).field("expires_at", &self.expires_at).finish_non_exhaustive()
+    }
+}
+
+impl PairingKey {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("expiresAt", self.expires_at).set("keyID", self.key_id.as_str()).set("secret", hex(&self.secret)).build()
+    }
+    pub fn from_json(json: &Json) -> Result<PairingKey> {
+        let key_id = string(json, "keyID")?;
+        if !key_id.starts_with(PAIRING_PREFIX) {
+            return Err(missing("keyID"));
+        }
+        let secret = unhex(&string(json, "secret")?).and_then(|b| b.try_into().ok()).ok_or_else(|| missing("secret"))?;
+        Ok(PairingKey { key_id, secret, expires_at: int(json, "expiresAt")? })
+    }
+    pub fn decode(bytes: &[u8]) -> Result<PairingKey> {
+        PairingKey::from_json(&parse(bytes)?)
+    }
+}
+
+/// What a device shows (as text and a QR code) for another to connect to a helper it can't find in the library: one it
+/// can't read (a library on a Mac's or a NAS's own disks). Everything to reach the helper and enrol once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingCode {
+    pub helper: String,
+    /// What the helper is called.
+    pub name: String,
+    pub connection: Connection,
+    pub key: PairingKey,
+}
+
+/// The start of a pairing code's text.
+pub const PAIRING_CODE_PREFIX: &str = "photoflock-pair:";
+
+impl PairingCode {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("connection", self.connection.to_json())
+            .set("helper", self.helper.as_str())
+            .set("key", self.key.to_json())
+            .set("name", self.name.as_str())
+            .build()
+    }
+
+    pub fn from_json(json: &Json) -> Result<PairingCode> {
+        Ok(PairingCode {
+            helper: string(json, "helper")?,
+            name: string(json, "name")?,
+            connection: Connection::from_json(json.get("connection").ok_or_else(|| missing("connection"))?)?,
+            key: PairingKey::from_json(json.get("key").ok_or_else(|| missing("key"))?)?,
+        })
+    }
+
+    /// The code as text: `PAIRING_CODE_PREFIX` and its JSON in base64url, without padding.
+    pub fn to_text(&self) -> String {
+        format!("{PAIRING_CODE_PREFIX}{}", crate::base64url::encode(self.to_json().to_compact().as_bytes()))
+    }
+
+    /// A code read back from its text, with any white space around or inside it (a code wrapped in a message) ignored.
+    pub fn parse(text: &str) -> Result<PairingCode> {
+        let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let body = text.strip_prefix(PAIRING_CODE_PREFIX).ok_or_else(|| ProtocolError("not a PhotoFlock pairing code".into()))?;
+        let json = crate::base64url::decode(body).ok_or_else(|| ProtocolError("a pairing code that's been cut short or changed".into()))?;
+        PairingCode::from_json(&parse(&json)?)
+    }
+
+    /// The key as the enrolment proof takes one (`EnrolRequest::new`).
+    pub fn connect_key(&self) -> ConnectKey {
+        ConnectKey { helper: self.helper.clone(), key_id: self.key.key_id.clone(), secret: self.key.secret, created_at: 0 }
     }
 }
 
@@ -755,6 +888,8 @@ mod tests {
         assert!(!format!("{key:?}").contains(&hex(&[7; 32])));
         let enrolled = Enrolled { device: "d".into(), token: "secret-token".into() };
         assert!(!format!("{enrolled:?}").contains("secret-token"));
+        let pairing = PairingKey { key_id: "pair-1".into(), secret: [7; 32], expires_at: 0 };
+        assert!(!format!("{pairing:?}").contains(&hex(&[7; 32])));
     }
 
     #[test]

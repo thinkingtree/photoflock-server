@@ -141,7 +141,15 @@ async fn main() -> Result<(), String> {
     let enrolled = exchange(&connection, "POST", paths::ENROL, None, enrol.as_bytes(), 1 << 16).await?;
     let token = Enrolled::decode(&enrolled.body).map_err(|e| format!("enrol ({}): {e}", enrolled.code))?.token;
 
-    let listing = exchange(&connection, "GET", &format!("{}?limit=10000", paths::LISTING), Some(&token), b"", 64 << 20).await?;
+    let listing = exchange(
+        &connection,
+        "GET",
+        &format!("{}?limit=10000", paths::folder(flock_protocol::Folder::Archive, paths::FolderRoute::Listing)),
+        Some(&token),
+        b"",
+        64 << 20,
+    )
+    .await?;
     let entries = ListingPage::decode(&listing.body).map_err(|e| e.to_string())?.entries;
     let digests: Vec<String> = entries.iter().take(args.grid).map(|e| e.sha256.clone()).collect();
     let largest = entries.iter().max_by_key(|e| e.size).map(|e| (e.path.clone(), e.size));
@@ -182,7 +190,7 @@ async fn main() -> Result<(), String> {
         split_ms.push(ms(t.elapsed()));
 
         if let Some((path, _)) = &largest {
-            let target = format!("{}?path={}", paths::ORIGINAL, encode(path));
+            let target = format!("{}?path={}", paths::folder(flock_protocol::Folder::Archive, paths::FolderRoute::Original), encode(path));
             let t = Instant::now();
             let original = exchange(&connection, "GET", &target, Some(&token), b"", 1 << 30).await?;
             original_mbps.push(original.body.len() as f64 * 8.0 / t.elapsed().as_secs_f64() / 1e6);

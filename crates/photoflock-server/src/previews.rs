@@ -33,7 +33,7 @@
 //! it stops for the pass to end after `PHASE_BUDGET`, or as soon as the Inbox has changed (its pass waits for this
 //! one), and the next pass goes on where it stopped.
 
-use crate::photos::{self, WHOLE_READ_LIMIT};
+use crate::photos::{self, Roots, WHOLE_READ_LIMIT};
 use crate::status::{Phase, Status};
 use crate::thumbs::{self, Wanted};
 use flock_format::hashes::hex;
@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 /// Bump to decide every preview again (a better maker).
 pub const MAKER_VERSION: i64 = 1;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// How long a photo with no preview waits before it's tried again (Synology Photos may make its thumbnail later).
 const RETRY_MISSING: i64 = 24 * 60 * 60;
 /// Threads making previews.
@@ -134,8 +134,8 @@ pub struct Previews {
     db: Mutex<Connection>,
     /// Where made previews are kept (`/data/previews`).
     folder: PathBuf,
-    /// The photo folder, for the NAS's thumbnails.
-    photos: PathBuf,
+    /// The served folders, for the NAS's thumbnails.
+    roots: Roots,
     pub mode: Mode,
 }
 
@@ -204,28 +204,43 @@ impl Summary {
     }
 }
 
+/// Schema 2 to 3, in place: the NAS's thumbnails are found again by the served folder as well as the path, and every
+/// row before was the Archive's. Kept as a step, not a drop, since a drop would make every preview again.
+fn upgrade(path: &Path) -> rusqlite::Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let db = Connection::open(path)?;
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 2 {
+        db.execute_batch("BEGIN; ALTER TABLE previews ADD COLUMN folder TEXT NOT NULL DEFAULT 'archive'; PRAGMA user_version=3; COMMIT;")?;
+    }
+    Ok(())
+}
+
 impl Previews {
-    /// The previews of `photos` under `mode`, their index at `/data/previews.sqlite` and made ones in `/data/previews`.
-    pub fn open(data: &Path, photos: &Path, mode: Mode) -> rusqlite::Result<Previews> {
+    /// The previews of the photos in `roots` under `mode`, their index at `/data/previews.sqlite` and made ones in
+    /// `/data/previews`.
+    pub fn open(data: &Path, roots: &Roots, mode: Mode) -> rusqlite::Result<Previews> {
+        upgrade(&data.join("previews.sqlite"))?;
         let db = crate::db::open_versioned(
             &data.join("previews.sqlite"),
             SCHEMA_VERSION,
             "DROP TABLE IF EXISTS previews; DROP TABLE IF EXISTS missing; DROP TABLE IF EXISTS evicted;",
             // previews: `turn` is the orientation applied when served (the NAS's, for a sidecar's), `orientation` the
             // photo's it was decided for, `path`, `photo_size` and `photo_modified_ns` (the NAS's) where the photo is and
-            // its stamp as decided, `used_at` when last made or served. evicted: photos a made preview was removed for,
+            // its stamp as decided, `folder` the served folder `path` is in, `used_at` when last made or served. evicted: photos a made preview was removed for,
             // or none was kept for, under `PHOTOFLOCK_PREVIEW_LIMIT_GB` (`limit_bytes`).
             "CREATE TABLE IF NOT EXISTS previews(sha256 BLOB PRIMARY KEY, source TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
                  original_width INTEGER, original_height INTEGER, orientation INTEGER NOT NULL, turn INTEGER NOT NULL, decided TEXT NOT NULL,
                  maker INTEGER NOT NULL, bytes INTEGER NOT NULL, path TEXT NOT NULL, photo_size INTEGER NOT NULL,
-                 photo_modified_ns INTEGER NOT NULL, used_at INTEGER NOT NULL);
+                 photo_modified_ns INTEGER NOT NULL, used_at INTEGER NOT NULL, folder TEXT NOT NULL DEFAULT 'archive');
              CREATE INDEX IF NOT EXISTS previews_used ON previews(source, used_at);
              CREATE TABLE IF NOT EXISTS missing(sha256 BLOB PRIMARY KEY, reason TEXT NOT NULL, orientation INTEGER NOT NULL,
                  decided TEXT NOT NULL, maker INTEGER NOT NULL, tried_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS evicted(sha256 BLOB PRIMARY KEY, at INTEGER NOT NULL, bytes INTEGER NOT NULL, limit_bytes INTEGER NOT NULL);",
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
-        Ok(Previews { db: Mutex::new(db), folder: data.join("previews"), photos: photos.to_path_buf(), mode })
+        Ok(Previews { db: Mutex::new(db), folder: data.join("previews"), roots: roots.clone(), mode })
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -251,22 +266,22 @@ impl Previews {
     /// The preview of `sha256`, read now: a made one from `/data/previews`, the NAS's from `@eaDir` (only while it's
     /// still newer than the photo), turned as recorded. One that's gone is forgotten (the next pass decides again).
     pub fn get(&self, sha256: &[u8; 32], now: i64) -> Option<Served> {
-        type Row = (i64, String, u32, u32, Option<u32>, Option<u32>, u16, String, (i64, i64));
+        type Row = (i64, String, u32, u32, Option<u32>, Option<u32>, u16, String, String, (i64, i64));
         let row: Row = self
             .db()
             .query_row(
-                "SELECT rowid, source, width, height, original_width, original_height, turn, path, photo_size, photo_modified_ns
+                "SELECT rowid, source, width, height, original_width, original_height, turn, folder, path, photo_size, photo_modified_ns
                  FROM previews WHERE sha256=?1",
                 params![sha256.as_slice()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, (r.get(8)?, r.get(9)?))),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, (r.get(9)?, r.get(10)?))),
             )
             .optional()
             .ok()
             .flatten()?;
-        let (rowid, source, width, height, original_width, original_height, turn, path, stamp) = row;
+        let (rowid, source, width, height, original_width, original_height, turn, folder, path, stamp) = row;
         let found = match PreviewSource::parse(&source)? {
             PreviewSource::Generated => photos::read_limited(&self.file(sha256), WHOLE_READ_LIMIT).map(|jpeg| (jpeg, width, height)),
-            PreviewSource::Nas => self.nas(&path, stamp, turn),
+            PreviewSource::Nas => flock_protocol::Folder::parse(&folder).and_then(|folder| self.nas(folder, &path, stamp, turn)),
         };
         let db = self.db();
         let Some((jpeg, width, height)) = found else {
@@ -282,10 +297,11 @@ impl Previews {
     /// The NAS's thumbnail of the photo at `path`, turned by `turn`, with its size: none unless the photo is still as
     /// decided (`stamp`: its size and modification time then, so another picture at the same path never answers for
     /// this content) and the thumbnail is newer than it.
-    fn nas(&self, path: &str, stamp: (i64, i64), turn: u16) -> Option<(Vec<u8>, u32, u32)> {
-        let file = photos::open_inside(&self.photos, path)?;
+    fn nas(&self, folder: flock_protocol::Folder, path: &str, stamp: (i64, i64), turn: u16) -> Option<(Vec<u8>, u32, u32)> {
+        let root = self.roots.get(folder)?;
+        let file = photos::open_inside(root, path)?;
         let (_, modified_ns) = photos::stamp(&file).filter(|now| *now == stamp)?;
-        let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(&self.photos, path), modified_ns, thumbs::SYNOLOGY_XL)?;
+        let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(root, path), modified_ns, thumbs::SYNOLOGY_XL)?;
         let data = thumbnail::upright(&data, turn, QUALITY)?;
         let (width, height) = thumbnail::jpeg_size(&data)?;
         Some((data, width, height))
@@ -495,7 +511,7 @@ impl Previews {
     /// while the file is as the catalog read it.
     fn decide(&self, wanted: &Wanted, generate: bool) -> (Outcome, bool) {
         // Gone since the catalog read it: the pass that reads the folder again decides.
-        let Ok(file) = wanted.open(&self.photos) else { return (Outcome::Changed, false) };
+        let Ok(file) = wanted.open(&self.roots) else { return (Outcome::Changed, false) };
         let as_read = |file: &std::fs::File| wanted.is_as_read(file);
         if !as_read(&file) {
             return (Outcome::Changed, false);
@@ -559,7 +575,7 @@ impl Previews {
 
     /// The NAS's thumbnail for `wanted`, opening the photo again (the writer's fallback when the limit is reached).
     fn nas_outcome(&self, wanted: &Wanted) -> Option<Outcome> {
-        let file = wanted.open(&self.photos).ok()?;
+        let file = wanted.open(&self.roots).ok()?;
         wanted.is_as_read(&file).then(|| self.nas_from(wanted, &file)).flatten()
     }
 
@@ -567,7 +583,7 @@ impl Previews {
     /// it needs. Synology makes it upright by the photo's own orientation; a RAW's sidecar may say otherwise. A RAW
     /// whose own orientation can't be read here (CR3, RAF) is taken as Synology made it.
     fn nas_from(&self, wanted: &Wanted, file: &std::fs::File) -> Option<Outcome> {
-        let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(&self.photos, &wanted.path), wanted.modified_ns, thumbs::SYNOLOGY_XL)?;
+        let data = thumbs::synology_thumbnail(&wanted.full_path(&self.roots)?, wanted.modified_ns, thumbs::SYNOLOGY_XL)?;
         let size = thumbnail::jpeg_size(&data)?;
         let turn = match wanted.kind {
             MediaKind::Raw => flock_media::read(file).orientation.map_or(1, |own| thumbnail::relative_orientation(own, wanted.orientation)),
@@ -585,7 +601,8 @@ impl Previews {
         let row = |db: &Connection, source: PreviewSource, (width, height): (u32, u32), original: Option<(u32, u32)>, turn: u16, bytes: usize| {
             db.execute(
                 "INSERT OR REPLACE INTO previews(sha256, source, width, height, original_width, original_height, orientation, turn, decided, maker,
-                     bytes, path, photo_size, photo_modified_ns, used_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                     bytes, path, photo_size, photo_modified_ns, used_at, folder)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     digest,
                     source.as_str(),
@@ -601,7 +618,8 @@ impl Previews {
                     if source == PreviewSource::Nas { wanted.path.as_str() } else { "" },
                     wanted.size,
                     wanted.modified_ns,
-                    now
+                    now,
+                    wanted.folder.as_str()
                 ],
             )?;
             db.execute("DELETE FROM missing WHERE sha256=?1", params![digest])
@@ -748,13 +766,14 @@ mod tests {
             self.root.join("photos")
         }
         fn open(&self, mode: Mode) -> Previews {
-            Previews::open(&self.root.join("data"), &self.photos(), mode).unwrap()
+            Previews::open(&self.root.join("data"), &Roots::archive(self.photos()), mode).unwrap()
         }
         /// Writes a photo, and what the catalog would want of it.
         fn photo(&self, name: &str, bytes: &[u8], kind: MediaKind, digest: u8, size: Option<(u32, u32)>, orientation: u16) -> Wanted {
             std::fs::write(self.photos().join(name), bytes).unwrap();
             let (size_bytes, modified_ns) = photos::stamp(&std::fs::File::open(self.photos().join(name)).unwrap()).unwrap();
             Wanted {
+                folder: flock_protocol::Folder::Archive,
                 path: name.into(),
                 sha256: [digest; 32],
                 kind,
@@ -784,6 +803,28 @@ mod tests {
     const GENERATE: Mode = Mode::Generate { edge: 2048, limit: None };
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn schema_2_keeps_its_rows_as_the_archives() {
+        let f = Fixture::new("upgrade");
+        let path = f.root.join("data/previews.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE previews(sha256 BLOB PRIMARY KEY, source TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+                 original_width INTEGER, original_height INTEGER, orientation INTEGER NOT NULL, turn INTEGER NOT NULL, decided TEXT NOT NULL,
+                 maker INTEGER NOT NULL, bytes INTEGER NOT NULL, path TEXT NOT NULL, photo_size INTEGER NOT NULL,
+                 photo_modified_ns INTEGER NOT NULL, used_at INTEGER NOT NULL);
+             INSERT INTO previews VALUES(x'01', 'nas', 1280, 853, NULL, NULL, 1, 1, 'reuse', 1, 0, 'a.jpg', 10, 20, 30);
+             PRAGMA user_version=2;",
+        )
+        .unwrap();
+        drop(db);
+        let previews = f.open(Mode::Reuse);
+        let row: (String, String) =
+            previews.db().query_row("SELECT path, folder FROM previews WHERE sha256=x'01'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, ("a.jpg".to_string(), "archive".to_string()));
+        assert_eq!(previews.db().query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+    }
+
     #[test]
     fn a_mac_makes_previews_of_what_the_helper_cant_decode() {
         let f = Fixture::new("system");

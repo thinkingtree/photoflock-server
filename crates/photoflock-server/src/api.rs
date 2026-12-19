@@ -1,22 +1,25 @@
-//! The API devices use, over TLS (`tls.rs`): enrolment with the library key, then, with the device's own token, the
-//! listing, grid thumbnails, previews (`previews.rs`), RAW previews and originals. Every route only reads: nothing here can change a photo, and
-//! a file is served only when the catalog lists it, so no request reaches anything outside the photo folder.
+//! The API devices use, over TLS (`tls.rs`): enrolment with the library key (or a one-time pairing key), then, with the
+//! device's own token, each served folder's listing, RAW previews and originals (`/v1/<folder>/...`), grid thumbnails
+//! and previews (`previews.rs`) by content, and the library's `.photoflock` files. Every route only reads: nothing here
+//! can change a photo or the library. A photo is served only when its folder's catalog lists it, and a `.photoflock`
+//! file only from inside that folder (never the enrolment key), so no request reaches anything outside them.
 
 use crate::access::Access;
 use crate::catalog::Catalog;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
-use crate::keys::Keys;
+use crate::keys::{Keys, PairingKeys};
 use crate::photos;
 use crate::previews::Previews;
 use crate::status::Status;
 use crate::thumbs::Thumbnails;
 use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
+use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{
-    encode_previews, frame, paths, ApiError, EnrolRequest, Enrolled, ErrorCode, FileKind, Hello, Info, ListingEntry, ListingPage, PreviewHeader,
-    PreviewsRequest, ThumbnailsRequest, FEATURE_PREVIEWS, PROTOCOLS,
+    encode_previews, frame, ApiError, DataEntry, DataPage, EnrolRequest, Enrolled, ErrorCode, FileKind, Folder, Hello, Info, ListingEntry,
+    ListingPage, PreviewHeader, PreviewsRequest, ThumbnailsRequest, PROTOCOLS,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,16 +35,26 @@ const PREVIEW_BATCHES_AT_ONCE: usize = 4;
 pub const LIMITS: http::Limits =
     http::Limits { connections: 32, head_deadline: Duration::from_secs(10), idle: Duration::from_secs(60), body: 64 * 1024, keep_alive: true };
 
+/// A folder the API serves: where it is, and its catalog, which lists what may be served from it.
+pub struct Served {
+    pub folder: Folder,
+    pub root: PathBuf,
+    pub catalog: Mutex<Catalog>,
+}
+
 pub struct Api {
     pub helper: String,
     pub name: String,
-    pub photos: PathBuf,
-    pub catalog: Mutex<Catalog>,
+    /// The folders served, in `Folder` order (`Config::served`).
+    pub folders: Vec<Served>,
+    /// The library's `.photoflock`, read for `/v1/library/data*` when the library is served.
+    pub library_data: Option<PathBuf>,
     pub thumbnails: Arc<Thumbnails>,
-    /// Nil with previews off.
+    /// Nil with previews off: every preview asked for is answered as missing.
     pub previews: Option<Arc<Previews>>,
     pub access: Arc<Access>,
     pub keys: Arc<Keys>,
+    pub pairing: PairingKeys,
     pub status: Arc<Status>,
     /// RAW previews (`/v1/preview`) being made now.
     pub raw_previews: http::Gate,
@@ -102,14 +115,44 @@ pub fn is_local(peer: Peer) -> bool {
     }
 }
 
-impl Api {
-    /// What this helper offers beyond protocol 1, for `Hello` and `Info`.
-    fn features(&self) -> Vec<String> {
-        self.previews.iter().map(|_| FEATURE_PREVIEWS.to_string()).collect()
-    }
+/// Whether a path in `.photoflock` may be served: no hidden name on the way (temporary files, locks), and never the
+/// enrolment key (`helpers/<id>/connect.json`), which would let a device that can't read the library enrol others.
+pub fn is_served_data(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let plain = parts.iter().all(|p| !p.is_empty() && !p.starts_with('.'));
+    let connect_key = matches!(parts.as_slice(), [helpers, _, "connect.json"] if *helpers == flock_protocol::HELPERS_FOLDER);
+    plain && !connect_key
+}
 
-    fn catalog(&self) -> std::sync::MutexGuard<'_, Catalog> {
-        crate::db::lock(&self.catalog)
+/// The files in `.photoflock` that may be served, as they are now, in path order: plain files only, never through a
+/// link, and none the API won't serve (`is_served_data`).
+fn data_files(root: &Path) -> std::io::Result<Vec<DataEntry>> {
+    fn walk(folder: &Path, relative: &str, into: &mut Vec<DataEntry>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+            let meta = std::fs::symlink_metadata(entry.path())?;
+            if meta.is_dir() {
+                walk(&entry.path(), &path, into)?;
+            } else if meta.is_file() && is_served_data(&path) {
+                into.push(DataEntry { path, size: meta.len() as i64, modified_ns: photos::modified_ns(&meta) });
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(root, "", &mut found)?;
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(found)
+}
+
+impl Api {
+    fn served(&self, folder: Folder) -> Option<&Served> {
+        self.folders.iter().find(|f| f.folder == folder)
     }
 
     fn hello(&self, request: &Request) -> Response {
@@ -123,7 +166,6 @@ impl Api {
                     protocols: PROTOCOLS.to_vec(),
                     nonce,
                     auto_connect: self.keys.auto_connect,
-                    features: self.features(),
                 }
                 .to_json(),
             ),
@@ -132,32 +174,57 @@ impl Api {
     }
 
     fn enrol(&self, request: &Request) -> Response {
-        if !self.keys.auto_connect {
-            return error(ErrorCode::AutoConnectOff, "enrolling with the library key is switched off on this helper");
-        }
-        // Reading the library is enough to enrol, and a library folder can be shared with people outside the home: so
-        // it's done on the home network only, and away from home a device needs the token it got there.
-        if !request.peer.is_some_and(is_local) {
-            return error(ErrorCode::BadRequest, "connect on the home network once: devices enrol with the NAS there");
-        }
         let Ok(enrol) = EnrolRequest::decode(&request.body) else { return error(ErrorCode::BadRequest, "not an enrolment request") };
-        match self.access.enrol(&self.helper, &enrol, |key_id| self.keys.secret(key_id)) {
+        // A pairing key was handed on by a device already enrolled at home: it works from anywhere, once.
+        let pairing = PairingKeys::names(&enrol.key_id);
+        if !pairing {
+            if !self.keys.auto_connect {
+                return error(ErrorCode::AutoConnectOff, "enrolling with the library key is switched off on this helper");
+            }
+            // Reading the library is enough to enrol, and a library folder can be shared with people outside the home:
+            // so it's done on the home network only, and away from home a device needs the token it got there.
+            if !request.peer.is_some_and(is_local) {
+                return error(ErrorCode::BadRequest, "connect on the home network once: devices enrol with the NAS there");
+            }
+        }
+        let secret = |key_id: &str| if pairing { self.pairing.take(key_id) } else { self.keys.secret(key_id) };
+        match self.access.enrol(&self.helper, &enrol, secret) {
             Ok(token) => Response::json(200, &Enrolled { device: enrol.device, token }.to_json()),
+            Err(e) if pairing && e.code == ErrorCode::StaleKey => {
+                error(ErrorCode::StaleKey, "this pairing code was used or has expired: show a new one on the Mac")
+            }
             Err(e) => api_error(e),
         }
     }
 
+    /// A one-time key for pairing another device, asked for by an enrolled device on the home network (not over
+    /// remote access: a token alone, copied off a phone, shouldn't let anyone add devices from anywhere).
+    fn pairing(&self, request: &Request) -> Response {
+        if !request.peer.is_some_and(is_local) {
+            return error(ErrorCode::BadRequest, "pairing codes are made on the home network only");
+        }
+        match self.pairing.issue() {
+            Ok(key) => Response::json(200, &key.to_json()),
+            Err(e) => error(ErrorCode::Busy, &e),
+        }
+    }
+
     fn info(&self, device: String) -> Response {
-        let catalog = self.catalog();
+        let folders = self
+            .folders
+            .iter()
+            .map(|served| {
+                let catalog = crate::db::lock(&served.catalog);
+                flock_protocol::ServedFolder { folder: served.folder, files: catalog.count().unwrap_or(0), generation: catalog.generation() }
+            })
+            .collect();
         let info = Info {
             helper: self.helper.clone(),
             name: self.name.clone(),
             version: crate::VERSION.into(),
             indexed_at: self.status.indexed_at(),
-            files: catalog.count().unwrap_or(0),
-            generation: catalog.generation(),
+            folders,
             device,
-            features: self.features(),
             protocols: PROTOCOLS.to_vec(),
         };
         Response::json(200, &info.to_json())
@@ -173,10 +240,10 @@ impl Api {
         }
     }
 
-    fn listing(&self, request: &Request) -> Response {
+    fn listing(&self, served: &Served, request: &Request) -> Response {
         let after = request.query("after").unwrap_or("");
         let limit = request.query("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE_LIMIT);
-        let catalog = self.catalog();
+        let catalog = crate::db::lock(&served.catalog);
         // The generation is read first: a pass that changes the catalog meanwhile makes it newer, never older.
         let generation = catalog.generation();
         let files = match catalog.page(after, limit + 1) {
@@ -220,9 +287,9 @@ impl Api {
         Response::new(200, "application/octet-stream", frame::encode(&items))
     }
 
-    /// Previews by content: a header and the JPEG (or an empty item) for each digest, in order.
+    /// Previews by content: a header and the JPEG (or an empty item) for each digest, in order. With previews off,
+    /// every one is missing.
     fn previews(&self, request: &Request) -> Response {
-        let Some(previews) = &self.previews else { return error(ErrorCode::NotFound, "previews are off on this helper") };
         let Ok(asked) = PreviewsRequest::decode(&request.body) else {
             return error(ErrorCode::BadRequest, &format!("not a previews request (at most {} SHA-256 digests)", PreviewsRequest::MAX));
         };
@@ -234,7 +301,7 @@ impl Api {
             .digests
             .into_iter()
             .map(|sha256| {
-                let served = digest(&sha256).and_then(|d| previews.get(&d, now));
+                let served = digest(&sha256).zip(self.previews.as_ref()).and_then(|(d, previews)| previews.get(&d, now));
                 let preview = served.as_ref().map(|s| s.facts);
                 (PreviewHeader { sha256, preview }, served.map(|s| s.jpeg))
             })
@@ -242,21 +309,21 @@ impl Api {
         Response::new(200, "application/octet-stream", encode_previews(&answer))
     }
 
-    /// The file a request names, if the catalog lists it and it's a plain file inside the photo folder, with its
+    /// The file a request names, if its folder's catalog lists it and it's a plain file inside the folder, with its
     /// entity tag: the catalog's SHA-256, when the file is still as the catalog read it (else none, and a device
     /// checks what it gets against the listing's digest).
-    fn file(&self, request: &Request) -> Result<(String, std::fs::File, u64, Option<String>), Response> {
-        let not_found = || error(ErrorCode::NotFound, "no such file in the Archive");
+    fn file(&self, served: &Served, request: &Request) -> Result<(String, std::fs::File, u64, Option<String>), Response> {
+        let not_found = || error(ErrorCode::NotFound, &format!("no such file in the {} folder", served.folder.as_str()));
         let Some(path) = request.query("path") else { return Err(error(ErrorCode::BadRequest, "path is required")) };
-        let known = self.catalog().previous(path).ok().flatten().ok_or_else(not_found)?;
-        let file = photos::open_inside(&self.photos, path).ok_or_else(not_found)?;
+        let known = crate::db::lock(&served.catalog).previous(path).ok().flatten().ok_or_else(not_found)?;
+        let file = photos::open_inside(&served.root, path).ok_or_else(not_found)?;
         let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
         let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
         Ok((path.to_string(), file, size as u64, tag))
     }
 
-    fn original(&self, request: &Request) -> Response {
-        let (path, file, size, tag) = match self.file(request) {
+    fn original(&self, served: &Served, request: &Request) -> Response {
+        let (path, file, size, tag) = match self.file(served, request) {
             Ok(found) => found,
             Err(response) => return response,
         };
@@ -281,8 +348,35 @@ impl Api {
         }
     }
 
-    fn preview(&self, request: &Request) -> Response {
-        let (path, file, _, _) = match self.file(request) {
+    /// A page of the library's `.photoflock` files, read now (they change between passes: the Macs write them).
+    fn data_listing(&self, root: &Path, request: &Request) -> Response {
+        let after = request.query("after").unwrap_or("");
+        let limit = request.query("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE_LIMIT);
+        let files = match data_files(root) {
+            Ok(files) => files,
+            Err(e) => return error(ErrorCode::Busy, &format!("the library's folder: {e}")),
+        };
+        let mut entries: Vec<DataEntry> = files.into_iter().filter(|f| f.path.as_str() > after).take(limit + 1).collect();
+        let next = (entries.len() > limit).then(|| entries[limit - 1].path.clone());
+        entries.truncate(limit);
+        Response::json(200, &DataPage { entries, next }.to_json())
+    }
+
+    /// One of the library's `.photoflock` files, whole, as it is now.
+    fn data(&self, root: &Path, request: &Request) -> Response {
+        let Some(path) = request.query("path") else { return error(ErrorCode::BadRequest, "path is required") };
+        let not_found = || error(ErrorCode::NotFound, "no such file in the library's .photoflock");
+        if !is_served_data(path) {
+            return not_found();
+        }
+        let Some(file) = photos::open_inside(root, path) else { return not_found() };
+        let Some((size, _)) = photos::stamp(&file) else { return not_found() };
+        let content_type = if path.ends_with(".json") { "application/json" } else { "application/octet-stream" };
+        Response { code: 200, content_type, headers: vec![], body: Body::File { file, start: 0, length: size as u64 } }
+    }
+
+    fn preview(&self, served: &Served, request: &Request) -> Response {
+        let (path, file, _, _) = match self.file(served, request) {
             Ok(found) => found,
             Err(response) => return response,
         };
@@ -319,12 +413,12 @@ impl Api {
             }
             _ => {}
         }
-        let route = matches!(
-            (method, path),
-            ("GET", paths::INFO | paths::LISTING | paths::PREVIEW)
-                | ("GET" | "HEAD", paths::ORIGINAL)
-                | ("POST", paths::THUMBNAILS | paths::PREVIEWS | paths::CONSOLE)
-        );
+        let folder_route = paths::parse_folder(path);
+        let route = match folder_route {
+            Some((_, FolderRoute::Original)) => matches!(method, "GET" | "HEAD"),
+            Some(_) => method == "GET",
+            None => matches!((method, path), ("GET", paths::INFO) | ("POST", paths::THUMBNAILS | paths::PREVIEWS | paths::CONSOLE | paths::PAIRING)),
+        };
         if !route {
             return error(ErrorCode::NotFound, "no such route");
         }
@@ -332,18 +426,29 @@ impl Api {
             return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer");
         };
         device();
+        if let Some((folder, route)) = folder_route {
+            let Some(served) = self.served(folder) else {
+                return error(ErrorCode::NotFound, &format!("this helper doesn't serve the {} folder", folder.as_str()));
+            };
+            return match (route, &self.library_data) {
+                (FolderRoute::Listing, _) => self.listing(served, request),
+                (FolderRoute::Original, _) => self.original(served, request),
+                (FolderRoute::Preview, _) => self.preview(served, request),
+                (FolderRoute::DataListing, Some(root)) => self.data_listing(root, request),
+                (FolderRoute::Data, Some(root)) => self.data(root, request),
+                (FolderRoute::DataListing | FolderRoute::Data, None) => error(ErrorCode::NotFound, "the library's .photoflock isn't served here"),
+            };
+        }
         match path {
             paths::INFO => self.info(known),
-            paths::LISTING => self.listing(request),
             paths::THUMBNAILS => self.thumbnails(request),
             paths::PREVIEWS => self.previews(request),
-            paths::PREVIEW => self.preview(request),
+            paths::PAIRING => self.pairing(request),
             // The status page is on the LAN only: its sign-in link is no use over iroh.
             paths::CONSOLE if matches!(request.peer, Some(Peer::Key(_))) => {
                 error(ErrorCode::NotFound, "the status page is on the local network only")
             }
-            paths::CONSOLE => self.console(),
-            _ => self.original(request),
+            _ => self.console(),
         }
     }
 }
@@ -395,7 +500,16 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         helper.clock(),
     )?);
     let access = Arc::new(Access::open(&config.data.join("access.sqlite"), helper.clock()).map_err(|e| format!("access list: {e}"))?);
-    let catalog = Catalog::open_reader(&config.data.join("catalog.sqlite")).map_err(|e| format!("catalog: {e}"))?;
+    let roots = config.served();
+    let folders = roots
+        .iter()
+        .map(|(folder, root)| {
+            let catalog =
+                Catalog::open_reader(&config.data.join(crate::catalog_file(folder))).map_err(|e| format!("{} catalog: {e}", folder.as_str()))?;
+            Ok(Served { folder, root: root.to_path_buf(), catalog: std::sync::Mutex::new(catalog) })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let library_data = roots.get(Folder::Library).map(|_| config.library.clone());
     let thumbnails = match &helper.thumbnails {
         Some(t) => t.clone(),
         None => Arc::new(crate::thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?),
@@ -403,12 +517,13 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let api = Arc::new(Api {
         helper: helper.id.clone(),
         name: config.name.clone(),
-        photos: config.photos.clone(),
-        catalog: std::sync::Mutex::new(catalog),
+        folders,
+        library_data,
         thumbnails,
         previews: helper.previews.clone(),
         access: access.clone(),
         keys: keys.clone(),
+        pairing: PairingKeys::new(helper.clock()),
         status: helper.status.clone(),
         raw_previews: http::Gate::new(RAW_PREVIEWS_AT_ONCE),
         preview_batches: http::Gate::new(PREVIEW_BATCHES_AT_ONCE),

@@ -52,7 +52,8 @@ pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the M
 disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status page says what's watched
 ([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
 
-Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only.
+Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only, and the
+library's own photos and `.photoflock` too when the library is a folder on this machine's disks.
 
 The library's `.photoflock` is either a folder mounted at `/library/.photoflock` (a library that lives on the same
 machine), or a folder in Dropbox the helper reads and writes through Dropbox's API, with no local copy at all ("With
@@ -157,7 +158,9 @@ The same server runs on a Mac (PhotoFlock's Mac app bundles it as a login agent,
 - makes thumbnails and previews of HEIC, PNG, CR3 and videos with the Mac's own ImageIO and AVFoundation, where a NAS
   uses Synology Photos' (previews default to `generate`: there are no NAS thumbnails to reuse);
 - serves only folders on the Mac's own disks: a photo folder on a network share is refused, since the NAS's own server
-  serves it;
+  serves it. A library kept on the Mac (not in Dropbox) is served with its `.photoflock`: point
+  `PHOTOFLOCK_LIBRARY_FOLDER` at its `.photoflock` and `PHOTOFLOCK_LIBRARY_PHOTOS` at the library's folder, and set
+  `PHOTOFLOCK_PHOTOS=off` when there's no Archive;
 - says `mac` and makes previews by default (`PHOTOFLOCK_DEVICE_KIND` and `PHOTOFLOCK_PREVIEWS` say otherwise).
 
 To run one you built yourself, put the settings in a file and point a `launchd` agent at it, e.g.
@@ -255,7 +258,7 @@ how many. A drive's
 | Flag | Environment | Default |
 |---|---|---|
 | `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
-| `--photos DIR` | `PHOTOFLOCK_PHOTOS` | `/photos` (on Windows none: it must be named) |
+| `--photos DIR` / `--no-photos` | `PHOTOFLOCK_PHOTOS` (a folder, or `off` for no Archive) | `/photos` (on Windows none) |
 | `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` (on Windows none: Dropbox unless one is named) |
 | `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
@@ -295,7 +298,8 @@ page answers (the image's `HEALTHCHECK`).
 
 A preview is a picture of a photo larger than its grid thumbnail (the Mac's face detection works on it, and a phone
 away from home shows it instead of fetching the original), upright, served by content like thumbnails
-(`POST /v1/previews`). The listing tells the apps which photos have one and its long edge.
+(`POST /v1/previews`), for every served folder's photos. The listing tells the apps which photos have one and its
+long edge.
 
 - **`reuse`** (the default) stores nothing new. A pass notes which photos have Synology Photos' own 1280 px thumbnail
   (`@eaDir/<name>/SYNOPHOTO_THUMB_XL.jpg`) newer than the photo, with its size, and the API reads it from there when
@@ -369,8 +373,9 @@ port on the LAN.
 
 ## Connecting the apps
 
-The helper serves the Archive to the PhotoFlock apps on its HTTPS API (port 8788), read-only: listings, grid
-thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
+The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), read-only: the Archive, and the
+library's own photos with its `.photoflock` when the library is a folder on this machine's disks (not in Dropbox, which
+the apps read themselves). For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
 are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.md) explains the design.
 
 - **Finding it.** The helper's device file records `helper.connection`: the addresses apps reach it at

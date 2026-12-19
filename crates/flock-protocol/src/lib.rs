@@ -10,6 +10,7 @@
 //! (`Enrolled`). The secret itself never crosses the network. The helper replaces the secret daily and accepts the
 //! one before for a grace period, so a device whose copy of `connect.json` is a sync behind still enrols.
 
+pub mod base64url;
 pub mod frame;
 pub mod hmac;
 pub mod messages;
@@ -18,7 +19,6 @@ pub use messages::*;
 
 /// The protocol versions this build speaks, oldest first. A helper publishes them as `protocols` (in `Hello`, `Info`
 /// and its device file's `connection`), and both ends talk in the highest one they share (`match_protocols`).
-/// What's added without changing a message a device already reads is named in `Hello.features` instead.
 pub const PROTOCOLS: &[i64] = &[1];
 
 /// The oldest protocol this build speaks: what it writes in the single `protocol` field, for readers that predate
@@ -54,22 +54,97 @@ pub fn connect_path(helper: &str) -> String {
     format!("{HELPERS_FOLDER}/{helper}/connect.json")
 }
 
+/// The folders a helper serves, by their role in the library: what `<folder>` names in a folder's paths. A helper
+/// serves only folders on its own disks, and lists the ones it serves in `Info.folders`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Folder {
+    /// The Archive.
+    Archive,
+    /// The library's own folder, the one holding `.photoflock`.
+    Library,
+}
+
+impl Folder {
+    pub const ALL: [Folder; 2] = [Folder::Archive, Folder::Library];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Folder::Archive => "archive",
+            Folder::Library => "library",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Folder> {
+        Folder::ALL.into_iter().find(|f| f.as_str() == text)
+    }
+}
+
 /// API paths.
 pub mod paths {
+    use crate::Folder;
+
     pub const HELLO: &str = "/v1/hello";
     pub const ENROL: &str = "/v1/enrol";
     pub const INFO: &str = "/v1/info";
-    pub const LISTING: &str = "/v1/listing";
+    /// `POST /v1/thumbnails`: grid thumbnails by content (`ThumbnailsRequest`), whichever folder holds the photo.
     pub const THUMBNAILS: &str = "/v1/thumbnails";
-    /// `POST /v1/previews`: previews by content (`PreviewsRequest`), from a helper whose `Hello` lists
-    /// `FEATURE_PREVIEWS`. An older helper answers `not-found`.
+    /// `POST /v1/previews`: previews by content (`PreviewsRequest`), whichever folder holds the photo.
     pub const PREVIEWS: &str = "/v1/previews";
-    /// `GET /v1/preview?path=<percent-encoded relative path>`: a RAW's largest embedded JPEG.
-    pub const PREVIEW: &str = "/v1/preview";
-    /// `GET /v1/original?path=<percent-encoded relative path>`, with `Range` honoured.
-    pub const ORIGINAL: &str = "/v1/original";
     /// `POST /v1/console`: a one-time link that opens the helper's status page signed in (`ConsoleLink`).
     pub const CONSOLE: &str = "/v1/console";
+    /// `POST /v1/pairing`: a one-time key another device enrols with (`PairingKey`), for a device already enrolled on
+    /// the home network to pass on in a `PairingCode`.
+    pub const PAIRING: &str = "/v1/pairing";
+
+    /// What a folder's own paths ask for: `/v1/<folder>/<route>`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FolderRoute {
+        /// `GET /v1/<folder>/listing?after=<cursor>&limit=<n>`: a page of its photos (`ListingPage`).
+        Listing,
+        /// `GET|HEAD /v1/<folder>/original?path=<percent-encoded relative path>`, with `Range` honoured.
+        Original,
+        /// `GET /v1/<folder>/preview?path=<percent-encoded relative path>`: a RAW's largest embedded JPEG.
+        Preview,
+        /// `GET /v1/library/data-listing?after=<cursor>&limit=<n>`: a page of the library's `.photoflock` files
+        /// (`DataPage`). The library folder only.
+        DataListing,
+        /// `GET /v1/library/data?path=<percent-encoded path in .photoflock>`: one of them, as it is now. The library
+        /// folder only.
+        Data,
+    }
+
+    impl FolderRoute {
+        pub const ALL: [FolderRoute; 5] =
+            [FolderRoute::Listing, FolderRoute::Original, FolderRoute::Preview, FolderRoute::DataListing, FolderRoute::Data];
+
+        pub fn as_str(self) -> &'static str {
+            match self {
+                FolderRoute::Listing => "listing",
+                FolderRoute::Original => "original",
+                FolderRoute::Preview => "preview",
+                FolderRoute::DataListing => "data-listing",
+                FolderRoute::Data => "data",
+            }
+        }
+
+        /// Whether a folder has this route: `.photoflock` is the library's only.
+        pub fn serves(self, folder: Folder) -> bool {
+            folder == Folder::Library || !matches!(self, FolderRoute::DataListing | FolderRoute::Data)
+        }
+    }
+
+    /// The path of a folder's route.
+    pub fn folder(folder: Folder, route: FolderRoute) -> String {
+        format!("/v1/{}/{}", folder.as_str(), route.as_str())
+    }
+
+    /// The folder and route a path names, if it names one of a folder's routes.
+    pub fn parse_folder(path: &str) -> Option<(Folder, FolderRoute)> {
+        let (folder, route) = path.strip_prefix("/v1/")?.split_once('/')?;
+        let folder = Folder::parse(folder)?;
+        let route = FolderRoute::ALL.into_iter().find(|r| r.as_str() == route)?;
+        route.serves(folder).then_some((folder, route))
+    }
 }
 
 /// Why a message couldn't be read.
@@ -104,6 +179,21 @@ mod tests {
         assert_eq!(match_protocols(&[1, 3], &[2]), ProtocolMatch::TheirsOlder, "a gap: their highest is below ours");
         assert_eq!(match_protocols(&[2], &[1, 3]), ProtocolMatch::TheirsNewer);
         assert_eq!(match_protocols(&[1], &[]), ProtocolMatch::TheirsOlder);
+    }
+
+    #[test]
+    fn folder_paths_round_trip() {
+        for folder in Folder::ALL {
+            for route in paths::FolderRoute::ALL {
+                let path = paths::folder(folder, route);
+                assert_eq!(paths::parse_folder(&path), route.serves(folder).then_some((folder, route)), "{path}");
+            }
+        }
+        assert_eq!(paths::folder(Folder::Archive, paths::FolderRoute::Listing), "/v1/archive/listing");
+        assert_eq!(paths::parse_folder("/v1/archive/data"), None, "the Archive has no .photoflock");
+        assert_eq!(paths::parse_folder("/v1/inbox/listing"), None);
+        assert_eq!(paths::parse_folder("/v1/listing"), None);
+        assert_eq!(paths::parse_folder("/v1/archive/listing/more"), None);
     }
 
     #[test]

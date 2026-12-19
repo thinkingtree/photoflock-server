@@ -203,6 +203,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let file = photos::open(&path).unwrap();
         let wanted = Wanted {
+            folder: flock_protocol::Folder::Archive,
             path: name.into(),
             sha256: [0; 32],
             kind,

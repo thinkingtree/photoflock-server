@@ -76,17 +76,10 @@ fn hello() {
         protocols: PROTOCOLS.to_vec(),
         nonce: NONCE.into(),
         auto_connect: true,
-        features: vec![],
     };
     let bytes = hello.to_json().to_compact().into_bytes();
     check("hello.json", &bytes);
     assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-
-    // A helper that serves previews says so; one that doesn't reads as none.
-    let with = Hello { features: vec![FEATURE_PREVIEWS.into()], ..hello };
-    let bytes = with.to_json().to_compact().into_bytes();
-    check("hello-features.json", &bytes);
-    assert_eq!(Hello::decode(&bytes).unwrap(), with);
 }
 
 #[test]
@@ -127,20 +120,69 @@ fn info() {
         name: "DiskStation".into(),
         version: "0.2.0".into(),
         indexed_at: Some(1_797_200_000),
-        files: 74_187,
-        generation: 42,
+        folders: vec![
+            ServedFolder { folder: Folder::Archive, files: 74_187, generation: 42 },
+            ServedFolder { folder: Folder::Library, files: 12_345, generation: 7 },
+        ],
         device: DEVICE.into(),
-        features: vec![],
         protocols: PROTOCOLS.to_vec(),
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
     assert_eq!(Info::decode(&bytes).unwrap(), info);
+    assert_eq!(info.folder(Folder::Library).map(|f| f.files), Some(12_345));
 
-    let with = Info { features: vec![FEATURE_PREVIEWS.into()], ..info };
-    let bytes = with.to_json().to_compact().into_bytes();
-    check("info-features.json", &bytes);
-    assert_eq!(Info::decode(&bytes).unwrap(), with);
+    // A folder this reader doesn't know (a later helper's) is left out, not the whole answer.
+    let later = String::from_utf8(bytes).unwrap().replace(r#""folder":"library""#, r#""folder":"inbox""#);
+    assert_eq!(Info::decode(later.as_bytes()).unwrap().folders, info.folders[..1]);
+}
+
+#[test]
+fn data_listing() {
+    let page = DataPage {
+        entries: vec![
+            DataEntry { path: "devices/A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF.json".into(), size: 812, modified_ns: 1_797_200_000_123_456_789 },
+            DataEntry { path: "library.json".into(), size: 431, modified_ns: 1_797_100_000_000_000_000 },
+        ],
+        next: Some("library.json".into()),
+    };
+    let bytes = page.to_json().to_compact().into_bytes();
+    check("data-page.json", &bytes);
+    assert_eq!(DataPage::decode(&bytes).unwrap(), page);
+}
+
+#[test]
+fn pairing() {
+    let key = PairingKey { key_id: "pair-5b1d0c7e9a3f2468".into(), secret: key().secret, expires_at: 1_797_200_600 };
+    let bytes = key.to_json().to_compact().into_bytes();
+    check("pairing-key.json", &bytes);
+    assert_eq!(PairingKey::decode(&bytes).unwrap(), key);
+    let library_key = br#"{"expiresAt":1,"keyID":"k-20261214","secret":"00"}"#;
+    assert!(PairingKey::decode(library_key).is_err(), "a pairing key's ID starts with pair-");
+
+    let code = PairingCode {
+        helper: HELPER.into(),
+        name: "Studio Mac".into(),
+        connection: Connection {
+            addresses: vec!["192.0.2.30:8788".into()],
+            bonjour: None,
+            fingerprint: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+            protocols: PROTOCOLS.to_vec(),
+            remote: None,
+        },
+        key,
+    };
+    let text = code.to_text();
+    check("pairing-code.txt", text.as_bytes());
+    assert_eq!(PairingCode::parse(&text).unwrap(), code);
+    // Wrapped across lines in a message, it still reads; cut short or from something else, it doesn't.
+    let wrapped: String = text.chars().collect::<Vec<_>>().chunks(40).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("\n ");
+    assert_eq!(PairingCode::parse(&format!("  {wrapped}\n")).unwrap(), code);
+    assert!(PairingCode::parse(&text[..text.len() - 3]).is_err());
+    assert!(PairingCode::parse("https://example.com").is_err());
+    // The enrolment proof under it is the one a library key's would be.
+    let request = EnrolRequest::new(&code.connect_key(), NONCE, DEVICE, "Sam's iPhone");
+    assert_eq!(request.proof, enrol_proof(&code.key.secret, HELPER, &code.key.key_id, NONCE, DEVICE));
 }
 
 #[test]
@@ -177,7 +219,7 @@ fn listing() {
     check("listing-page.json", &bytes);
     assert_eq!(ListingPage::decode(&bytes).unwrap(), page);
 
-    // From a helper with previews: the photo has one 2048 px on its long edge, the video none.
+    // The photo has a preview 2048 px on its long edge, the video none.
     let mut with = page.clone();
     with.entries[0].preview = Some(2048);
     let bytes = with.to_json().to_compact().into_bytes();
@@ -242,14 +284,12 @@ fn previews() {
     assert!(decode_previews(&frame::encode(&[Some(header), None])).is_err());
 }
 
-/// A message from a writer that predates `protocols` names one protocol, or (Info) none, meaning protocol 1. A
-/// `protocols` list wins over the single field, which a newer writer sets to its oldest for readers that know only it.
+/// A message from a writer that predates `protocols` names one protocol. A `protocols` list wins over the single field,
+/// which a newer writer sets to its oldest for readers that know only it.
 #[test]
 fn messages_without_a_protocol_list() {
     let hello = br#"{"autoConnect":true,"helper":"h","name":"n","nonce":"x","protocol":1,"version":"0.1.0"}"#;
     assert_eq!(Hello::decode(hello).unwrap().protocols, vec![1]);
-    let info = br#"{"device":"d","files":1,"generation":1,"helper":"h","name":"n","version":"0.1.0"}"#;
-    assert_eq!(Info::decode(info).unwrap().protocols, vec![1]);
     let connection = br#"{"addresses":[],"fingerprint":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","protocol":1}"#;
     let json = flock_format::json::Json::parse(connection).unwrap();
     assert_eq!(Connection::from_json(&json).unwrap().protocols, vec![1]);
