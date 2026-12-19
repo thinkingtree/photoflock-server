@@ -141,8 +141,11 @@ fn open_log(folder: &Path) -> bool {
     use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let path = folder.join("photoflock-server.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
-        // The open log shares its deletion (std's default), so it can be renamed while written.
-        let _ = std::fs::rename(&path, folder.join("photoflock-server.log.old"));
+        // The open log shares its deletion (std's default), so it can be renamed while written. The `.old` before goes
+        // first: its handle may still be open, which a replace can't pass on older Windows.
+        let old = folder.join("photoflock-server.log.old");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&path, &old);
     }
     let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return false };
     // Never closed: std reads the standard handles at each write, and a write may be under way on the old one.
@@ -231,15 +234,19 @@ fn prepare_data(data: &Path) -> Result<String, String> {
         restrict_folder(parent, &[], true).map_err(|e| format!("can't limit who may change {}: {e}", parent.display()))?;
     }
     restrict_folder(data, &[ACCOUNT], true).map_err(|e| format!("can't limit who may read {}: {e}", data.display()))?;
+    // A settings file found there may be anyone's from before the folder was limited: it's set aside, not used.
     let settings = data.join("settings.conf");
-    let kept = settings.exists();
-    if !kept {
-        std::fs::write(&settings, SETTINGS_TEMPLATE).map_err(|e| format!("can't write {}: {e}", settings.display()))?;
+    let mut note = format!(
+        "Data folder: {} (the service's, the system's and administrators' only; an account given it before, for a NAS share, must be given it again).",
+        data.display()
+    );
+    if settings.exists() {
+        let found = data.join("settings.conf.found");
+        let _ = std::fs::remove_file(&found);
+        std::fs::rename(&settings, &found).map_err(|e| format!("can't set aside {}: {e}", settings.display()))?;
+        note += &format!(" The settings.conf there was moved to {}: copy what you want from it back.", found.display());
     }
-    let mut note = format!("Data folder: {} (the service's, the system's and administrators' only).", data.display());
-    if kept {
-        note += " Its settings.conf was there already and is kept: check what it says.";
-    }
+    std::fs::write(&settings, SETTINGS_TEMPLATE).map_err(|e| format!("can't write {}: {e}", settings.display()))?;
     Ok(note)
 }
 

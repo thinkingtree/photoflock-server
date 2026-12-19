@@ -72,6 +72,10 @@ fn setup_with(name: &str, watch: bool, read_bytes: u64) -> Setup {
         .iter()
         .zip(["photos", "data"])
         .flat_map(|(flag, folder)| [flag.to_string(), temp.0.join(folder).display().to_string()]);
+    // A settings file of its own (empty), so a server installed on the machine (Windows' default file) isn't read.
+    let settings = temp.0.join("settings.conf");
+    std::fs::write(&settings, "").unwrap();
+    let args = args.chain(["--config".to_string(), settings.display().to_string()]);
     let mut config = Config::from_args(args.chain(["--dropbox", "--no-status", "--no-api", "--once"].map(String::from))).unwrap();
     config.dropbox_endpoints = dropbox.endpoints.clone();
     config.dropbox_app_key = "test-app".into();

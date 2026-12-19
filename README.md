@@ -195,7 +195,7 @@ This installs **PhotoFlock Server** (`PhotoFlockServer`), started with Windows a
 running as its own virtual account `NT SERVICE\PhotoFlockServer`; makes its data folder
 `C:\ProgramData\PhotoFlock\Server`, owned by the administrators and readable only by the service, the system and
 administrators (it holds the server's keys and Dropbox's token; files there take the folder's permissions, where Unix
-gives each secret mode 0600); writes a `settings.conf` there to fill in; and allows the program through Windows
+gives each secret mode 0600); writes a `settings.conf` there to fill in (one already there is moved to `settings.conf.found`); and allows the program through Windows
 Firewall on private and domain networks (not public ones: set your home network to Private). `service start`,
 `service stop` and `service uninstall` (which keeps the data folder) do the rest; so do Services and Task Manager.
 
@@ -218,7 +218,11 @@ read, and the library's `.photoflock` folder (when it's a folder) to change, as 
 ```
 icacls "D:\Photos" /grant "NT SERVICE\PhotoFlockServer:(OI)(CI)RX"
 icacls "C:\Users\you\Dropbox\Photos\.photoflock" /grant "NT SERVICE\PhotoFlockServer:(OI)(CI)M"
+icacls "C:\Users\you\Dropbox\Photos" /grant "NT SERVICE\PhotoFlockServer:(OI)(CI)RX"
 ```
+
+The last is the library's own photos, the folder holding `.photoflock`, which are indexed too unless
+`PHOTOFLOCK_LIBRARY_PHOTOS=off`.
 
 That account reaches other machines as the computer itself, which a NAS doesn't let in. For photos on a NAS share
 (one whose NAS doesn't run its own PhotoFlock server):
@@ -228,7 +232,8 @@ That account reaches other machines as the computer itself, which a NAS doesn't 
 - in Services, open PhotoFlock Server → Log On → This account, and give an account the NAS lets read the share (a
   local account with the same name and password as the NAS user works on a home network);
 - give that account the data folder, as administrator:
-  `icacls "C:\ProgramData\PhotoFlock\Server" /grant "PCNAME\photoflock:(OI)(CI)M"`.
+  `icacls "C:\ProgramData\PhotoFlock\Server" /grant "PCNAME\photoflock:(OI)(CI)M"`, and again after installing
+  the service again, which gives the folder back to the service's own account only.
 
 The server only ever reads the photo folder. Paths in the library stay `/`-separated as on every other server, so a
 library written on Windows reads the same everywhere.
@@ -263,7 +268,7 @@ how many. A drive's
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | `PHOTOFLOCK_DATA` | `/data` (on Windows `%ProgramData%\PhotoFlock\Server`) |
-| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` (`Mac` on a Mac) |
+| `--name NAME` | `PHOTOFLOCK_NAME` | `NAS` (`Mac` on a Mac, `PC` on Windows) |
 | | `PHOTOFLOCK_DEVICE_KIND` | `nas` (`mac` on a Mac, `windows` on Windows): what the device file says it runs on |
 | `--interval SECONDS` / `--once` | `PHOTOFLOCK_INTERVAL` | `3600` |
 | | `TZ` | dates' zone when `collection.json` names none (else UTC) |

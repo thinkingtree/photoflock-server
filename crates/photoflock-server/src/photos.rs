@@ -175,8 +175,10 @@ pub fn same_file(file: &File, path: &Path) -> bool {
     }
 }
 
-/// Whether `path` is now the file open as `file` (the same volume and file index), never through a link.
+/// Whether `path` is now the file open as `file` (the same volume and file index), never through a link. Unused
+/// until Windows reads videos by path, as the Mac does (`platform::picture`).
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn same_file(file: &File, path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};

@@ -40,6 +40,9 @@ pub fn restrict_folder(folder: &Path, others: &[&str], own: bool) -> Result<(), 
     if own {
         run_tool("icacls", &[&path, "/setowner", ADMINISTRATORS, "/T", "/C", "/L", "/Q"])?;
     }
+    // Every explicit entry anyone put on the folder goes first (`/reset`), then what it inherits: only what's granted
+    // here is left.
+    run_tool("icacls", &[&path, "/reset", "/Q"])?;
     let grants: Vec<String> = [SYSTEM, ADMINISTRATORS].iter().chain(others).map(|who| format!("{who}:(OI)(CI)F")).collect();
     let mut args = vec![path.as_str(), "/inheritance:r", "/grant:r"];
     args.extend(grants.iter().map(String::as_str));
@@ -52,24 +55,60 @@ pub fn restrict_folder(folder: &Path, others: &[&str], own: bool) -> Result<(), 
     Ok(())
 }
 
-/// The signed-in user as icacls names them (`DOMAIN\user`), for a data folder the console makes.
+/// This process's own user, as a SID icacls takes (`*S-1-5-…`): whatever account the console runs as, SYSTEM's
+/// included, with no name to translate.
 pub fn current_user() -> Option<String> {
-    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty())?;
-    Some(match std::env::var("USERDOMAIN").ok().filter(|d| !d.is_empty()) {
-        Some(domain) => format!("{domain}\\{user}"),
-        None => user,
-    })
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: the token is this process's, closed below; the buffer is sized by the first call and holds a TOKEN_USER;
+    // the string the SID is converted to is freed with LocalFree.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+        let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), needed, &mut needed);
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let user = &*(buffer.as_ptr() as *const TOKEN_USER);
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Some(format!("*{sid}"))
+    }
 }
 
-/// Holds `server.lock` in the data folder open, shared with nobody, for as long as the file is kept: a second server
-/// with the same data folder (the same device, writing the same library) is refused. Windows locks no folder, where
-/// Unix servers hold `flock` on the library's.
+/// Holds an exclusive lock on `server.lock` in the data folder for as long as the file is kept: a second server with
+/// the same data folder (the same device, writing the same library) is refused. Windows locks no folder, where Unix
+/// servers hold `flock` on the library's. The file itself is shared, so a scanner or backup opening it is no matter.
 pub fn hold_data_folder(data: &Path) -> Result<File, String> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
     let path = data.join("server.lock");
-    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&path).map_err(|e| match e.raw_os_error() {
-        // ERROR_SHARING_VIOLATION
-        Some(32) => format!("another photoflock-server is running with the data folder {} (the service?): stop it first", data.display()),
-        _ => format!("{}: {e}", path.display()),
-    })
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: a lock on the first byte of a file this function opened; released when the handle is closed.
+    let locked = unsafe { LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut overlapped) } != 0;
+    if !locked {
+        return Err(format!("another photoflock-server is running with the data folder {} (the service?): stop it first", data.display()));
+    }
+    Ok(file)
 }

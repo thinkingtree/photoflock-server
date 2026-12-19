@@ -95,9 +95,14 @@ fn run(args: Vec<String>) -> i32 {
                 log(&format!("can't start: data {}: {e}", config.data.display()));
                 return 1;
             }
-            let user = current_user();
-            if let Err(e) = restrict_folder(&config.data, &user.iter().map(String::as_str).collect::<Vec<_>>(), false) {
-                log(&format!("warning: the data folder's permissions couldn't be limited: {e}"));
+            // Never left readable by every user: without its permissions limited, it's removed and nothing starts.
+            let limited = current_user()
+                .ok_or_else(|| "this process's user couldn't be told".to_string())
+                .and_then(|user| restrict_folder(&config.data, &[&user], false));
+            if let Err(e) = limited {
+                let _ = std::fs::remove_dir(&config.data);
+                log(&format!("can't start: the data folder {}'s permissions couldn't be limited: {e}", config.data.display()));
+                return 1;
             }
         }
         match config.data.is_dir().then(|| hold_data_folder(&config.data)).transpose() {
