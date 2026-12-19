@@ -170,7 +170,7 @@ impl LibraryDates {
     }
 }
 
-/// What a helper runs on (`helper.kind` in its device file), so devices can name it ("Justin's Mac mini" rather than
+/// What a helper runs on (`helper.kind` in its device file), so devices can name it ("the office Mac mini" rather than
 /// "NAS") and prefer an always-on machine. A reader takes a kind it doesn't know as a NAS's peer: any helper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HelperKind {

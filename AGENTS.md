@@ -8,15 +8,18 @@ anyone.
 ## Working here
 - Other agents may share this checkout. Work in your own worktree and branch, commit only your own files (staged by
   name), and never stash, reset or revert others' work.
-- Commit when you reach a checkpoint.
+- Commit when you reach a checkpoint, under the git identity already configured: never change git config.
 - Every change lands through a pull request against `main`, squash-merged once it has passed review and CI (below).
   Don't push to `main` directly.
-- After the merge, remove your worktree and branch, but only once `main` contains the change: check with
-  `git merge-base --is-ancestor`, never force-delete a branch (`git branch -D`) or a worktree (`--force`).
+- After the merge, remove your worktree and branch, but only once the change is in `main`. A squash merge leaves the
+  branch tip outside `main`, so check that its pull request is merged (`gh pr view <branch> --json state` says
+  `MERGED`) and that `git diff origin/main <branch>` shows nothing of yours missing; only then delete the branch
+  (`git branch -D`) and remove the worktree.
 
 ## Review
 - Every change gets an independent code review by a separate agent before it lands: one that didn't write the change
-  and is given the diff, not your conclusions about it.
+  and is given the diff, not your conclusions about it. If you can't start a separate reviewer, stop and ask; never
+  review your own change instead.
 - The review covers correctness first, then reuse (DRY: search for an existing helper before writing one, and put
   generic code in the crate it belongs to), abstractions that keep separate concerns apart, and behaviour on every
   platform the code runs on (Linux, macOS, Windows, and the container).
@@ -40,7 +43,8 @@ anyone.
   ```
 
   Code that only compiles on one platform (macOS's ImageIO and AVFoundation, Windows services and ACLs) is only
-  checked on that platform: CI is the check for the others. To compile the Windows code from a Mac or Linux, see the
+  checked on that platform: CI is the check for the others. CI runs clippy on Linux and macOS but not on Windows, so
+  review Windows-only code for what clippy would catch. To compile the Windows code from a Mac or Linux, see the
   README's "Build and test".
 - Keep routine command output short (quiet modes, a summary and the exit status); keep the full log when something
   fails and read it before running an expensive command again.
@@ -48,29 +52,34 @@ anyone.
 ## Formats and fixtures
 - The `.photoflock` format's public reference is [`docs/format/`](docs/format/README.md). A change to what's written
   under `.photoflock` updates that spec in the same change, in the words the spec already uses.
-- `conformance/format/golden/` and `conformance/protocol/` are the apps' output and are the reference: the Rust code
-  must read them and write the same bytes. Never edit them by hand to make a test pass. `rust-output/` is regenerated
-  with `FORMAT_CONFORMANCE_REGENERATE=1 cargo test --workspace`, only after an intended format change.
+- `conformance/format/golden/` and `conformance/protocol/` are written by the PhotoFlock apps and are the reference:
+  the Rust code must read them and write the same bytes. They change only by copying in a new set from the apps,
+  never by hand to make a test pass. `rust-output/` is regenerated with
+  `FORMAT_CONFORMANCE_REGENERATE=1 cargo test --workspace`, only after an intended format change.
 - Describe the PhotoFlock apps by what they do and what they write, generically ("the apps", "their own bindings").
   Don't name the apps' internal files, types or modules.
 
 ## What never goes in this repository
-Not in commit messages, pull request titles or descriptions, review comments, code, code comments, docs, test names
-or fixtures:
+Not in commit messages, branch names, pull request titles or descriptions, review comments, code, code comments,
+docs, examples, test names or fixtures:
 - Links to Claude conversations, threads, sessions or projects (claude.ai or any other agent tool), and "Requested by"
-  or similar attribution lines pointing at them. The usual `Co-Authored-By:` trailer is fine.
+  or similar attribution lines pointing at them. The usual `Co-Authored-By:` trailer and a
+  "Generated with Claude Code" line are fine.
 - The names, paths, branches, file contents or issue numbers of private repositories, or that a private repository
   exists. Describe the apps' side as "the PhotoFlock apps".
-- Personal names, other than the copyright and license notices that are already there. Say "a Mac" or "a Windows PC",
-  never whose machine it is or what it's called.
+- Personal names, including in examples, and GitHub @mentions or usernames. Say "a Mac" or "a Windows PC", never
+  whose machine it is or what it's called.
 - Hostnames, machine names, IP addresses, local paths from a person's own machine (`/Users/<name>/…`, `C:\Users\…`),
-  email addresses, account names, NAS models or volume layouts of a real setup.
+  email addresses, account names, or the NAS model, volume names or layout of a particular person's setup. (Naming
+  Synology as the documented target is fine.)
 - Internal infrastructure: where the relay or other services run, deployment and ops details, credentials, tokens or
-  keys (even expired ones), and screenshots or logs that show any of the above.
+  keys (even expired ones; Dropbox app keys and secrets too), and screenshots or logs that show any of the above.
+- Real library data: library or Archive IDs, file, folder or album names from someone's photos. Photos in fixtures are
+  synthetic or scrubbed: no GPS of a real place, owner or serial-number EXIF, or people's faces.
 - Business plans, pricing, unreleased app features, and internal proposals or decisions.
 
 Where an example needs one, use documentation values: `example.com`, `192.0.2.x` / `198.51.100.x` / `2001:db8::`,
-`/Users/me/Photos`, `my-nas`. Before every push and every PR edit, reread the diff, the commit messages and the
+`/Users/me/Photos`, `nas.example`. Before every push and every PR edit, reread the diff, the commit messages and the
 description for the list above. Something that slipped into a pushed commit is not removed by a later commit: say so
 rather than quietly fixing it, so the history can be dealt with.
 
