@@ -66,7 +66,7 @@ fn copy(from: &Path, to: &Path, modified: Option<u64>) {
     }
 }
 
-/// Every file under `folder` (hidden ones too) with its bytes.
+/// Every file under `folder` (hidden ones too) with its bytes, by its format path (`/`-separated on every system).
 fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(base: &Path, folder: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(folder) else { return };
@@ -75,7 +75,7 @@ fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
             if entry.file_type().unwrap().is_dir() {
                 walk(base, &path, into);
             } else {
-                into.insert(path.strip_prefix(base).unwrap().to_string_lossy().into_owned(), fs::read(&path).unwrap());
+                into.insert(flock_store::paths::format_relative(base, &path).unwrap(), fs::read(&path).unwrap());
             }
         }
     }
