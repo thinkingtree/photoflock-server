@@ -1,0 +1,22 @@
+# Monthly dependency updates, minor and patch versions grouped into one PR per ecosystem. Security updates (with
+# Dependabot security updates on in the repository's settings) come separately, as soon as an advisory is found. The
+# Dockerfile's Rust image is set by its RUST_VERSION argument, which Dependabot can't follow: update it by hand.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        update-types: [minor, patch]
+
