@@ -654,6 +654,14 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
         .collect();
     assert_eq!(records.len(), library.mirrored);
     assert!(records.iter().all(|r| r.modified == CLOUD_MODIFIED && r.path != "Camera/gps.jpg"));
+    assert!(records.iter().all(|r| r.file_number.is_none()), "the cloud's stamp isn't the file's: no file number");
+    let archive: Vec<flock_format::digest_list::DigestRecord> = facts
+        .files
+        .iter()
+        .filter(|e| e.path.starts_with(&format!("digests/{ARCHIVE}/")))
+        .flat_map(|e| flock_format::digest_list::decode(&made[&format!("facts/{HELPER}/{}", e.path)]).unwrap())
+        .collect();
+    assert!(!archive.is_empty() && archive.iter().all(|r| r.file_number.is_none()), "inodes only beside a Mac app");
 
     // The mirror is never written, nothing is put among the library's photos in Dropbox, and a second pass changes
     // nothing.

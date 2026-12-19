@@ -81,6 +81,7 @@ count × record, sorted by path:
 | Tag | Value |
 |---|---|
 | 1 | Dropbox content hash, 32 raw bytes |
+| 2 | The file's number on its volume (its inode) when it was read, 8 bytes, little-endian. Written only for a file read from a local folder, as it was read; a reader compares it only with the same file on the same machine. |
 
 - Varints are unsigned LEB128: seven bits per byte, low bits first, the high bit set on every byte but the last.
   See [encodings](encodings.md#varints-and-zigzag).

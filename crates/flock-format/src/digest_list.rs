@@ -4,6 +4,7 @@
 //! UTF-8 path, varint size (as unsigned bits), zigzag varint modification second, the 32-byte SHA-256, and an extension
 //! area: a varint byte length, then entries of a tag byte, a varint length and that many bytes. Readers skip tags they
 //! don't know, so a record gains a hash or a fact without a new version. Tag 1: the 32-byte Dropbox content hash.
+//! Tag 2: the file's number on its volume (the inode), 8 bytes little-endian, for a file read from a local folder.
 
 use crate::compression;
 use crate::hashes::stable_hash;
@@ -14,6 +15,8 @@ pub const MAGIC: &[u8; 4] = b"PFDL";
 pub const VERSION: u8 = 2;
 /// The extension entry holding a Dropbox content hash. Tag numbers are never reused.
 pub const TAG_DROPBOX: u8 = 1;
+/// The extension entry holding the file's number on its volume (its inode), as it was when it was read.
+pub const TAG_FILE_NUMBER: u8 = 2;
 pub const EXTENSION: &str = "digests";
 /// Inflated bodies past this are damage (a shard of a million records is about 80 MB).
 const INFLATE_LIMIT: u64 = 512 << 20;
@@ -27,6 +30,9 @@ pub struct DigestRecord {
     pub modified: i64,
     pub sha256: [u8; 32],
     pub dropbox: Option<[u8; 32]>,
+    /// The file's number on its volume (its inode) when it was read, for a file read from a local folder: a reader on the
+    /// same machine tells a file replaced in place (same size and second) from the one that was read.
+    pub file_number: Option<u64>,
 }
 
 /// The shard a path's record goes in: FNV-1a of its folder (everything before the last `/`), mod 32.
@@ -62,6 +68,11 @@ pub fn encode_body(records: &[DigestRecord]) -> Vec<u8> {
             push_varint(dropbox.len() as u64, &mut extensions);
             extensions.extend_from_slice(&dropbox);
         }
+        if let Some(number) = record.file_number {
+            extensions.push(TAG_FILE_NUMBER);
+            push_varint(8, &mut extensions);
+            extensions.extend_from_slice(&number.to_le_bytes());
+        }
         push_varint(extensions.len() as u64, &mut body);
         body.extend_from_slice(&extensions);
     }
@@ -92,16 +103,19 @@ pub fn decode(data: &[u8]) -> Result<Vec<DigestRecord>, FormatError> {
         let sha256: [u8; 32] = reader.bytes(32)?.try_into().unwrap();
         let length = reader.length()?;
         let mut extensions = Reader { data: reader.bytes(length)?, offset: 0 };
-        let mut dropbox = None;
+        let (mut dropbox, mut file_number) = (None, None);
         while extensions.offset < extensions.data.len() {
             let tag = extensions.bytes(1)?[0];
             let length = extensions.length()?;
             let value = extensions.bytes(length)?;
             if tag == TAG_DROPBOX {
                 dropbox = Some(value.try_into().map_err(|_| FormatError::Malformed("digest list Dropbox hash"))?);
+            } else if tag == TAG_FILE_NUMBER {
+                let bytes: [u8; 8] = value.try_into().map_err(|_| FormatError::Malformed("digest list file number"))?;
+                file_number = Some(u64::from_le_bytes(bytes));
             }
         }
-        records.push(DigestRecord { path, size, modified, sha256, dropbox });
+        records.push(DigestRecord { path, size, modified, sha256, dropbox, file_number });
     }
     Ok(records)
 }
