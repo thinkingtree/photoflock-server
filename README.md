@@ -283,7 +283,7 @@ how many. A drive's
 | | `PHOTOFLOCK_KEY_GRACE` | `3600`: seconds the key before a replacement is still accepted |
 | | `PHOTOFLOCK_BONJOUR` | `on`: advertise `_photoflock._tcp` (reaches the LAN only with host networking) |
 | | `PHOTOFLOCK_THUMBNAILS` | `on`: make grid thumbnails each pass |
-| | `PHOTOFLOCK_FFMPEG` | Linux only: the image's own `/ffmpeg`, else `ffmpeg` on the `PATH`; the program that makes a video's thumbnail from its frame where Synology Photos has none (`off`: none) |
+| | `PHOTOFLOCK_FFMPEG` | Linux only, an absolute path: the image's own `/ffmpeg`, else `ffmpeg` on the `PATH`; the program that makes a video's thumbnail from its frame where Synology Photos has none (`off`: none) |
 | | `PHOTOFLOCK_PREVIEWS` | `reuse` (`generate` on a Mac and on Windows): `reuse` serves the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
 | | `PHOTOFLOCK_PREVIEW_SIZE` | `2048`: with `generate`, the previews' long edge in pixels (512 to 4096; never larger than the photo) |
 | | `PHOTOFLOCK_PREVIEW_LIMIT_GB` | unset (no limit): with `generate`, the most gigabytes of previews kept |

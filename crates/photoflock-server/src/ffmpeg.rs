@@ -30,7 +30,7 @@ static RUNNING: Mutex<()> = Mutex::new(());
 /// The program the server's settings chose (`set`); unset, the default is looked for.
 static CHOSEN: RwLock<Option<Option<PathBuf>>> = RwLock::new(None);
 
-/// The `ffmpeg` the setting names (`PHOTOFLOCK_FFMPEG`: a path, or `off` for none), else the image's, else one on the
+/// The `ffmpeg` the setting names (`PHOTOFLOCK_FFMPEG`: an absolute path, or `off` for none), else the image's, else one on the
 /// `PATH`. Always none off Linux.
 pub fn configured(setting: Option<&str>) -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
@@ -38,7 +38,8 @@ pub fn configured(setting: Option<&str>) -> Option<PathBuf> {
     }
     match setting {
         Some("off") => None,
-        Some(named) => Some(PathBuf::from(named)),
+        // Only an absolute path: the child runs with no environment, so a bare name has no PATH to be found on.
+        Some(named) => Some(PathBuf::from(named)).filter(|p| p.is_absolute()),
         None => {
             let image = Path::new(IMAGE_FFMPEG);
             if image.is_file() {
@@ -177,5 +178,6 @@ mod tests {
     fn a_named_program_or_none() {
         assert_eq!(configured(Some("off")), None);
         assert_eq!(configured(Some("/opt/ffmpeg")), Some(PathBuf::from("/opt/ffmpeg")));
+        assert_eq!(configured(Some("ffmpeg")), None);
     }
 }
