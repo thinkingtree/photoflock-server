@@ -11,3 +11,6 @@ publish.workspace = true
 flock-format.workspace = true
 flock-protocol.workspace = true
 rustls.workspace = true
+flock-remote.workspace = true
+iroh.workspace = true
+tokio.workspace = true

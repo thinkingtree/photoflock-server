@@ -53,3 +53,45 @@ pub trait Transport: Send + Sync {
     /// Sends `request` and returns the server's answer, whatever its status. An error only when no whole answer came.
     fn send(&self, request: &Request) -> Result<Exchanged>;
 }
+
+/// The server at home when it answers there, and over remote access when it doesn't: the way that answered last is
+/// tried first. A wrong certificate at home isn't taken for being away (someone else answered at the address), and
+/// only a server that can't be reached at all is tried the other way.
+pub struct HomeOrAway<Home: Transport, Away: Transport> {
+    home: Home,
+    away: Option<Away>,
+    away_first: std::sync::atomic::AtomicBool,
+}
+
+impl<Home: Transport, Away: Transport> HomeOrAway<Home, Away> {
+    /// `away` is None for a server without remote access.
+    pub fn new(home: Home, away: Option<Away>) -> Self {
+        HomeOrAway { home, away, away_first: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// Tries home first again (the device joined a network, and may be back home): remote access keeps answering
+    /// there too, so nothing else moves a device back onto the faster way.
+    pub fn look_again(&self) {
+        self.away_first.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl<Home: Transport, Away: Transport> Transport for HomeOrAway<Home, Away> {
+    fn send(&self, request: &Request) -> Result<Exchanged> {
+        use std::sync::atomic::Ordering;
+        let Some(away) = &self.away else { return self.home.send(request) };
+        let away_first = self.away_first.load(Ordering::Relaxed);
+        let (first, second): (&dyn Transport, &dyn Transport) = if away_first { (away, &self.home) } else { (&self.home, away) };
+        match first.send(request) {
+            Err(crate::ClientError::Unreachable(first_why)) => match second.send(request) {
+                Ok(exchanged) => {
+                    self.away_first.store(!away_first, Ordering::Relaxed);
+                    Ok(exchanged)
+                }
+                Err(crate::ClientError::Unreachable(second_why)) => Err(crate::ClientError::Unreachable(format!("{first_why}; {second_why}"))),
+                Err(e) => Err(e),
+            },
+            other => other,
+        }
+    }
+}
