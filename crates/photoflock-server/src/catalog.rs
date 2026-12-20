@@ -55,6 +55,10 @@ fn known((path, size, modified_ns, inode, sidecar, sha256, dropbox, facts): Raw)
     })
 }
 
+/// `state` keys for `Catalog::ready`.
+const LISTED_STATE: &str = "listed";
+const PAIRED_STATE: &str = "cloud-paired";
+
 impl Catalog {
     /// The catalog for reading only, from another thread (the API): it never changes the file, even one of another
     /// layout (which reads as empty until the helper has made it its own).
@@ -77,6 +81,11 @@ impl Catalog {
              CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS cloud_stamps(path TEXT PRIMARY KEY, sha256 BLOB NOT NULL, modified INTEGER NOT NULL);",
         )?;
+        // A catalog from before `ready` was kept: one a pass has settled, or paired, has been read through.
+        db.execute_batch(&format!(
+            "INSERT OR IGNORE INTO state(key,value) SELECT '{LISTED_STATE}','1' WHERE EXISTS(SELECT 1 FROM state WHERE key='generation');
+             INSERT OR IGNORE INTO state(key,value) SELECT '{PAIRED_STATE}','1' WHERE EXISTS(SELECT 1 FROM cloud_stamps);"
+        ))?;
         Ok(Catalog { db })
     }
 
@@ -216,6 +225,22 @@ impl Catalog {
         self.db.execute("DELETE FROM files WHERE pass<>?1", params![pass])
     }
 
+    /// Whether the folder has been read through at least once, so its listing is the whole folder (`ServedFolder.ready`).
+    /// With `paired_only`, whether a pass has paired it with the cloud's listing: until then nothing of it is served.
+    pub fn ready(&self, paired_only: bool) -> bool {
+        self.state(if paired_only { PAIRED_STATE } else { LISTED_STATE }).ok().flatten().is_some()
+    }
+
+    /// A pass read the whole folder (`ready`).
+    pub fn mark_listed(&self) -> rusqlite::Result<()> {
+        self.set_state(LISTED_STATE, Some("1"))
+    }
+
+    /// A pass paired the mirror with the cloud's listing (`ready` with `paired_only`).
+    pub fn mark_paired(&self) -> rusqlite::Result<()> {
+        self.set_state(PAIRED_STATE, Some("1"))
+    }
+
     pub fn state(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.db.query_row("SELECT value FROM state WHERE key=?1", params![key], |r| r.get(0)).optional()
     }
@@ -231,5 +256,34 @@ impl Catalog {
         let pass = self.state("pass")?.and_then(|p| p.parse::<i64>().ok()).unwrap_or(0) + 1;
         self.set_state("pass", Some(&pass.to_string()))?;
         Ok(pass)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_ready_once_read_through_and_a_mirror_once_paired() {
+        let folder = std::env::temp_dir().join(format!("flock-catalog-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("catalog.sqlite");
+        let catalog = Catalog::open(&path).unwrap();
+        assert!(!catalog.ready(false) && !catalog.ready(true), "nothing read yet");
+        catalog.mark_listed().unwrap();
+        assert!(catalog.ready(false) && !catalog.ready(true), "read, not yet paired");
+        catalog.mark_paired().unwrap();
+        assert!(catalog.ready(true));
+
+        // A catalog kept from before `ready`: a settled pass, and stamps, say it was read through.
+        catalog.set_state(LISTED_STATE, None).unwrap();
+        catalog.set_state(PAIRED_STATE, None).unwrap();
+        catalog.set_state("generation", Some("3")).unwrap();
+        catalog.set_cloud_stamps(&[("a.jpg".into(), [1; 32], 5)], 3).unwrap();
+        drop(catalog);
+        let reopened = Catalog::open(&path).unwrap();
+        assert!(reopened.ready(false) && reopened.ready(true));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

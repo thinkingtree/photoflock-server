@@ -355,6 +355,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
 
     let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
     assert_eq!((info.folder(Folder::Archive).unwrap().files, info.device.as_str(), info.name.as_str()), (2, DEVICE, "DiskStation"));
+    assert!(info.folder(Folder::Archive).unwrap().ready && info.reading.is_none(), "read through, and between passes");
 
     // A link that opens the status page signed in, for an enrolled device only; its ticket works once.
     assert_eq!(client.post(paths::CONSOLE, None, &Json::parse(b"{}").unwrap()).code, 401);

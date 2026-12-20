@@ -44,6 +44,9 @@ impl Scan {
     /// forgotten.
     pub fn settle(&self, catalog: &Catalog, pass: i64) -> usize {
         let forgotten = if self.complete { catalog.forget_unseen(pass).unwrap_or(0) } else { 0 };
+        if self.complete {
+            let _ = catalog.mark_listed();
+        }
         if self.read > 0 || forgotten > 0 {
             let _ = catalog.set_state("generation", Some(&pass.to_string()));
         }

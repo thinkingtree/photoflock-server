@@ -190,6 +190,25 @@ impl Status {
         });
     }
 
+    /// The served folder being read now, and how far (`Info.reading`): none between passes, while making thumbnails
+    /// or previews, or while reading a folder that isn't served (an Inbox).
+    pub fn reading(&self) -> Option<flock_protocol::Reading> {
+        self.with(|s| {
+            if !matches!(s.phase, Some(Phase::Listing | Phase::Reading | Phase::Publishing)) {
+                return None;
+            }
+            let progress = s.progress.as_ref()?;
+            // "Library", or "Library from Dropbox" while it downloads what the mirror lacks.
+            let name = progress.folder.split(' ').next().unwrap_or_default().to_lowercase();
+            Some(flock_protocol::Reading {
+                folder: flock_protocol::Folder::parse(&name)?,
+                listed: progress.listed as i64,
+                to_read: progress.to_read as i64,
+                read: progress.read as i64,
+            })
+        })
+    }
+
     /// The progress as it is, to put back with [`Status::restore_progress`] once another folder's reading is done.
     pub fn progress_now(&self) -> Option<Progress> {
         self.with(|s| s.progress.clone())

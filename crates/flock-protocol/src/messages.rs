@@ -425,17 +425,31 @@ pub struct ServedFolder {
     pub files: i64,
     /// Its listing's generation (`ListingPage.generation`): a device whose copy is of it needn't list it again.
     pub generation: i64,
+    /// The helper has finished reading it at least once. Until then its listing may be empty or part of the folder,
+    /// so a device says the helper is still reading rather than that the folder is empty. Sent only when false; a
+    /// helper that doesn't send it is ready.
+    pub ready: bool,
 }
 
 impl ServedFolder {
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new().set("files", self.files).set("folder", self.folder.as_str()).set("generation", self.generation).build()
+        ObjectBuilder::new()
+            .set("files", self.files)
+            .set("folder", self.folder.as_str())
+            .set("generation", self.generation)
+            .maybe("ready", (!self.ready).then_some(false))
+            .build()
     }
 
     /// Nil for a folder this reader doesn't know (one a later helper serves).
     pub fn from_json(json: &Json) -> Result<Option<ServedFolder>> {
         let Some(folder) = Folder::parse(&string(json, "folder")?) else { return Ok(None) };
-        Ok(Some(ServedFolder { folder, files: int(json, "files")?, generation: int(json, "generation")? }))
+        Ok(Some(ServedFolder {
+            folder,
+            files: int(json, "files")?,
+            generation: int(json, "generation")?,
+            ready: json.get("ready").and_then(Json::as_bool).unwrap_or(true),
+        }))
     }
 }
 
@@ -453,6 +467,33 @@ pub struct Info {
     pub device: String,
     /// The protocols it speaks, as in `Hello`.
     pub protocols: Vec<i64>,
+    /// The folder it's reading now, and how far: none between passes, or while it's doing something else (making
+    /// thumbnails).
+    pub reading: Option<Reading>,
+}
+
+/// How far the helper is through reading a served folder (`Info.reading`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub folder: Folder,
+    /// Files found so far.
+    pub listed: i64,
+    /// Of those, the ones that changed since it last read them: what it has to read.
+    pub to_read: i64,
+    /// Of those, the ones read.
+    pub read: i64,
+}
+
+impl Reading {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("folder", self.folder.as_str()).set("listed", self.listed).set("read", self.read).set("toRead", self.to_read).build()
+    }
+
+    /// Nil for a folder this reader doesn't know.
+    pub fn from_json(json: &Json) -> Result<Option<Reading>> {
+        let Some(folder) = Folder::parse(&string(json, "folder")?) else { return Ok(None) };
+        Ok(Some(Reading { folder, listed: int(json, "listed")?, to_read: int(json, "toRead")?, read: int(json, "read")? }))
+    }
 }
 
 impl Info {
@@ -464,6 +505,7 @@ impl Info {
             .maybe("indexedAt", self.indexed_at)
             .set("name", self.name.as_str())
             .set("protocols", self.protocols.clone())
+            .maybe("reading", self.reading.as_ref().map(Reading::to_json))
             .set("version", self.version.as_str())
             .build()
     }
@@ -478,6 +520,10 @@ impl Info {
             folders: folders.iter().filter_map(|f| ServedFolder::from_json(f).transpose()).collect::<Result<_>>()?,
             device: string(&json, "device")?,
             protocols: protocols(&json, None)?,
+            reading: match json.get("reading") {
+                Some(reading) => Reading::from_json(reading)?,
+                None => None,
+            },
         })
     }
 

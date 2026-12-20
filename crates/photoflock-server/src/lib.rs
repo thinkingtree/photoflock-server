@@ -739,6 +739,7 @@ impl Helper {
                     })
                     .collect();
                 catalog.set_cloud_stamps(&stamps, pass).map_err(|e| format!("the library catalog: {e}"))?;
+                catalog.mark_paired().map_err(|e| format!("the library catalog: {e}"))?;
             }
             drop(scan);
             self.status.phase(Phase::Publishing);
