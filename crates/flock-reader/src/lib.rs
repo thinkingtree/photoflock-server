@@ -7,6 +7,7 @@
 //! [`matching`] pairs listed files with index rows. With the `server` feature, `ServerSource` reads a library through a
 //! PhotoFlock server.
 
+pub mod browse;
 pub mod folder;
 pub mod index_cache;
 pub mod library;
@@ -15,6 +16,7 @@ pub mod matching;
 pub mod server;
 pub mod source;
 
+pub use browse::{browse, Browsed, Entry};
 pub use folder::FolderSource;
 pub use index_cache::{IndexCache, Synced};
 pub use library::{archives, Archive, Library};

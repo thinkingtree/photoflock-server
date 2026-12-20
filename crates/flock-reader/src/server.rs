@@ -38,13 +38,6 @@ impl ServerSource {
         ServerSource { client, data, store, photos: Mutex::new(None) }
     }
 
-    /// Lists the library's `.photoflock` files again. `store()` answers `files`, `names` and `changed_at` from the
-    /// listing it took last (taking one the first time) and reads each file afresh, so call this before reading the
-    /// library anew (before `Library::read` and `IndexCache::sync`): a device file new since then isn't seen until then.
-    pub fn refresh(&self) -> Result<()> {
-        self.data.refresh().map(|_| ()).map_err(Into::into)
-    }
-
     /// The library's photos: the listing kept, unless the server's generation moved on.
     fn photos(&self) -> std::result::Result<Arc<Photos>, StoreError> {
         let info = self.client.info().map_err(store_error)?;
@@ -131,6 +124,13 @@ impl Source for ServerSource {
             }
             Err(e) => Err(store_error(e).into()),
         }
+    }
+
+    /// Lists the library's `.photoflock` files again. `store()` answers `files`, `names` and `changed_at` from the
+    /// listing it took last (taking one the first time) and reads each file afresh, so call this before reading the
+    /// library anew (before `Library::read` and `IndexCache::sync`): a device file new since then isn't seen until then.
+    fn refresh(&self) -> Result<()> {
+        self.data.refresh().map(|_| ()).map_err(Into::into)
     }
 
     /// The server lists every photo with its content's SHA-256, which index rows record too.
