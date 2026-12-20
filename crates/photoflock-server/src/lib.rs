@@ -697,6 +697,13 @@ impl Helper {
         }
         let note = |report: &mut LibraryReport, note: String| report.note = Some(note);
         if !writing {
+            // Not connected (or disconnected): nothing is paired with Dropbox's listing, so nothing of the mirror is
+            // served as the library's.
+            if self.config.uses_dropbox() {
+                if let Err(e) = catalog.set_cloud_stamps(&[], pass) {
+                    problems.push(format!("the library catalog: {e}"));
+                }
+            }
             note(&mut report, NOT_CONNECTED.into());
             return (report, problems);
         }

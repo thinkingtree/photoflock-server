@@ -367,6 +367,10 @@ impl Api {
         let file = photos::open_inside(&served.root, path).ok().flatten().ok_or_else(not_found)?;
         let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
         let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
+        // A mirror's file that changed since it was paired holds bytes Dropbox's listing never vouched for.
+        if served.paired_only && tag.is_none() {
+            return Err(not_found());
+        }
         Ok((path.to_string(), file, size as u64, tag))
     }
 

@@ -61,7 +61,8 @@ The API serves a Dropbox library's mirror to devices that can't reach Dropbox, w
 only the photos the last pass paired with Dropbox's listing (by path and the bytes read), at Dropbox's modification
 times, so a photo Dropbox no longer has, or whose mirror copy differs, isn't listed or served, and the count `Info`
 gives is what the base layer holds. The catalog keeps each pairing as `cloud_stamps` (path, SHA-256, Dropbox's time).
-Before a pass pairs (Dropbox not connected yet), nothing is listed. Thumbnails and previews are made for the mirror's
+Before a pass pairs, and while Dropbox isn't connected, nothing is listed; a file the mirror changed since it was
+paired isn't served until a pass pairs it again. Thumbnails and previews are made for the mirror's
 photos as for any served folder.
 
 The mirror's `.photoflock` is served only while its `library.json` names the library the helper reads through
