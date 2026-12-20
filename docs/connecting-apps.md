@@ -59,6 +59,10 @@ Shared addresses (100.64.0.0/10) are also carrier-grade NAT space: on an ISP tha
 other inside it, a port forwarded on a router whose own address is in that range can be reached from a neighbour's
 100.x address, which the helper takes for home. Don't forward the API port on such a connection.
 
+A device's end of all this is the `flock-client` crate: enrolling, enrolling again when its token is refused at home,
+reading the key again when it's stale, pairing, and the requests below over HTTPS pinned to the certificate, framed
+by the same HTTP code as remote access (`flock_protocol::http1`).
+
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same
 code on both sides, and the app hands `connect.json` over as it is.
@@ -168,6 +172,7 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
 - Approving each app when automatic connection is off.
 - Using Bonjour when the helper's address changed (the apps use the device file's addresses only).
 - Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
-- Ranged reads with `If-Range`, so a file changed between two ranges isn't stitched together.
+- The apps' ranged reads sending `If-Range` (the server honours it, and `flock-client` sends it), so a file changed
+  between two ranges isn't stitched together.
 - Previews of Camera Uploads and other folders read only through the cloud.
 - Writing through the API: a device that reads the library through a helper can't change it yet.

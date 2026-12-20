@@ -18,6 +18,7 @@ pub mod library;
 pub mod manifest;
 pub mod media_kind;
 pub mod paths;
+pub mod percent;
 pub mod prints;
 pub mod settings;
 pub mod time;

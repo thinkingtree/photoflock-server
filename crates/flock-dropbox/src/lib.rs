@@ -66,18 +66,7 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
     flock_format::base64url::encode(bytes)
 }
 
-/// Percent-encodes everything but RFC 3986's unreserved characters, for a query string or a form body.
-pub(crate) fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub(crate) use flock_format::percent::encode as percent_encode;
 
 /// JSON for an HTTP header (`Dropbox-API-Arg`): every character past `~` escaped as `\uXXXX`, as Dropbox asks.
 pub(crate) fn header_json(json: &flock_format::json::Json) -> String {
@@ -100,11 +89,6 @@ pub(crate) fn header_json(json: &flock_format::json::Json) -> String {
 mod tests {
     use super::*;
     use flock_format::json::ObjectBuilder;
-
-    #[test]
-    fn percent_encoding_keeps_unreserved_only() {
-        assert_eq!(percent_encode("a b/c~d_é"), "a%20b%2Fc~d_%C3%A9");
-    }
 
     #[test]
     fn header_json_escapes_past_ascii() {
