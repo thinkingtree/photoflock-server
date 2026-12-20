@@ -25,6 +25,11 @@ uuid.workspace = true
 iroh = { workspace = true, features = ["portmapper"] }
 tokio.workspace = true
 
+# The static Linux build's allocator: with musl's own, a pass over a 74,000-photo Archive needed about a third more
+# memory under a container's limit than with this one.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 if-addrs = "0.13"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Threading"] }

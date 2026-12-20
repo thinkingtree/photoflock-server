@@ -112,6 +112,11 @@ impl Json {
         out
     }
 
+    /// `to_compact` onto the end of `out`: a long list written an item at a time, never whole as a tree.
+    pub fn write_compact(&self, out: &mut String) {
+        self.write(out, None);
+    }
+
     /// Pretty, as the apps write it (sorted keys, two-space indent, ` : `), without the final newline some files add.
     pub fn to_pretty(&self) -> String {
         let mut out = String::new();

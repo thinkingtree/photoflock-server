@@ -52,7 +52,11 @@ fn push_varint(value: u64, out: &mut Vec<u8>) {
 
 /// The body before compression: what both sides must agree on byte for byte.
 pub fn encode_body(records: &[DigestRecord]) -> Vec<u8> {
-    let mut sorted: Vec<&DigestRecord> = records.iter().collect();
+    encode_body_of(records.iter().collect())
+}
+
+/// `encode_body` of records held elsewhere: a writer grouping a whole list by shard needn't copy them.
+pub fn encode_body_of(mut sorted: Vec<&DigestRecord>) -> Vec<u8> {
     sorted.sort_by(|a, b| crate::paths::path_order(&a.path, &b.path));
     let mut body = Vec::new();
     push_varint(sorted.len() as u64, &mut body);
@@ -80,9 +84,14 @@ pub fn encode_body(records: &[DigestRecord]) -> Vec<u8> {
 }
 
 pub fn encode(records: &[DigestRecord]) -> Vec<u8> {
+    encode_of(records.iter().collect())
+}
+
+/// `encode` of records held elsewhere (`encode_body_of`).
+pub fn encode_of(records: Vec<&DigestRecord>) -> Vec<u8> {
     let mut data = MAGIC.to_vec();
     data.push(VERSION);
-    data.extend(compression::deflate(&encode_body(records)));
+    data.extend(compression::deflate(&encode_body_of(records)));
     data
 }
 

@@ -141,6 +141,9 @@ impl Store for Library {
     fn replace_if(&self, path: &str, expected: &[u8], new: Option<&[u8]>) -> Result<bool> {
         self.store()?.replace_if(path, expected, new)
     }
+    fn content_hashes(&self, folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
+        self.store()?.content_hashes(folder)
+    }
     fn cloud_files(&self, folder: flock_store::CloudFolder) -> Result<Option<Vec<flock_store::CloudFile>>> {
         self.store()?.cloud_files(folder)
     }

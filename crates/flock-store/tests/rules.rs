@@ -436,3 +436,20 @@ fn temporary_files_have_the_prefix_the_mac_prunes_and_an_extension_a_sync_filter
     }
     assert!(hidden_files(&temp).is_empty());
 }
+
+#[test]
+fn a_damaged_or_missing_file_is_written_again() {
+    let temp = Temp::new();
+    let store = store(&temp);
+    let folder = ManifestedFolder::new(&store, "f", &[]);
+    let (first, _) = folder.update(NOW, DAY, DAY, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();
+    let stored = temp.0.join("f").join(&first.manifest.files[0].path);
+    // Damaged from outside: written again.
+    fs::write(&stored, b"row").unwrap();
+    folder.update(NOW + 100, DAY, 0, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();
+    assert_eq!(fs::read(&stored).unwrap(), b"rows");
+    // Gone (someone removed it): written again.
+    fs::remove_file(&stored).unwrap();
+    folder.update(NOW + 200, DAY, 0, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();
+    assert_eq!(fs::read(&stored).unwrap(), b"rows");
+}

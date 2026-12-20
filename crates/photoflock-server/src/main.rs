@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod service;
 
+/// On the static Linux build (the Docker image), mimalloc rather than musl's allocator: see Cargo.toml.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn log(message: &str) {
     eprintln!("{} {message}", flock_format::time::iso8601(flock_format::time::now()));
 }
