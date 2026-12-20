@@ -34,8 +34,9 @@ pub enum ExchangeError {
     TimedOut,
     /// The answer isn't HTTP as the server writes it.
     Malformed(String),
-    /// The answer is longer than the caller takes.
-    TooLong,
+    /// The answer is longer than the caller takes; with its status when its head said so (a whole file where a range
+    /// was asked for is a 200).
+    TooLong(Option<u16>),
 }
 
 impl std::fmt::Display for ExchangeError {
@@ -45,7 +46,7 @@ impl std::fmt::Display for ExchangeError {
             ExchangeError::Lost(m) => write!(f, "lost: {m}"),
             ExchangeError::TimedOut => f.write_str("the server stopped answering"),
             ExchangeError::Malformed(m) => write!(f, "malformed answer: {m}"),
-            ExchangeError::TooLong => f.write_str("answer too long"),
+            ExchangeError::TooLong(_) => f.write_str("answer too long"),
         }
     }
 }
@@ -114,8 +115,8 @@ impl AnswerReader {
                     head.length = 0;
                 }
                 let expected = head.length;
-                if split + 4 + expected > self.limit {
-                    return Err(ExchangeError::TooLong);
+                if (split + 4).checked_add(expected).is_none_or(|total| total > self.limit) {
+                    return Err(ExchangeError::TooLong(Some(head.code)));
                 }
                 // Sized once to the length the head names: an original is held once, not grown by doubling.
                 self.body.reserve_exact(expected);
@@ -125,7 +126,7 @@ impl AnswerReader {
             }
         }
         if self.head.len() + self.body.len() > self.limit {
-            return Err(ExchangeError::TooLong);
+            return Err(ExchangeError::TooLong(self.parsed.as_ref().map(|head| head.code)));
         }
         match self.parsed {
             Some(Head { length, .. }) if self.body.len() > length => Err(ExchangeError::Malformed("an answer longer than its Content-Length".into())),
@@ -202,8 +203,11 @@ mod tests {
 
     #[test]
     fn an_answer_too_long_short_or_unframed_is_an_error() {
-        assert_eq!(read("GET", 1 << 30, &[b"HTTP/1.1 200 OK\r\nContent-Length: 2000000000\r\n\r\n"]), Err(ExchangeError::TooLong));
-        assert_eq!(read("GET", 60, &[b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", &[0; 30]]), Err(ExchangeError::TooLong));
+        assert_eq!(read("GET", 1 << 30, &[b"HTTP/1.1 200 OK\r\nContent-Length: 2000000000\r\n\r\n"]), Err(ExchangeError::TooLong(Some(200))));
+        assert_eq!(read("GET", 60, &[b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", &[0; 30]]), Err(ExchangeError::TooLong(Some(200))));
+        let huge = format!("HTTP/1.1 206 Partial\r\nContent-Length: {}\r\n\r\n", usize::MAX);
+        assert_eq!(read("GET", 100, &[huge.as_bytes()]), Err(ExchangeError::TooLong(Some(206))));
+        assert_eq!(read("GET", 10, &[b"HTTP/1.1 200 OK, and on and on"]), Err(ExchangeError::TooLong(None)));
         assert!(matches!(read("GET", 100, &[b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc"]), Err(ExchangeError::Lost(_))));
         assert!(matches!(read("GET", 100, &[b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabc"]), Err(ExchangeError::Malformed(_))));
         assert!(matches!(read("GET", 100, &[b"HTTP/1.1 200 OK\r\n\r\nabc"]), Err(ExchangeError::Malformed(_))));

@@ -899,6 +899,7 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_eq!(original("2024/clip.mov", Some(0..0), None).unwrap(), bytes(&[], 5000));
     assert_eq!(original("2024/empty.mov", Some(0..65536), None).unwrap(), bytes(&[], 0));
     assert_eq!(original("2024/clip.mov", Some(10..20), Some(&"0".repeat(64))).unwrap_err(), ClientError::Changed);
+    assert_eq!(original("2024/Summer/IMG 1+2 é.jpg", Some(0..10), Some(&"0".repeat(64))).unwrap_err(), ClientError::Changed, "past the limit");
     for range in [None, Some(0..0), Some(0..10)] {
         let refused = original("missing.jpg", range.clone(), None).unwrap_err();
         assert!(matches!(&refused, ClientError::Refused(e) if e.code == ErrorCode::NotFound), "{range:?}: {refused:?}");

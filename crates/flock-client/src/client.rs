@@ -3,7 +3,7 @@
 
 use crate::transport::{Exchanged, Request, Transport};
 use crate::{ClientError, Result};
-use flock_protocol::http1::Answer;
+use flock_protocol::http1::{Answer, ExchangeError};
 use flock_protocol::messages::{
     decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EnrolRequest, Enrolled, ErrorCode, Hello, Info, ListingEntry,
     ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ThumbnailsRequest,
@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// (the server replaces it daily).
 pub trait KeySource: Send + Sync {
     /// The current key, or None when there's none to read (automatic connection is off, or the library hasn't synced).
+    /// Called while the client is enrolling: it must not call the client.
     fn key(&self) -> Option<ConnectKey>;
 }
 
@@ -214,7 +215,8 @@ impl Client {
 
     /// One of the library's `.photoflock` files, whole; None when it isn't there.
     pub fn data(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        not_found_as_none(self.get(path_target(Folder::Library, FolderRoute::Data, path)))
+        let request = Request::new("GET", &path_target(Folder::Library, FolderRoute::Data, path)).limit(WHOLE_FILE_LIMIT);
+        not_found_as_none(self.authorized(request).map(|answer| answer.body))
     }
 
     /// Grid thumbnails (upright JPEGs) by content SHA-256; a digest the server has none for is left out.
@@ -279,7 +281,11 @@ impl Client {
         if let Some(sha256) = sha256 {
             request = request.header("If-Range", &format!("\"{sha256}\""));
         }
-        let answer = self.authorized_answer(request)?;
+        let answer = match self.authorized_answer(request) {
+            // The whole file instead of a range, too long to take: with `If-Range`, it isn't the content asked for.
+            Err(ClientError::Exchange(ExchangeError::TooLong(Some(200)))) if sha256.is_some() => return Err(ClientError::Changed),
+            other => other?,
+        };
         let total = |answer: &Answer| -> Result<u64> {
             answer
                 .header("Content-Range")
