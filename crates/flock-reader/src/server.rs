@@ -117,11 +117,17 @@ impl Source for ServerSource {
         let range = offset..offset.saturating_add(length);
         match self.client.original(Folder::Library, path, Some(range), sha256.map(String::as_str)) {
             Ok(original) => Ok(Some(original.data)),
-            // A photo that isn't there, of a library this server serves.
+            // A photo that isn't there, of a library this server served when it was listed (one that stopped serving it
+            // since says so at the next list).
             Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound && listed.is_some() => Ok(None),
             Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound => {
                 self.photos()?;
                 Ok(None)
+            }
+            // Changed since it was listed: the listing kept is stale, so the next read or list takes the photo as it is now.
+            Err(ClientError::Changed) => {
+                self.photos.lock().unwrap_or_else(|p| p.into_inner()).take();
+                Err(store_error(ClientError::Changed).into())
             }
             Err(e) => Err(store_error(e).into()),
         }

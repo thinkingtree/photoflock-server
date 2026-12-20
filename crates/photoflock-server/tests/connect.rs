@@ -890,6 +890,7 @@ fn a_library_read_through_the_server_reads_as_its_folder_does() {
     // A photo replaced after it was listed: a read of the listed content is refused, never bytes of the new one.
     std::fs::write(library.join("2023/beach.jpg"), &other).unwrap();
     assert!(matches!(server.read("2023/beach.jpg", 0, 64), Err(flock_reader::ReaderError::Store(flock_store::StoreError::Unavailable(_)))));
+    assert_eq!(server.read("2023/beach.jpg", 0, 64).unwrap().unwrap(), other[..64], "then it's read as it is now");
 
     // The library and its index read through the server as from the folder: the server's base layer, synced into a
     // cache month by month.
