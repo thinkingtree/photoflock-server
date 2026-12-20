@@ -1,8 +1,9 @@
 //! The API's requests, with the token handled: a device enrols when it has no token (or one the server no longer
 //! knows), at home, and sends its token with everything else.
 
-use crate::transport::{Request, Response, Transport};
+use crate::transport::{Exchanged, Request, Transport};
 use crate::{ClientError, Result};
+use flock_protocol::http1::Answer;
 use flock_protocol::messages::{
     decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EnrolRequest, Enrolled, ErrorCode, Hello, Info, ListingEntry,
     ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ThumbnailsRequest,
@@ -11,7 +12,7 @@ use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{frame, match_protocols, Folder, ProtocolMatch, PROTOCOLS};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Where the device finds the server's connection key: its library's `helpers/<id>/connect.json`, read again each time
 /// (the server replaces it daily).
@@ -26,42 +27,79 @@ impl<F: Fn() -> Option<ConnectKey> + Send + Sync> KeySource for F {
     }
 }
 
+/// A folder's whole listing, and the generation it's of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing {
+    pub generation: i64,
+    pub entries: Vec<ListingEntry>,
+}
+
+/// Bytes of a file, and the whole file's size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Original {
+    pub data: Vec<u8>,
+    pub total: u64,
+}
+
+/// A preview: its sizes and where it came from, and the JPEG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub header: PreviewHeader,
+    pub jpeg: Vec<u8>,
+}
+
 /// A page's size when listing.
 const PAGE: usize = 5000;
+
+/// The most of a file read whole (`original` without a range); read anything larger by range.
+pub const WHOLE_FILE_LIMIT: usize = 256 << 20;
 
 /// One server, from one device. Keep one per server for the whole process: each device ID has one token at a time, so
 /// two clients would enrol over each other.
 pub struct Client {
-    transport: Box<dyn Transport>,
+    transport: Arc<dyn Transport>,
     device: String,
     name: String,
-    keys: Option<Box<dyn KeySource>>,
+    keys: Option<Arc<dyn KeySource>>,
     token: Mutex<Option<String>>,
-    /// Held while enrolling, so requests waiting on a token don't each enrol.
+    /// Held while enrolling, so requests waiting on a token don't each enrol, and enrolments don't cross.
     enrolling: Mutex<()>,
 }
 
 impl Client {
     /// `device` is this device's own ID and `name` what the server's status page calls it. `token` is one it was given
-    /// before (kept by the caller, `token()`), and `keys` where to read the connection key when it needs one.
-    pub fn new(transport: Box<dyn Transport>, device: &str, name: &str, token: Option<String>, keys: Option<Box<dyn KeySource>>) -> Client {
+    /// before (kept by the caller, `token()`), and `keys` where to read the connection key when it needs one (None for
+    /// a device that can't read the library and pairs instead).
+    pub fn new(transport: Arc<dyn Transport>, device: &str, name: &str, token: Option<String>, keys: Option<Arc<dyn KeySource>>) -> Client {
         Client { transport, device: device.into(), name: name.into(), keys, token: Mutex::new(token), enrolling: Mutex::new(()) }
     }
 
     /// The token to keep for next time, once enrolled.
     pub fn token(&self) -> Option<String> {
-        self.token.lock().unwrap().clone()
+        lock(&self.token).clone()
     }
 
     /// Who the server is, the protocols it speaks, and a nonce. An error when there's no protocol in common.
     pub fn hello(&self) -> Result<Hello> {
-        let hello = decode(Hello::decode(&checked(self.transport.send(&Request::new("GET", paths::HELLO))?)?))?;
+        let hello = decode(Hello::decode(&checked(self.transport.send(&Request::new("GET", paths::HELLO))?.answer)?))?;
         check_protocols(&hello.protocols)?;
         Ok(hello)
     }
 
     /// Enrols with the library's key (`KeySource`), reading it once more when the server says it's been replaced.
     pub fn enrol(&self) -> Result<String> {
+        let _enrolling = lock(&self.enrolling);
+        self.enrol_from_library()
+    }
+
+    /// Enrols with the one-time key in a pairing code another device showed; from anywhere.
+    pub fn pair(&self, code: &PairingCode) -> Result<String> {
+        let _enrolling = lock(&self.enrolling);
+        self.enrol_with(&code.connect_key())
+    }
+
+    /// `enrol`, with `enrolling` held.
+    fn enrol_from_library(&self) -> Result<String> {
         let keys = self.keys.as_ref().ok_or(ClientError::NoKey)?;
         let key = keys.key().ok_or(ClientError::NoKey)?;
         match self.enrol_with(&key) {
@@ -73,20 +111,15 @@ impl Client {
         }
     }
 
-    /// Enrols with the one-time key in a pairing code another device showed.
-    pub fn pair(&self, code: &PairingCode) -> Result<String> {
-        self.enrol_with(&code.connect_key())
-    }
-
     fn enrol_with(&self, key: &ConnectKey) -> Result<String> {
-        if self.transport.is_remote() && !key.key_id.starts_with(flock_protocol::messages::PAIRING_PREFIX) {
-            return Err(ClientError::EnrolAtHome);
-        }
         let hello = self.hello()?;
         let request = EnrolRequest::new(key, &hello.nonce, &self.device, &self.name);
-        let answer = self.transport.send(&Request::new("POST", paths::ENROL).json(&request.to_json()))?;
-        let enrolled = decode(Enrolled::decode(&checked(answer)?))?;
-        *self.token.lock().unwrap() = Some(enrolled.token.clone());
+        let answer = self.transport.send(&Request::new("POST", paths::ENROL).json(&request.to_json()))?.answer;
+        // The request is well formed: the server refuses it as a bad request only away from home (by the address it
+        // came from, which a forwarded port makes a public one).
+        let body = checked(answer).map_err(not_at_home)?;
+        let enrolled = decode(Enrolled::decode(&body))?;
+        *lock(&self.token) = Some(enrolled.token.clone());
         Ok(enrolled.token)
     }
 
@@ -95,33 +128,41 @@ impl Client {
         if let Some(token) = self.token() {
             return Ok(token);
         }
-        let _enrolling = self.enrolling.lock().unwrap();
+        let _enrolling = lock(&self.enrolling);
         // Another request may have enrolled while this one waited.
         match self.token() {
             Some(token) => Ok(token),
-            None => self.enrol(),
+            None => self.enrol_from_library(),
         }
     }
 
-    /// Sends `request` with the token, enrolling once more when the server no longer knows it (at home only: away,
-    /// the token is kept, to be tried again at home).
-    fn authorized(&self, request: Request) -> Result<Response> {
-        for attempt in 0..2 {
+    /// Sends `request` with the token, enrolling once more when the server no longer knows it: at home, and with the
+    /// library's key. Away, the token is kept, to be tried again at home.
+    fn authorized(&self, request: Request) -> Result<Answer> {
+        ok(self.authorized_answer(request)?)
+    }
+
+    /// `authorized`, with the answer as it came whatever its status.
+    fn authorized_answer(&self, request: Request) -> Result<Answer> {
+        let mut retried = false;
+        loop {
             let token = self.current_token()?;
-            let answer = self.transport.send(&request.clone().header("Authorization", &format!("Bearer {token}")))?;
-            if answer.status == ErrorCode::Token.status() && attempt == 0 {
-                if self.transport.is_remote() {
-                    return Err(ClientError::EnrolAtHome);
-                }
-                let mut current = self.token.lock().unwrap();
-                if current.as_deref() == Some(token.as_str()) {
-                    *current = None;
-                }
-                continue;
+            let Exchanged { answer, remote } = self.transport.send(&request.clone().header("Authorization", &format!("Bearer {token}")))?;
+            if answer.code != ErrorCode::Token.status() || retried {
+                return Ok(answer);
             }
-            return ok(answer);
+            if self.keys.is_none() {
+                return Err(ClientError::NoKey);
+            }
+            if remote {
+                return Err(ClientError::NotAtHome);
+            }
+            let mut current = lock(&self.token);
+            if current.as_deref() == Some(token.as_str()) {
+                *current = None;
+            }
+            retried = true;
         }
-        Err(ClientError::Refused(ApiError::new(ErrorCode::Token, "the server keeps refusing this device's token")))
     }
 
     fn get(&self, target: String) -> Result<Vec<u8>> {
@@ -135,9 +176,9 @@ impl Client {
         Ok(info)
     }
 
-    /// The whole listing of `folder`, page by page, and its generation. Started again when the server's catalog
-    /// changes between pages, a few times at most.
-    pub fn listing(&self, folder: Folder) -> Result<(i64, Vec<ListingEntry>)> {
+    /// The whole listing of `folder`, page by page. Started again when the server's catalog changes between pages, a
+    /// few times at most; then `Busy`, to try later.
+    pub fn listing(&self, folder: Folder) -> Result<Listing> {
         for _ in 0..3 {
             let mut entries = Vec::new();
             let mut after = String::new();
@@ -149,12 +190,12 @@ impl Client {
                 }
                 entries.extend(page.entries);
                 match page.next {
-                    Some(next) => after = next,
-                    None => return Ok((page.generation, entries)),
+                    None => return Ok(Listing { generation: page.generation, entries }),
+                    Some(next) => after = advanced(&after, next)?,
                 }
             }
         }
-        Err(ClientError::Malformed("its catalog kept changing while it was listed".into()))
+        Err(ClientError::Refused(ApiError::new(ErrorCode::Busy, "its catalog kept changing while it was listed")))
     }
 
     /// The library's `.photoflock` files as they are now, when the server serves the library.
@@ -165,8 +206,8 @@ impl Client {
             let page = decode(DataPage::decode(&self.get(page_target(Folder::Library, FolderRoute::DataListing, &after))?))?;
             entries.extend(page.entries);
             match page.next {
-                Some(next) => after = next,
                 None => return Ok(entries),
+                Some(next) => after = advanced(&after, next)?,
             }
         }
     }
@@ -184,7 +225,7 @@ impl Client {
             let body = self.authorized(Request::new("POST", paths::THUMBNAILS).json(&request.to_json()))?.body;
             let items = decode(frame::decode(&body))?;
             if items.len() != batch.len() {
-                return Err(ClientError::Malformed("thumbnails for other photos than asked".into()));
+                return Err(malformed("thumbnails for other photos than asked"));
             }
             found.extend(batch.iter().cloned().zip(items).filter_map(|(digest, jpeg)| Some((digest, jpeg.filter(|j| !j.is_empty())?))));
         }
@@ -192,21 +233,21 @@ impl Client {
     }
 
     /// Previews (upright JPEGs, with their sizes) by content SHA-256; a digest the server has none for is left out.
-    pub fn previews(&self, digests: &[String]) -> Result<HashMap<String, (PreviewHeader, Vec<u8>)>> {
+    pub fn previews(&self, digests: &[String]) -> Result<HashMap<String, Preview>> {
         let mut found = HashMap::new();
         for batch in digests.chunks(PreviewsRequest::MAX) {
             let request = PreviewsRequest { digests: batch.to_vec() };
             let body = self.authorized(Request::new("POST", paths::PREVIEWS).json(&request.to_json()))?.body;
             let items = decode(decode_previews(&body))?;
             if items.len() != batch.len() {
-                return Err(ClientError::Malformed("previews for other photos than asked".into()));
+                return Err(malformed("previews for other photos than asked"));
             }
             for (digest, (header, jpeg)) in batch.iter().zip(items) {
                 if header.sha256 != *digest {
                     return Err(malformed("previews for other photos than asked"));
                 }
                 if let (Some(jpeg), Some(_)) = (jpeg, &header.preview) {
-                    found.insert(digest.clone(), (header, jpeg));
+                    found.insert(digest.clone(), Preview { header, jpeg });
                 }
             }
         }
@@ -218,41 +259,54 @@ impl Client {
         not_found_as_none(self.get(path_target(folder, FolderRoute::Preview, path)))
     }
 
-    /// The file's bytes, or those in `range` (fewer at its end), and the whole file's size. An empty range asks only
-    /// for the size.
-    pub fn original(&self, folder: Folder, path: &str, range: Option<Range<u64>>) -> Result<(Vec<u8>, u64)> {
+    /// The file's bytes, or those in `range` (fewer at its end, none past it), and the whole file's size. An empty
+    /// range asks only for the size. With `sha256` (the listing's), a range is read only from that content: a file
+    /// that changed since is `Changed`, never bytes of two versions. A whole file is read up to `WHOLE_FILE_LIMIT`.
+    pub fn original(&self, folder: Folder, path: &str, range: Option<Range<u64>>, sha256: Option<&str>) -> Result<Original> {
         let target = path_target(folder, FolderRoute::Original, path);
         let Some(range) = range else {
-            let body = self.get(target)?;
-            let size = body.len() as u64;
-            return Ok((body, size));
+            let data = self.authorized(Request::new("GET", &target).limit(WHOLE_FILE_LIMIT))?.body;
+            return Ok(Original { total: data.len() as u64, data });
         };
         if range.is_empty() {
             let answer = self.authorized(Request::new("HEAD", &target))?;
-            let size = answer.header("Content-Length").and_then(|v| v.parse().ok()).ok_or_else(|| malformed("no size for a file"))?;
-            return Ok((Vec::new(), size));
+            let total = answer.header("Content-Length").and_then(|v| v.parse().ok()).ok_or_else(|| malformed("no size for a file"))?;
+            return Ok(Original { data: Vec::new(), total });
         }
-        let answer = self.authorized(Request::new("GET", &target).header("Range", &format!("bytes={}-{}", range.start, range.end - 1)))?;
-        if answer.status == 206 {
-            let total = answer
+        let length = usize::try_from(range.end - range.start).map_err(|_| malformed("a range too long to hold"))?;
+        let mut request = Request::new("GET", &target).header("Range", &format!("bytes={}-{}", range.start, range.end - 1));
+        request = request.limit(length.saturating_add(64 << 10));
+        if let Some(sha256) = sha256 {
+            request = request.header("If-Range", &format!("\"{sha256}\""));
+        }
+        let answer = self.authorized_answer(request)?;
+        let total = |answer: &Answer| -> Result<u64> {
+            answer
                 .header("Content-Range")
                 .and_then(|v| v.rsplit('/').next()?.parse().ok())
-                .ok_or_else(|| malformed("a partial answer without its range"))?;
-            return Ok((answer.body, total));
+                .ok_or_else(|| malformed("a range answer without its size"))
+        };
+        // Past the end (or any range of an empty file): no bytes, and the size.
+        if answer.code == 416 {
+            return Ok(Original { data: Vec::new(), total: total(&answer)? });
         }
-        // The whole file (a range it didn't take): the part asked for.
-        let total = answer.body.len() as u64;
-        let start = range.start.min(total) as usize;
-        let end = range.end.min(total) as usize;
-        Ok((answer.body[start..end].to_vec(), total))
+        let answer = ok(answer)?;
+        match answer.code {
+            206 => Ok(Original { total: total(&answer)?, data: answer.body }),
+            // The whole file instead of a range: it isn't the content asked for.
+            _ if sha256.is_some() => Err(ClientError::Changed),
+            _ => {
+                let total = answer.body.len() as u64;
+                let (start, end) = (range.start.min(total) as usize, range.end.min(total) as usize);
+                Ok(Original { data: answer.body[start..end].to_vec(), total })
+            }
+        }
     }
 
     /// A one-time key for another device to enrol with, asked for on the home network only.
     pub fn pairing_key(&self) -> Result<PairingKey> {
-        if self.transport.is_remote() {
-            return Err(ClientError::EnrolAtHome);
-        }
-        let body = self.authorized(Request::new("POST", paths::PAIRING).json(&flock_format::json::ObjectBuilder::new().build()))?.body;
+        let body =
+            self.authorized(Request::new("POST", paths::PAIRING).json(&flock_format::json::ObjectBuilder::new().build())).map_err(not_at_home)?.body;
         decode(PairingKey::decode(&body))
     }
 
@@ -261,6 +315,19 @@ impl Client {
         let body = self.authorized(Request::new("POST", paths::CONSOLE).json(&flock_format::json::ObjectBuilder::new().build()))?.body;
         decode(ConsoleLink::decode(&body))
     }
+}
+
+/// A lock that a panic elsewhere (in a `KeySource` of another language's) doesn't make unusable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The next page's cursor, which must move on: a server that repeats one would be listed forever.
+fn advanced(after: &str, next: String) -> Result<String> {
+    if next == after {
+        return Err(malformed("a listing whose cursor doesn't move on"));
+    }
+    Ok(next)
 }
 
 fn page_target(folder: Folder, route: FolderRoute, after: &str) -> String {
@@ -279,19 +346,35 @@ fn check_protocols(theirs: &[i64]) -> Result<()> {
     }
 }
 
-/// The answer, when it's a success; the server's reason otherwise.
-fn ok(answer: Response) -> Result<Response> {
-    if (200..300).contains(&answer.status) {
+/// The answer, when it's a success; the server's reason otherwise. An answer without one (a HEAD's) is named by its
+/// status.
+fn ok(answer: Answer) -> Result<Answer> {
+    if (200..300).contains(&answer.code) {
         return Ok(answer);
     }
-    match ApiError::decode(&answer.body) {
-        Ok(error) => Err(ClientError::Refused(error)),
-        Err(_) => Err(malformed(&format!("status {}", answer.status))),
+    if let Ok(error) = ApiError::decode(&answer.body) {
+        return Err(ClientError::Refused(error));
     }
+    let code = match answer.code {
+        400 => ErrorCode::BadRequest,
+        401 => ErrorCode::Token,
+        404 => ErrorCode::NotFound,
+        503 => ErrorCode::Busy,
+        status => return Err(malformed(&format!("status {status}"))),
+    };
+    Err(ClientError::Refused(ApiError::new(code, format!("status {}", answer.code))))
 }
 
-fn checked(answer: Response) -> Result<Vec<u8>> {
+fn checked(answer: Answer) -> Result<Vec<u8>> {
     ok(answer).map(|answer| answer.body)
+}
+
+/// A refusal as a bad request, of a request that's well formed, is the server's way of saying it's done at home only.
+fn not_at_home(error: ClientError) -> ClientError {
+    match error {
+        ClientError::Refused(e) if e.code == ErrorCode::BadRequest => ClientError::NotAtHome,
+        other => other,
+    }
 }
 
 fn not_found_as_none(result: Result<Vec<u8>>) -> Result<Option<Vec<u8>>> {

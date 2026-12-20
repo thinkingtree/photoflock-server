@@ -4,12 +4,12 @@
 use flock_format::envelope::Envelope;
 use flock_format::hashes::sha256_hex;
 use flock_format::json::Json;
+use flock_protocol::http1::Answer;
 use flock_protocol::*;
 use flock_store::{Clock, LocalStore, Store};
 use photoflock_server::config::{Config, LibraryPhotos, LibrarySource};
 use photoflock_server::keys::Keys;
 use photoflock_server::Helper;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -201,98 +201,33 @@ fn with_automatic_connection_off_the_key_is_withdrawn() {
 
 // ---- The API over TLS ----
 
-/// Accepts exactly the certificate with this SHA-256, as the apps do.
-#[derive(Debug)]
-struct Pinned(String);
-
-impl rustls::client::danger::ServerCertVerifier for Pinned {
-    fn verify_server_cert(
-        &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &rustls::pki_types::ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        if sha256_hex(end_entity) == self.0 {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::General("not the pinned certificate".into()))
-        }
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &provider().signature_verification_algorithms)
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &provider().signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        provider().signature_verification_algorithms.supported_schemes()
-    }
-}
-
-#[allow(deprecated)]
-fn provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
-struct Client {
-    address: std::net::SocketAddr,
-    config: Arc<rustls::ClientConfig>,
-}
-
-struct Answer {
-    code: u16,
-    headers: String,
-    body: Vec<u8>,
-}
+/// Raw requests to the API over HTTPS pinned to its certificate (`flock_client::PinnedHttps`), for checking the
+/// server's answers to what a well-behaved client never sends.
+struct Client(flock_client::PinnedHttps);
 
 impl Client {
     fn new(address: std::net::SocketAddr, fingerprint: &str) -> Client {
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned(fingerprint.into())))
-            .with_no_client_auth();
-        Client { address, config: Arc::new(config) }
+        Client(flock_client::PinnedHttps::new(vec![address.to_string()], fingerprint, std::time::Duration::from_secs(10)))
     }
 
-    fn send(&self, method: &str, target: &str, token: Option<&str>, extra: &str, body: &[u8]) -> std::io::Result<Answer> {
-        let socket = std::net::TcpStream::connect(self.address)?;
-        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
-        let connection =
-            rustls::ClientConnection::new(self.config.clone(), "photoflock-helper".try_into().unwrap()).map_err(std::io::Error::other)?;
-        let mut tls = rustls::StreamOwned::new(connection, socket);
-        let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-        let head = format!("{method} {target} HTTP/1.1\r\nHost: helper\r\nConnection: close\r\n{auth}{extra}Content-Length: {}\r\n\r\n", body.len());
-        tls.write_all(head.as_bytes())?;
-        tls.write_all(body)?;
-        tls.flush()?;
-        let mut all = Vec::new();
-        // The helper ends a closed connection without close_notify; what arrived before counts.
-        let _ = tls.read_to_end(&mut all);
-        let split = all.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| std::io::Error::other("no head"))?;
-        let headers = String::from_utf8_lossy(&all[..split]).to_string();
-        let code = headers[9..12].parse().unwrap();
-        Ok(Answer { code, headers, body: all[split + 4..].to_vec() })
+    fn send(&self, method: &str, target: &str, token: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -> flock_client::Result<Answer> {
+        use flock_client::Transport;
+        let mut request = flock_client::Request::new(method, target);
+        request.body = body.to_vec();
+        if let Some(token) = token {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        Ok(self.0.send(&request)?.answer)
     }
 
     fn get(&self, target: &str, token: Option<&str>) -> Answer {
-        self.send("GET", target, token, "", b"").unwrap()
+        self.send("GET", target, token, &[], b"").unwrap()
     }
     fn post(&self, target: &str, token: Option<&str>, json: &Json) -> Answer {
-        self.send("POST", target, token, "Content-Type: application/json\r\n", json.to_compact().as_bytes()).unwrap()
+        self.send("POST", target, token, &[("Content-Type", "application/json")], json.to_compact().as_bytes()).unwrap()
     }
 }
 
@@ -390,7 +325,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
 
     // A client pinned to another certificate never gets as far as HTTP.
     let impostor = Client::new(running.address, &"0".repeat(64));
-    assert!(impostor.send("GET", paths::HELLO, None, "", b"").is_err());
+    assert!(impostor.send("GET", paths::HELLO, None, &[], b"").is_err());
 
     let client = Client::new(running.address, &connection.fingerprint);
     // Nothing but hello and enrolment without a token.
@@ -436,9 +371,10 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert_eq!((first.entries[0].width, first.entries[0].kind), (Some(1200), FileKind::Image));
     assert_eq!(first.entries[0].sha256, sha256_hex(&big));
     let next = first.next.clone().unwrap();
-    let second =
-        ListingPage::decode(&client.get(&format!("{}?limit=1&after={}", archive(paths::FolderRoute::Listing), encode(&next)), Some(&token)).body)
-            .unwrap();
+    let second = ListingPage::decode(
+        &client.get(&format!("{}?limit=1&after={}", archive(paths::FolderRoute::Listing), flock_format::percent::encode(&next)), Some(&token)).body,
+    )
+    .unwrap();
     assert_eq!(second.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["2024/clip.mov"]);
     assert_eq!(second.next, None);
     assert_eq!(second.generation, first.generation);
@@ -460,33 +396,39 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert_eq!(decode_previews(&answer.body).unwrap(), vec![(PreviewHeader { sha256: sha256_hex(&big), preview: None }, None)]);
 
     // Originals, whole and in ranges.
-    let target = format!("{}?path={}", archive(paths::FolderRoute::Original), encode("2024/Summer/IMG 1+2.jpg"));
+    let target = format!("{}?path={}", archive(paths::FolderRoute::Original), flock_format::percent::encode("2024/Summer/IMG 1+2.jpg"));
     let whole = client.get(&target, Some(&token));
     assert_eq!((whole.code, whole.body == big), (200, true));
-    assert!(whole.headers.contains("Content-Type: image/jpeg"));
-    let part = client.send("GET", &target, Some(&token), "Range: bytes=10-19\r\n", b"").unwrap();
+    assert_eq!(whole.header("Content-Type"), Some("image/jpeg"));
+    let part = client.send("GET", &target, Some(&token), &[("Range", "bytes=10-19")], b"").unwrap();
     assert_eq!((part.code, part.body.as_slice()), (206, &big[10..20]));
-    assert!(part.headers.contains(&format!("Content-Range: bytes 10-19/{}", big.len())));
-    let tail = client.send("GET", &target, Some(&token), "Range: bytes=-5\r\n", b"").unwrap();
+    assert_eq!(part.header("Content-Range"), Some(format!("bytes 10-19/{}", big.len()).as_str()));
+    let tail = client.send("GET", &target, Some(&token), &[("Range", "bytes=-5")], b"").unwrap();
     assert_eq!(tail.body.as_slice(), &big[big.len() - 5..]);
-    assert_eq!(client.send("GET", &target, Some(&token), "Range: bytes=999999999-\r\n", b"").unwrap().code, 416);
+    assert_eq!(client.send("GET", &target, Some(&token), &[("Range", "bytes=999999999-")], b"").unwrap().code, 416);
     // The entity tag is the content's digest, and a range is honoured only against it.
     let tag = format!("\"{}\"", sha256_hex(&big));
-    assert!(whole.headers.contains(&format!("ETag: {tag}")), "{}", whole.headers);
-    let resumed = client.send("GET", &target, Some(&token), &format!("Range: bytes=10-19\r\nIf-Range: {tag}\r\n"), b"").unwrap();
+    assert_eq!(whole.header("ETag"), Some(tag.as_str()), "{:?}", whole.headers);
+    let resumed = client.send("GET", &target, Some(&token), &[("Range", "bytes=10-19"), ("If-Range", &tag)], b"").unwrap();
     assert_eq!((resumed.code, resumed.body.as_slice()), (206, &big[10..20]));
-    let other = client.send("GET", &target, Some(&token), &format!("Range: bytes=10-19\r\nIf-Range: \"{}\"\r\n", "0".repeat(64)), b"").unwrap();
+    let other =
+        client.send("GET", &target, Some(&token), &[("Range", "bytes=10-19"), ("If-Range", &format!("\"{}\"", "0".repeat(64)))], b"").unwrap();
     assert_eq!((other.code, other.body == big), (200, true), "another version's range gets the whole file");
     // A JPEG has no preview to give: the original is it.
-    assert_eq!(client.get(&format!("{}?path={}", archive(paths::FolderRoute::Preview), encode("2024/Summer/IMG 1+2.jpg")), Some(&token)).code, 404);
+    assert_eq!(
+        client
+            .get(&format!("{}?path={}", archive(paths::FolderRoute::Preview), flock_format::percent::encode("2024/Summer/IMG 1+2.jpg")), Some(&token))
+            .code,
+        404
+    );
 
     // Only what the catalog lists: no other file, no link out, nothing outside the folder.
     for path in ["notes.txt", "link.jpg", "../secret.jpg", "2024/../2024/clip.mov", "/etc/passwd", "../data/access.sqlite", "2024", ""] {
-        let answer = client.get(&format!("{}?path={}", archive(paths::FolderRoute::Original), encode(path)), Some(&token));
+        let answer = client.get(&format!("{}?path={}", archive(paths::FolderRoute::Original), flock_format::percent::encode(path)), Some(&token));
         assert_eq!(answer.code, 404, "{path}");
     }
     for (method, target) in [("DELETE", "/v1/original?path=2024/clip.mov"), ("PUT", "/v1/listing"), ("GET", "/v1/../data")] {
-        assert_eq!(client.send(method, target, Some(&token), "", b"").unwrap().code, 404, "{method} {target}");
+        assert_eq!(client.send(method, target, Some(&token), &[], b"").unwrap().code, 404, "{method} {target}");
     }
 
     // Revoked: the token stops working at once, and the device can't enrol again until it's allowed.
@@ -504,16 +446,6 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     let mut names: Vec<String> = walk(&photos);
     names.sort();
     assert_eq!(names, vec!["2024/Summer/IMG 1+2.jpg", "2024/clip.mov", "link.jpg", "notes.txt"]);
-}
-
-/// Percent-encodes everything but unreserved characters and `/`, as the apps encode a path.
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 fn walk(root: &Path) -> Vec<String> {
@@ -599,7 +531,9 @@ fn a_row_that_does_not_read_at_a_page_boundary_neither_ends_the_listing_nor_repe
     let (mut listed, mut pages, mut after) = (Vec::new(), 0, String::new());
     loop {
         let page = ListingPage::decode(
-            &client.get(&format!("{}?limit=2&after={}", archive(paths::FolderRoute::Listing), encode(&after)), Some(&token)).body,
+            &client
+                .get(&format!("{}?limit=2&after={}", archive(paths::FolderRoute::Listing), flock_format::percent::encode(&after)), Some(&token))
+                .body,
         )
         .unwrap();
         pages += 1;
@@ -831,9 +765,15 @@ fn a_library_on_the_servers_own_disks_is_served_with_its_photoflock() {
     assert!(listed.iter().all(|p| !p.contains("connect.json") && !p.contains(".tmp")), "{listed:?}");
     assert!(listed.windows(2).all(|w| w[0] < w[1]));
     let first = DataPage::decode(&client.get(&format!("{data_listing}?limit=1"), Some(&token)).body).unwrap();
-    let rest = DataPage::decode(&client.get(&format!("{data_listing}?after={}", encode(first.next.as_deref().unwrap())), Some(&token)).body).unwrap();
+    let rest = DataPage::decode(
+        &client.get(&format!("{data_listing}?after={}", flock_format::percent::encode(first.next.as_deref().unwrap())), Some(&token)).body,
+    )
+    .unwrap();
     assert_eq!(first.entries.len() + rest.entries.len(), page.entries.len());
-    let data = |path: &str| client.get(&format!("{}?path={}", paths::folder(Folder::Library, paths::FolderRoute::Data), encode(path)), Some(&token));
+    let data = |path: &str| {
+        client
+            .get(&format!("{}?path={}", paths::folder(Folder::Library, paths::FolderRoute::Data), flock_format::percent::encode(path)), Some(&token))
+    };
     assert_eq!(data("settings/people.json").body, b"{}");
     // The enrolment key under another spelling too: macOS and Windows open names ignoring case.
     let shouted = connect_path(HELPER).to_uppercase();
@@ -889,7 +829,7 @@ fn thumbnails_cover_every_served_folder_once() {
 /// The device's end in `flock-client`, against the server: what a device reading the library does from enrolment on.
 #[test]
 fn flock_client_enrols_and_reads_what_a_device_reads() {
-    use flock_client::{ClientError, PinnedHttps, Transport};
+    use flock_client::{ClientError, Exchanged, Original, PinnedHttps, Request, Transport};
     let temp = temp("client");
     let photos = temp.0.join("photos");
     std::fs::create_dir_all(photos.join("2024/Summer")).unwrap();
@@ -897,6 +837,7 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     std::fs::write(photos.join("2024/Summer/IMG 1+2 é.jpg"), &big).unwrap();
     let clip: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(photos.join("2024/clip.mov"), &clip).unwrap();
+    std::fs::write(photos.join("2024/empty.mov"), b"").unwrap();
     let library = temp.0.join("library");
     let beach = jpeg(900, 600);
     std::fs::write(library.join("beach.jpg"), &beach).unwrap();
@@ -908,15 +849,18 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     helper.pass().unwrap();
     let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
     let address = running.address.to_string();
-    let https = |fingerprint: &str| Box::new(PinnedHttps::new(vec![address.clone()], fingerprint, std::time::Duration::from_secs(10)));
+    let second = std::time::Duration::from_secs(10);
+    let https = |fingerprint: &str| Arc::new(PinnedHttps::new(vec![address.clone()], fingerprint, second));
     let store = helper.store.clone();
-    let library_key = move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok());
+    let library_key = Arc::new(move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
 
-    // Another certificate at the address is told apart from no answer at all.
-    let impostor = flock_client::Client::new(https(&"0".repeat(64)), DEVICE, "Sam's PC", None, None);
+    // Another certificate at the address is told apart from no answer at all, and an address that answers right wins.
+    let impostor = flock_client::Client::new(https(&"0".repeat(64)), DEVICE, "Sam's iPhone", None, None);
     assert_eq!(impostor.hello().unwrap_err(), ClientError::CertificateChanged);
-    let nowhere = PinnedHttps::new(vec!["127.0.0.1:1".into()], &running.fingerprint, std::time::Duration::from_secs(2));
-    assert!(matches!(nowhere.send(&flock_client::Request::new("GET", paths::HELLO)), Err(ClientError::Unreachable(_))));
+    let nowhere = PinnedHttps::new(vec!["127.0.0.1:1".into()], &running.fingerprint, second);
+    assert!(matches!(nowhere.send(&Request::new("GET", paths::HELLO)), Err(ClientError::Unreachable(_))));
+    let second_address = PinnedHttps::new(vec!["127.0.0.1:1".into(), address.clone()], &running.fingerprint, second);
+    assert_eq!(second_address.send(&Request::new("GET", paths::HELLO)).unwrap().answer.code, 200);
 
     // A key the server replaced is read again; a token it doesn't know is replaced by enrolling once more.
     let reads = AtomicI64::new(0);
@@ -925,32 +869,44 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
         let key = key()?;
         Some(if reads.fetch_add(1, Ordering::SeqCst) == 0 { ConnectKey { key_id: "rotated-away".into(), ..key } } else { key })
     };
-    let client = flock_client::Client::new(https(&running.fingerprint), DEVICE, "Sam's PC", Some("f".repeat(64)), Some(Box::new(keys)));
+    let client = flock_client::Client::new(https(&running.fingerprint), DEVICE, "Sam's iPhone", Some("f".repeat(64)), Some(Arc::new(keys)));
     let info = client.info().unwrap();
     assert_eq!(info.device, DEVICE);
-    assert_eq!(info.folders.iter().map(|f| (f.folder, f.files)).collect::<Vec<_>>(), vec![(Folder::Archive, 2), (Folder::Library, 1)]);
+    assert_eq!(info.folders.iter().map(|f| (f.folder, f.files)).collect::<Vec<_>>(), vec![(Folder::Archive, 3), (Folder::Library, 1)]);
     let token = client.token().unwrap();
     assert_ne!(token, "f".repeat(64));
 
-    // Listings, thumbnails and previews by content, originals whole and by range.
-    let (generation, entries) = client.listing(Folder::Archive).unwrap();
-    assert_eq!(generation, info.folders[0].generation);
-    assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["2024/Summer/IMG 1+2 é.jpg", "2024/clip.mov"]);
+    // Listings, thumbnails and previews by content.
+    let listing = client.listing(Folder::Archive).unwrap();
+    assert_eq!(listing.generation, info.folders[0].generation);
+    let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, vec!["2024/Summer/IMG 1+2 é.jpg", "2024/clip.mov", "2024/empty.mov"]);
     let digests = vec![sha256_hex(&big), sha256_hex(&clip), "c".repeat(64)];
     let thumbnails = client.thumbnails(&digests).unwrap();
     assert_eq!(thumbnails.keys().collect::<Vec<_>>(), vec![&sha256_hex(&big)]);
     let previews = client.previews(&digests).unwrap();
     assert_eq!(previews.keys().collect::<Vec<_>>(), vec![&sha256_hex(&big)]);
-    assert_eq!(previews[&sha256_hex(&big)].0.preview.map(|p| p.width), Some(2048));
-    assert_eq!(client.original(Folder::Archive, "2024/Summer/IMG 1+2 é.jpg", None).unwrap(), (big.clone(), big.len() as u64));
-    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(10..20)).unwrap(), (clip[10..20].to_vec(), 5000));
-    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(4990..6000)).unwrap(), (clip[4990..].to_vec(), 5000));
-    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(0..0)).unwrap(), (vec![], 5000));
-    assert!(matches!(client.original(Folder::Archive, "missing.jpg", None), Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound));
+    assert_eq!(previews[&sha256_hex(&big)].header.preview.map(|p| p.width), Some(2048));
+
+    // Originals whole and by range: fewer at the end, none past it or of an empty file, and only the content asked for.
+    let original = |path: &str, range: Option<std::ops::Range<u64>>, sha256: Option<&str>| client.original(Folder::Archive, path, range, sha256);
+    let bytes = |data: &[u8], total: usize| Original { data: data.to_vec(), total: total as u64 };
+    assert_eq!(original("2024/Summer/IMG 1+2 é.jpg", None, None).unwrap(), bytes(&big, big.len()));
+    let clip_digest = sha256_hex(&clip);
+    assert_eq!(original("2024/clip.mov", Some(10..20), Some(&clip_digest)).unwrap(), bytes(&clip[10..20], 5000));
+    assert_eq!(original("2024/clip.mov", Some(4990..6000), None).unwrap(), bytes(&clip[4990..], 5000));
+    assert_eq!(original("2024/clip.mov", Some(5000..6000), None).unwrap(), bytes(&[], 5000));
+    assert_eq!(original("2024/clip.mov", Some(0..0), None).unwrap(), bytes(&[], 5000));
+    assert_eq!(original("2024/empty.mov", Some(0..65536), None).unwrap(), bytes(&[], 0));
+    assert_eq!(original("2024/clip.mov", Some(10..20), Some(&"0".repeat(64))).unwrap_err(), ClientError::Changed);
+    for range in [None, Some(0..0), Some(0..10)] {
+        let refused = original("missing.jpg", range.clone(), None).unwrap_err();
+        assert!(matches!(&refused, ClientError::Refused(e) if e.code == ErrorCode::NotFound), "{range:?}: {refused:?}");
+    }
     assert_eq!(client.raw_preview(Folder::Archive, "2024/clip.mov").unwrap(), None);
 
     // The library's own photos and its .photoflock.
-    let (_, entries) = client.listing(Folder::Library).unwrap();
+    let entries = client.listing(Folder::Library).unwrap().entries;
     assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["beach.jpg"]);
     let data = client.data_listing().unwrap();
     assert!(data.iter().any(|e| e.path == "settings/people.json"), "{data:?}");
@@ -958,30 +914,29 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_eq!(client.data("settings/people.json").unwrap().as_deref(), Some(&b"{}"[..]));
     assert_eq!(client.data("settings/nobody.json").unwrap(), None);
 
-    // Away from home a device neither enrols nor asks for pairing keys, and keeps a token the server refuses.
+    // Away from home a device neither enrols with the library's key nor asks for pairing keys, and keeps a token the
+    // server refuses. Here the server judges "away" by the address, so a transport only says it's remote.
     struct Away(PinnedHttps);
     impl Transport for Away {
-        fn send(&self, request: &flock_client::Request) -> flock_client::Result<flock_client::Response> {
-            self.0.send(request)
-        }
-        fn is_remote(&self) -> bool {
-            true
+        fn send(&self, request: &Request) -> flock_client::Result<Exchanged> {
+            Ok(Exchanged { remote: true, ..self.0.send(request)? })
         }
     }
-    let away_https = PinnedHttps::new(vec![address.clone()], &running.fingerprint, std::time::Duration::from_secs(10));
-    let away = flock_client::Client::new(Box::new(Away(away_https)), DEVICE, "Sam's PC", Some("e".repeat(64)), Some(Box::new(library_key.clone())));
-    assert_eq!(away.info().unwrap_err(), ClientError::EnrolAtHome);
-    assert_eq!(away.token(), Some("e".repeat(64)));
-    assert_eq!(away.pairing_key().unwrap_err(), ClientError::EnrolAtHome);
+    let away = || Arc::new(Away(PinnedHttps::new(vec![address.clone()], &running.fingerprint, second)));
+    let roaming = flock_client::Client::new(away(), DEVICE, "Sam's iPhone", Some("e".repeat(64)), Some(library_key.clone()));
+    assert_eq!(roaming.info().unwrap_err(), ClientError::NotAtHome);
+    assert_eq!(roaming.token(), Some("e".repeat(64)));
 
-    // A device that can't read the library pairs with a code from one that can.
+    // A device that can't read the library pairs with a code from one that can, from anywhere; once.
     let key = client.pairing_key().unwrap();
     let device_file = Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap();
     let code = PairingCode { helper: HELPER.into(), name: "DiskStation".into(), connection: Connection::from_device(&device_file).unwrap(), key };
     let code = PairingCode::parse(&code.to_text()).unwrap();
-    let phone = flock_client::Client::new(https(&code.connection.fingerprint), "PHONE-1", "Sam's PC", None, None);
+    let phone = flock_client::Client::new(away(), "PHONE-1", "Sam's phone", None, None);
     assert_eq!(phone.info().unwrap_err(), ClientError::NoKey);
     phone.pair(&code).unwrap();
     assert_eq!(phone.info().unwrap().device, "PHONE-1");
     assert!(matches!(phone.pair(&code), Err(ClientError::Refused(e)) if e.code == ErrorCode::StaleKey), "good once");
+    let refused_token = flock_client::Client::new(away(), "PHONE-2", "Sam's phone", Some("d".repeat(64)), None);
+    assert_eq!(refused_token.info().unwrap_err(), ClientError::NoKey, "pair again, not 'connect at home'");
 }

@@ -12,6 +12,7 @@
 
 pub mod frame;
 pub mod hmac;
+pub mod http1;
 pub mod messages;
 
 pub use messages::*;
