@@ -3,6 +3,7 @@
 
 use crate::compression;
 use crate::json::{Json, ObjectBuilder};
+use crate::manifest::{Entry, Manifest};
 use crate::FormatError;
 use chrono::{DateTime, Datelike, FixedOffset};
 use std::collections::BTreeMap;
@@ -84,6 +85,55 @@ pub fn listed_month(path: &str) -> Option<(Listed, &str)> {
     let bytes = month.as_bytes();
     let dated = bytes.len() == 7 && bytes[4] == b'-' && bytes.iter().enumerate().all(|(i, b)| i == 4 || b.is_ascii_digit());
     (month == UNDATED || dated).then_some((listed, month))
+}
+
+/// What a published index lists, read from its manifest: its attributes and each month's rows and prints files. It
+/// reads nothing else; a reader fetches the files it needs and checks them against their entries (`Entry::verifies`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Index {
+    pub info: Info,
+    pub rows: BTreeMap<String, Entry>,
+    pub prints: BTreeMap<String, Entry>,
+}
+
+impl Index {
+    /// The index a manifest describes; None for the placeholder a writer saves before its first (nothing published
+    /// yet). An error for a manifest that isn't an index's or whose rows are a newer format.
+    pub fn from_manifest(manifest: &Manifest) -> Result<Option<Index>, NotAnIndex> {
+        if manifest.is_placeholder() {
+            return Ok(None);
+        }
+        let info = Info::from_attributes(manifest.attributes.as_ref().unwrap_or(&BTreeMap::new()))?;
+        let (mut rows, mut prints) = (BTreeMap::new(), BTreeMap::new());
+        for entry in &manifest.files {
+            match listed_month(&entry.path) {
+                Some((Listed::Rows, month)) => rows.insert(month.to_string(), entry.clone()),
+                Some((Listed::Prints, month)) => prints.insert(month.to_string(), entry.clone()),
+                None => None,
+            };
+        }
+        Ok(Some(Index { info, rows, prints }))
+    }
+
+    /// Each month's file of one kind.
+    pub fn files(&self, listed: Listed) -> &BTreeMap<String, Entry> {
+        match listed {
+            Listed::Rows => &self.rows,
+            Listed::Prints => &self.prints,
+        }
+    }
+
+    /// The months whose file of `listed` a reader holding `read` (month → the `sha256` of the file it last read) must
+    /// read again, in order. By content, not revision: a writer starting the folder over can never make a new file
+    /// look like one already read.
+    pub fn changed_months(&self, listed: Listed, read: &BTreeMap<String, String>) -> Vec<String> {
+        self.files(listed).iter().filter(|(month, entry)| read.get(*month) != Some(&entry.sha256)).map(|(month, _)| month.clone()).collect()
+    }
+
+    /// The months a reader holding `read` should forget: no longer listed.
+    pub fn removed_months(&self, listed: Listed, read: &BTreeMap<String, String>) -> Vec<String> {
+        read.keys().filter(|month| !self.files(listed).contains_key(*month)).cloned().collect()
+    }
 }
 
 /// The two kinds of file an index lists.
@@ -355,7 +405,11 @@ impl Info {
             writer_name: attributes.get("writerName").cloned(),
             includes_people: attributes.get("people").is_some_and(|people| people == "1"),
             calendar_time_zone: attributes.get("calendarTimeZone").cloned(),
-            extra: attributes.iter().filter(|(key, _)| !INFO_KEYS.contains(&key.as_str()) && key.as_str() != "rowFormat").map(|(k, v)| (k.clone(), v.clone())).collect(),
+            extra: attributes
+                .iter()
+                .filter(|(key, _)| !INFO_KEYS.contains(&key.as_str()) && key.as_str() != "rowFormat")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         })
     }
 
@@ -399,6 +453,40 @@ mod folder_layer_tests {
         for other in ["rows/2024-7-0123.rows", "rows/notes.rows", "prints/2024-07-01.rows", "lease.json"] {
             assert_eq!(listed_month(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn an_index_lists_its_months_and_what_changed() {
+        let info = Info {
+            role: "library".into(),
+            id: "L".into(),
+            writer: "W".into(),
+            writer_name: None,
+            includes_people: false,
+            calendar_time_zone: None,
+            extra: BTreeMap::new(),
+        };
+        let mut manifest = Manifest::placeholder(0);
+        assert_eq!(Index::from_manifest(&manifest), Ok(None));
+        manifest.fresh = None;
+        assert_eq!(Index::from_manifest(&manifest), Err(NotAnIndex::Missing));
+        manifest.attributes = Some(info.attributes());
+        manifest.files = ["rows/2024-07-aaaa.rows", "rows/undated-bbbb.rows", "prints/2024-07-cccc.prints", "notes.txt"]
+            .iter()
+            .map(|path| Entry::of(path, path.as_bytes()))
+            .collect();
+        let index = Index::from_manifest(&manifest).unwrap().unwrap();
+        assert_eq!(index.info, info);
+        assert_eq!(index.rows.keys().collect::<Vec<_>>(), ["2024-07", "undated"]);
+        assert_eq!(index.prints.keys().collect::<Vec<_>>(), ["2024-07"]);
+        let read = BTreeMap::from([
+            ("2024-07".to_string(), index.rows["2024-07"].sha256.clone()),
+            ("2023-01".to_string(), "gone".to_string()),
+            ("undated".to_string(), "old".to_string()),
+        ]);
+        assert_eq!(index.changed_months(Listed::Rows, &read), ["undated"]);
+        assert_eq!(index.removed_months(Listed::Rows, &read), ["2023-01"]);
+        assert_eq!(index.changed_months(Listed::Prints, &BTreeMap::new()), ["2024-07"]);
     }
 
     #[test]
