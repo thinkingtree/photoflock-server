@@ -17,7 +17,8 @@ const CLOSE: Duration = Duration::from_secs(2);
 
 /// This device's one remote-access endpoint, shared by every server it reaches: a relay keeps one home connection per
 /// key, so two endpoints with the device's key would keep displacing each other. Make one per process and pass it to
-/// each `RemoteAccess`. It's bound, and homed on a relay, only when first used: a device at home keeps no relay
+/// each `RemoteAccess`. It's homed on the relays it's made with: a server reached through it must use one of them too
+/// (they meet there). It's bound, and homed on a relay, only when first used: a device at home keeps no relay
 /// connection up. Drop it off async threads (it closes the endpoint, briefly).
 pub struct DeviceEndpoint {
     /// Its own, so a blocking `send` never runs inside the caller's (`Client` is called from threads of their own).
@@ -107,9 +108,9 @@ impl RemoteAccess {
     }
 
     /// The live connection, and whether it was made before (and may have closed unnoticed); or a new one. Requests
-    /// that waited on a dial that failed share its failure rather than each dialling in turn.
-    async fn connection(&self) -> Result<(Connection, bool)> {
-        let asked = Instant::now();
+    /// asked for before a dial failed (`asked`, waiting on it or on a stream) share its failure rather than each
+    /// dialling in turn.
+    async fn connection(&self, asked: Instant) -> Result<(Connection, bool)> {
         let mut dialled = self.connection.lock().await;
         if let Some(connection) = dialled.connection.as_ref().filter(|c| c.close_reason().is_none()) {
             return Ok((connection.clone(), true));
@@ -140,15 +141,17 @@ impl RemoteAccess {
     }
 
     async fn exchange(&self, request: &Request) -> Result<Exchanged> {
+        let asked = Instant::now();
         // Never more in flight than the server opens streams for: one past it would wait on another's stream.
         let _stream = self.streams.acquire().await.expect("never closed");
-        let (connection, reused) = self.connection().await?;
+        let (connection, reused) = self.connection(asked).await?;
         match self.exchange_on(&connection, request).await {
             // A kept connection the server had already closed (idle, or across sleep or a network change) is dialled
             // again and the request sent once more: every route is safe to repeat (a second enrolment replaces the
-            // token, a second pairing key the first).
+            // token, a second pairing key the first). One that died without a word (asleep, or on another network
+            // with no path left) is noticed only once QUIC's idle timeout closes it; until then a request times out.
             Err(ExchangeError::Lost(_)) if reused && connection.close_reason().is_some() => {
-                let (connection, _) = self.connection().await?;
+                let (connection, _) = self.connection(Instant::now()).await?;
                 self.exchange_on(&connection, request).await.map_err(ClientError::from)
             }
             other => other.map_err(ClientError::from),
