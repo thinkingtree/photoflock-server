@@ -13,7 +13,11 @@
       "rule" : "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B"
     },
     null,
-    null
+    null,
+    {
+      "destination" : "Odd setup",
+      "rule" : "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B"
+    }
   ],
   "companionFolders" : [
     null,
@@ -33,6 +37,23 @@
         {
           "name" : "Originals",
           "showInLibrary" : true
+        }
+      ]
+    },
+    {
+      "companionFolders" : [
+        {
+          "name" : "Edits",
+          "showInLibrary" : true
+        }
+      ]
+    },
+    null,
+    {
+      "companionFolders" : [
+        {
+          "name" : "RAW",
+          "showInLibrary" : false
         }
       ]
     }
@@ -57,7 +78,21 @@
     },
     null,
     null,
-    null
+    null,
+    {
+      "birthday" : {
+        "day" : 1,
+        "month" : 9
+      },
+      "name" : "Integral"
+    },
+    null,
+    {
+      "name" : "Null birthday"
+    },
+    {
+      "name" : ""
+    }
   ],
   "templates" : [
     {
@@ -98,6 +133,23 @@
         }
       ]
     },
-    null
+    null,
+    null,
+    {
+      "rules" : [
+        {
+          "confirmed" : true,
+          "enabled" : true,
+          "id" : "ABCDEF01-2345-4678-89AB-CDEF01234567",
+          "kind" : "Documents",
+          "pattern" : "{title}"
+        }
+      ]
+    },
+    {
+      "rules" : [
+
+      ]
+    }
   ]
 }

@@ -430,11 +430,13 @@ fn settings_read_as_swift_reads_them() {
             assert_eq!(&read(value).unwrap_or(Json::Null), expected, "{kind} {index}");
         }
     };
-    check("person", "person", &|v| Person::from_value(v).map(|p| p.to_json()));
-    check("category", "category", &|v| Category::from_value(v).map(|c| c.to_json()));
+    // The goldens hold values without their files' IDs, which the readers check apart.
+    const ID: &str = "0f8e2c3a-5b7d-4e1f-9a2b-3c4d5e6f7a8b";
+    check("person", "person", &|v| Person::from_value(ID, v).map(|p| p.to_json()));
+    check("category", "category", &|v| Category::from_value(ID, v).map(|c| c.to_json()));
     check("templates", "templates", &|v| Templates::from_value(v).map(|t| t.to_json()));
     check("collection", "companionFolders", &|v| {
-        settings::companion_folders(v).map(|folders| {
+        settings::companion_folders_value(v).map(|folders| {
             let list = Json::Array(folders.iter().map(|f| f.to_json()).collect());
             flock_format::json::ObjectBuilder::new().set("companionFolders", list).build()
         })

@@ -27,7 +27,7 @@ Kind `templates`. How the library's folders are named.
 
 | Value key | Type | Meaning |
 |---|---|---|
-| `rules` | array | Folder templates, each below. |
+| `rules` | array | Folder templates, each below. Required: without it the file can't be read. Readers skip a rule they can't read (a `kind` they don't know, a missing key), not the list. |
 | `sectionConvention` | string, optional | `numbered` or `dated`. |
 | `sectionSplitting` | string, optional | `off`, `byDestination` or `byDay`. |
 
