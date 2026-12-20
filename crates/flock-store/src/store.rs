@@ -82,16 +82,16 @@ pub trait Store: Send + Sync {
         }
         Ok(true)
     }
-    /// Every file in `folder` and under it, hidden names and what's under them left out, as a cloud storage lists them
-    /// with their content hashes: what a mirror of the library is checked against, and what's read of a folder with
-    /// no copy on the NAS. Nil for storage that keeps no such listing (a folder on disk), and for a folder that isn't
-    /// there. Read-only.
     /// The files under `folder` (as `files`, keyed in lower case) with Dropbox's `content_hash` of each, from one
     /// listing: a writer checks the bytes it would write are there without downloading them. Nil for storage whose
     /// listing has no such hash (a folder on disk, which a writer reads back cheaply instead).
     fn content_hashes(&self, _folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
         Ok(None)
     }
+    /// Every file in `folder` and under it, hidden names and what's under them left out, as a cloud storage lists them
+    /// with their content hashes: what a mirror of the library is checked against, and what's read of a folder with
+    /// no copy on the NAS. Nil for storage that keeps no such listing (a folder on disk), and for a folder that isn't
+    /// there. Read-only.
     fn cloud_files(&self, folder: CloudFolder) -> Result<Option<Vec<CloudFile>>> {
         let _ = folder;
         Ok(None)
