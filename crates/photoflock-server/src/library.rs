@@ -11,7 +11,6 @@
 //! heartbeats, never land in two libraries.
 
 use flock_format::browse_index;
-use flock_format::envelope::Envelope;
 use flock_format::library::{DEVICES_FOLDER, FACTS_FOLDER, LIBRARY_PATH};
 use flock_protocol::HELPERS_FOLDER;
 use flock_store::{Result, ScopedStore, Store, StoreError};
@@ -40,8 +39,8 @@ pub fn writable(helper: &str) -> flock_store::store::Writable {
 /// The library's ID from its `library.json`. An error when it's missing or names no ID: the library's digest list and
 /// browse index are named by it.
 pub fn library_id(store: &dyn Store) -> std::result::Result<String, String> {
-    let data = store.data(LIBRARY_PATH).map_err(|e| format!("{LIBRARY_PATH}: {e}"))?.ok_or(format!("{LIBRARY_PATH} isn't there"))?;
-    let envelope = Envelope::decode(&data).map_err(|e| format!("{LIBRARY_PATH}: {e}"))?;
+    let envelope =
+        flock_store::devices::library_file(store).map_err(|e| format!("{LIBRARY_PATH}: {e}"))?.ok_or(format!("{LIBRARY_PATH} isn't there"))?;
     flock_format::library::library_id(&envelope).map(String::from).ok_or(format!("{LIBRARY_PATH} names no library ID"))
 }
 

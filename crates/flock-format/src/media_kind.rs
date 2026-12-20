@@ -39,6 +39,11 @@ pub fn kind_of_path(path: &str) -> Option<MediaKind> {
     }
 }
 
+/// The kind of a photo or video at a path; nil for a sidecar or anything else.
+pub fn photo_kind_of_path(path: &str) -> Option<MediaKind> {
+    kind_of_path(path).filter(|kind| *kind != MediaKind::Sidecar)
+}
+
 /// Names a system or NAS adds, lowercased.
 const SYSTEM_NAMES: [&str; 12] = [
     ".ds_store",

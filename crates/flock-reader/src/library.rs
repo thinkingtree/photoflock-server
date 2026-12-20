@@ -3,7 +3,7 @@
 
 use crate::Result;
 use flock_format::envelope::Envelope;
-use flock_format::library::{self, is_valid_id, RecordedPlace, ARCHIVE_ROLE, LIBRARY_PATH};
+use flock_format::library::{self, recorded_archive_id, RecordedPlace, ARCHIVE_ROLE};
 use flock_store::{devices, Store};
 
 /// An Archive the library's Macs record: its index is `index/<id>/` in the library's `.photoflock`.
@@ -23,21 +23,20 @@ pub struct Library {
     pub id: Option<String>,
     /// By ID.
     pub archives: Vec<Archive>,
-    /// Files that are there but couldn't be read.
-    pub unreadable: Vec<String>,
+    /// `library.json` is there but couldn't be read. (Device files that can't be read are skipped, as in the apps.)
+    pub library_file_unreadable: bool,
 }
 
 impl Library {
     /// Reads `library.json` and the device files.
     pub fn read(store: &dyn Store) -> Result<Library> {
         let mut result = Library::default();
-        if let Some(data) = store.data(LIBRARY_PATH)? {
-            match Envelope::decode(&data) {
-                Ok(envelope) => result.id = library::library_id(&envelope).map(String::from),
-                Err(_) => result.unreadable.push(LIBRARY_PATH.to_string()),
-            }
+        match devices::library_file(store) {
+            Ok(envelope) => result.id = envelope.as_ref().and_then(library::library_id).map(String::from),
+            Err(flock_store::StoreError::Format(..)) => result.library_file_unreadable = true,
+            Err(e) => return Err(e.into()),
         }
-        result.archives = archives(&devices::others(store, "")?);
+        result.archives = archives(&devices::all(store)?);
         Ok(result)
     }
 
@@ -54,6 +53,7 @@ impl Library {
 pub fn archives(devices: &[Envelope]) -> Vec<Archive> {
     struct Record<'a> {
         archive: &'a str,
+        device: &'a str,
         mac_name: Option<&'a str>,
         folder: Option<RecordedPlace>,
         recorded_at: i64,
@@ -61,17 +61,17 @@ pub fn archives(devices: &[Envelope]) -> Vec<Archive> {
     let mut records: Vec<Record> = devices
         .iter()
         .filter_map(|device| {
-            let archive = device.value.get("archiveIDs")?.get("archive")?.get("id")?.as_str().filter(|id| is_valid_id(id))?;
             Some(Record {
-                archive,
+                archive: recorded_archive_id(device)?,
+                device: &device.id,
                 mac_name: device.value.get("name").and_then(|name| name.as_str()),
                 folder: RecordedPlace::from_device(device, ARCHIVE_ROLE),
                 recorded_at: device.modified_at,
             })
         })
         .collect();
-    // Newest first, then by name for files written in the same second.
-    records.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at).then(a.mac_name.cmp(&b.mac_name)));
+    // Newest first, then by device for files written in the same second.
+    records.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at).then(a.device.cmp(b.device)));
     let mut ids: Vec<&str> = records.iter().map(|r| r.archive).collect();
     ids.sort_unstable();
     ids.dedup();

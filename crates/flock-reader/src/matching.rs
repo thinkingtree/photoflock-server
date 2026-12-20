@@ -6,31 +6,10 @@
 //! A file can be matched against two sets of rows: a Mac's index first, then a helper's base layer for the files the
 //! Mac's index has no row for. A Mac's row wins whenever it matches.
 
-use crate::source::ListedFile;
+use crate::source::{ListedFile, ListingHash};
 use flock_format::browse_index::Row;
-use flock_format::paths::{file_key, FileKeys};
+use flock_format::paths::FileKeys;
 use std::collections::HashMap;
-
-/// Which content hash a listing carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListingHash {
-    Dropbox,
-    OneDrive,
-    Sha256,
-}
-
-impl ListingHash {
-    /// The row's hash of this kind, lowercase; None when it records none.
-    pub fn of(self, row: &Row) -> Option<String> {
-        match self {
-            ListingHash::Dropbox => row.dropbox.as_deref(),
-            // Rows keep fields the helper doesn't write among the others.
-            ListingHash::OneDrive => row.other.get("onedrive").and_then(flock_format::json::Json::as_str),
-            ListingHash::Sha256 => row.sha256.as_deref(),
-        }
-        .map(str::to_ascii_lowercase)
-    }
-}
 
 /// The row a listed file matched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,10 +22,11 @@ pub struct Match<'a> {
 
 /// Each file's match, by its index in `files`: against `rows`, then the files they leave unmatched against `fallback`.
 pub fn match_rows<'a>(files: &[ListedFile], rows: &'a [Row], fallback: &'a [Row], kind: Option<ListingHash>) -> Vec<Option<Match<'a>>> {
-    let mut result = match_against(files, rows, kind);
+    let all: Vec<&ListedFile> = files.iter().collect();
+    let mut result = match_against(&all, rows, kind);
     if !fallback.is_empty() {
         let rest: Vec<usize> = (0..files.len()).filter(|&i| result[i].is_none()).collect();
-        let unmatched: Vec<ListedFile> = rest.iter().map(|&i| files[i].clone()).collect();
+        let unmatched: Vec<&ListedFile> = rest.iter().map(|&i| &files[i]).collect();
         for (i, found) in rest.into_iter().zip(match_against(&unmatched, fallback, kind)) {
             result[i] = found;
         }
@@ -54,7 +34,7 @@ pub fn match_rows<'a>(files: &[ListedFile], rows: &'a [Row], fallback: &'a [Row]
     result
 }
 
-fn match_against<'a>(files: &[ListedFile], rows: &'a [Row], kind: Option<ListingHash>) -> Vec<Option<Match<'a>>> {
+fn match_against<'a>(files: &[&ListedFile], rows: &'a [Row], kind: Option<ListingHash>) -> Vec<Option<Match<'a>>> {
     let mut by_hash: HashMap<String, Vec<&'a Row>> = HashMap::new();
     if let Some(kind) = kind {
         for row in rows {
@@ -69,10 +49,11 @@ fn match_against<'a>(files: &[ListedFile], rows: &'a [Row], kind: Option<Listing
         .map(|file| {
             let file_hash = kind.and(file.content_hash.as_ref()).map(|hash| hash.to_ascii_lowercase());
             if let Some(candidates) = file_hash.as_ref().and_then(|hash| by_hash.get(hash)) {
-                // Copies of one photo share a hash: the one at this path if it's there, else the first by path.
-                let key = file_key(&file.path);
-                return match candidates.iter().find(|row| file_key(&row.path) == key) {
-                    Some(same) => Some(Match { row: same, moved: false }),
+                // Copies of one photo share a hash: the one at this path if it's there (as a path is found), else the
+                // first by path.
+                let same = FileKeys::new(candidates.iter().copied(), |row: &Row| row.path.as_str()).get(&file.path);
+                return match same {
+                    Some(row) => Some(Match { row, moved: false }),
                     None => candidates.iter().min_by(|a, b| a.path.cmp(&b.path)).map(|row| Match { row, moved: true }),
                 };
             }

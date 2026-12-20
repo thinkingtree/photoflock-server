@@ -9,7 +9,7 @@ use crate::catalog::{Catalog, Known};
 use crate::photos::{modified_ns, open as open_read_only};
 use crate::status::{Phase, Status};
 use flock_format::hashes::{ContentHasher, ContentHashes};
-use flock_format::media_kind::{kind_of_path, MediaKind};
+use flock_format::media_kind::{kind_of_path, photo_kind_of_path, MediaKind};
 use flock_media::sidecar;
 use flock_store::walk::{walk, Problem, Visitor};
 use std::collections::HashMap;
@@ -272,11 +272,12 @@ impl Visitor for Lister<'_> {
         self.present.pop();
     }
 
+    fn wants(&self, path: &str) -> bool {
+        photo_kind_of_path(path).is_some()
+    }
+
     fn file(&mut self, path: &str, name: &str, meta: fs::Metadata) {
-        let media = match kind_of_path(path) {
-            Some(MediaKind::Sidecar) | None => return,
-            Some(media) => media,
-        };
+        let Some(media) = photo_kind_of_path(path) else { return };
         let folder = &path[..path.len() - name.len()];
         let sidecar = (media == MediaKind::Raw)
             .then(|| sidecar::names(name).into_iter().find_map(|candidate| self.present.last()?.get(&candidate.to_lowercase()).cloned()))

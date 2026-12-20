@@ -6,6 +6,7 @@
 //! settings listing or trash.
 
 pub mod devices;
+pub mod files;
 pub mod folder;
 pub mod lease;
 pub mod paths;

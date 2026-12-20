@@ -14,8 +14,8 @@ pub mod source;
 
 pub use folder::FolderSource;
 pub use index_cache::{IndexCache, Synced};
-pub use library::{Archive, Library};
-pub use source::{ListedFile, Listing, Source};
+pub use library::{archives, Archive, Library};
+pub use source::{ListedFile, Listing, ListingHash, Source};
 
 use flock_format::browse_index::NotAnIndex;
 use flock_store::StoreError;

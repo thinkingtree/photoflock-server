@@ -9,10 +9,16 @@ use flock_format::library::{self, device_path, helper_device_envelope, HelperKin
 /// Every readable device file but `except`'s, by device ID. A file that can't be read is skipped: a device file only
 /// adds what the helper may follow, so missing one never makes it write anything more.
 pub fn others(store: &dyn Store, except: &str) -> Result<Vec<Envelope>> {
+    Ok(all(store)?.into_iter().filter(|envelope| envelope.id != except).collect())
+}
+
+/// Every device file in the library, read as the apps read them: one that can't be read, or isn't at its own ID's
+/// name, is skipped.
+pub fn all(store: &dyn Store) -> Result<Vec<Envelope>> {
     let mut found = Vec::new();
     for name in store.names(DEVICES_FOLDER)? {
         let Some(id) = name.strip_suffix(".json") else { continue };
-        if id == except || !library::is_valid_device_id(id) {
+        if !library::is_valid_device_id(id) {
             continue;
         }
         let Ok(Some(data)) = store.data(&device_path(id)) else { continue };
@@ -35,6 +41,14 @@ pub enum Recorded {
 
 /// Writes the helper's own device file when it's missing, describes it differently, or was seen `SEEN_INTERVAL` ago.
 /// Refuses to touch a file at its ID that isn't a helper's: an ID another device uses is never taken over.
+/// The library's `library.json`; None when it isn't there. An error when it can't be read.
+pub fn library_file(store: &dyn Store) -> Result<Option<Envelope>> {
+    match store.data(library::LIBRARY_PATH)? {
+        None => Ok(None),
+        Some(data) => Envelope::decode(&data).map(Some).map_err(|e| crate::StoreError::Format(library::LIBRARY_PATH.into(), e)),
+    }
+}
+
 pub fn record_self(
     store: &dyn Store,
     id: &str,

@@ -1,10 +1,33 @@
 //! Where a library is read from.
 
 use crate::Result;
+use flock_format::browse_index::Row;
 use flock_format::media_kind::MediaKind;
 use flock_store::Store;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+
+/// Which content hash a listing carries, lowercase hex (a service that gives another form, such as OneDrive's base64
+/// QuickXorHash, converts it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListingHash {
+    Dropbox,
+    OneDrive,
+    Sha256,
+}
+
+impl ListingHash {
+    /// The row's hash of this kind, lowercase; None when it records none.
+    pub fn of(self, row: &Row) -> Option<String> {
+        match self {
+            ListingHash::Dropbox => row.dropbox.as_deref(),
+            // Rows keep fields the helper doesn't write among the others.
+            ListingHash::OneDrive => row.other.get("onedrive").and_then(flock_format::json::Json::as_str),
+            ListingHash::Sha256 => row.sha256.as_deref(),
+        }
+        .map(str::to_ascii_lowercase)
+    }
+}
 
 /// A photo or video a source lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +39,7 @@ pub struct ListedFile {
     /// Nanoseconds since 1970.
     pub modified_ns: i64,
     /// The content hash the source lists the file with (`Source::listing_hash`), lowercase hex; None from a source
-    /// that lists none (a folder).
+    /// that lists none (a folder), or for a file it has none for.
     pub content_hash: Option<String>,
 }
 
@@ -37,13 +60,16 @@ pub trait Source: Send + Sync {
     /// refused (`flock_store::ScopedStore::read_only`).
     fn store(&self) -> Arc<dyn Store>;
     /// The photos and videos in `folder` (`/`-separated from the library's top, "" for all of it) and everything under
-    /// it, with paths from the library's top.
+    /// it, with paths from the library's top. A folder that isn't there lists as empty and complete; one that can't be
+    /// a folder of the library's photos (a link, a hidden folder) as incomplete.
     fn list(&self, folder: &str, stop: &AtomicBool) -> Listing;
-    /// Up to `length` bytes of the photo at `path`, from `offset`: fewer at its end. None when there's no such file.
+    /// Up to `length` bytes of the photo (or a RAW's sidecar) at `path`, from `offset`: fewer at its end. None when
+    /// there's no such photo: nothing there, a folder, a link, or a file that isn't a photo. An error for a path that
+    /// isn't a plain relative one (`flock_store::files::is_plain_relative`), or when it can't be read.
     fn read(&self, path: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>>;
     /// Which content hash the listing carries, to pair files with index rows even after they moved; None for a source
     /// that lists none.
-    fn listing_hash(&self) -> Option<crate::matching::ListingHash> {
+    fn listing_hash(&self) -> Option<ListingHash> {
         None
     }
 }

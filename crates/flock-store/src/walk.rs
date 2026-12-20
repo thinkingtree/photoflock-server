@@ -7,7 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// What a walk does with what it finds.
+/// What a walk does with what it finds. `enter` and `leave` come in pairs while the walk runs to its end; a stopped
+/// walk leaves the folders it was in without `leave`.
 pub trait Visitor {
     /// A folder's names (everything but the system's own entries), before any of its entries is visited.
     fn enter(&mut self, folder: &str, names: &[String]) {
@@ -17,7 +18,12 @@ pub trait Visitor {
     fn leave(&mut self, folder: &str) {
         let _ = folder;
     }
-    /// A regular file: its `/`-separated path from the root, its name, and its metadata (not following a link).
+    /// Whether `file` is told about the regular file at `path`: only those it wants are looked at further.
+    fn wants(&self, path: &str) -> bool {
+        let _ = path;
+        true
+    }
+    /// A regular file it wants: its `/`-separated path from the root, its name, and its metadata (not following a link).
     fn file(&mut self, path: &str, name: &str, metadata: fs::Metadata);
     /// Something the walk couldn't read, with what went wrong.
     fn problem(&mut self, path: &str, problem: Problem);
@@ -43,8 +49,8 @@ impl std::fmt::Display for Problem {
     }
 }
 
-/// Walks `folder` (`/`-separated, "" for the top) under `root`, telling `visitor` what it finds. False when `stop` was
-/// set before it finished.
+/// Walks `folder` (`/`-separated, "" for the top) under `root`, telling `visitor` what it finds. False when it stopped
+/// part way because `stop` was set (checked as each folder is entered).
 pub fn walk(root: &Path, folder: &str, visitor: &mut dyn Visitor, stop: &AtomicBool) -> bool {
     if stop.load(Ordering::SeqCst) {
         return false;
@@ -91,7 +97,7 @@ pub fn walk(root: &Path, folder: &str, visitor: &mut dyn Visitor, stop: &AtomicB
             continue;
         }
         // Links are left alone: one could lead out of the folder, or around in it.
-        if !kind.is_file() {
+        if !kind.is_file() || !visitor.wants(&path) {
             continue;
         }
         match fs::symlink_metadata(native_join(root, &path)) {
@@ -149,11 +155,19 @@ mod tests {
     struct Found {
         files: Vec<String>,
         folders: Vec<(String, Vec<String>)>,
+        events: Vec<String>,
     }
 
     impl Visitor for Found {
         fn enter(&mut self, folder: &str, names: &[String]) {
             self.folders.push((folder.to_string(), names.to_vec()));
+            self.events.push(format!("enter {folder}"));
+        }
+        fn leave(&mut self, folder: &str) {
+            self.events.push(format!("leave {folder}"));
+        }
+        fn wants(&self, path: &str) -> bool {
+            !path.ends_with(".txt")
         }
         fn file(&mut self, path: &str, _name: &str, _metadata: fs::Metadata) {
             self.files.push(path.to_string());
@@ -167,7 +181,7 @@ mod tests {
     fn walks_in_name_order_leaving_out_hidden_names() {
         let root = std::env::temp_dir().join(format!("flock-walk-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for path in ["b/2.jpg", "b/1.jpg", "a.jpg", ".photoflock/x.json", "@eaDir/t.jpg", "c/.hidden.jpg"] {
+        for path in ["b/2.jpg", "b/1.jpg", "a.jpg", "a.txt", ".photoflock/x.json", "@eaDir/t.jpg", "c/.hidden.jpg"] {
             let path = native_join(&root, path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"x").unwrap();
@@ -175,7 +189,8 @@ mod tests {
         let mut found = Found::default();
         assert!(walk(&root, "", &mut found, &AtomicBool::new(false)));
         assert_eq!(found.files, ["a.jpg", "b/1.jpg", "b/2.jpg"]);
-        assert_eq!(found.folders[0], (String::new(), [".photoflock", "@eaDir", "a.jpg", "b", "c"].map(String::from).to_vec()));
+        assert_eq!(found.folders[0], (String::new(), [".photoflock", "@eaDir", "a.jpg", "a.txt", "b", "c"].map(String::from).to_vec()));
+        assert_eq!(found.events, ["enter ", "enter b", "leave b", "enter c", "leave c", "leave "]);
         assert!(!walk(&root, "", &mut Found::default(), &AtomicBool::new(true)));
         fs::remove_dir_all(&root).unwrap();
     }
