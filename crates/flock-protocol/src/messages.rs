@@ -81,6 +81,10 @@ pub struct Connection {
 /// The ALPN the API answers on over iroh: HTTP/1.1, one exchange (or several, kept alive) per bidirectional stream.
 pub const REMOTE_ALPN: &str = "photoflock/http/1";
 
+/// Streams a server takes open at once on one remote-access connection: a device fetching a grid asks a few at a time,
+/// and keeps no more in flight, so a request never waits on another's stream.
+pub const REMOTE_STREAMS: u32 = 8;
+
 /// How to reach a helper from away from home, under `connection.remote`: over iroh (QUIC, peer to peer, through a
 /// relay when no direct path works). Nothing in it is secret. The endpoint ID is the helper's public key, and the
 /// connection's TLS proves it, so a device needs no certificate fingerprint for this path; the API still wants the

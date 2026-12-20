@@ -11,3 +11,11 @@ publish.workspace = true
 flock-format.workspace = true
 flock-protocol.workspace = true
 rustls.workspace = true
+flock-remote = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[features]
+default = ["remote"]
+# RemoteAccess: the API over remote access (iroh), for a device away from home.
+remote = ["dep:flock-remote", "dep:iroh", "dep:tokio"]

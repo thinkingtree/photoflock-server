@@ -941,3 +941,97 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     let refused_token = flock_client::Client::new(away(), "PHONE-2", "Sam's phone", Some("d".repeat(64)), None);
     assert_eq!(refused_token.info().unwrap_err(), ClientError::NoKey, "pair again, not 'connect at home'");
 }
+
+/// `flock-client` away from home: the token got at home works over remote access, pairing works from there, a refused
+/// token waits for home, and a device that can't reach home goes the other way.
+#[test]
+fn flock_client_reaches_the_server_over_remote_access() {
+    use flock_client::{ClientError, DeviceEndpoint, HomeOrAway, PinnedHttps, RemoteAccess, Transport};
+    use iroh::{EndpointAddr, TransportAddr};
+    use photoflock_server::remote::RemoteConfig;
+    let temp = temp("client-remote");
+    let clip: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(temp.0.join("photos/clip.mov"), &clip).unwrap();
+    let mut helper = helper(&temp.0);
+    helper.config.remote = Some(RemoteConfig { relays: vec![], port: 0, portmap: false });
+    helper.pass().unwrap();
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let started = running.remote.as_ref().expect("remote access started");
+    let device_file = Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap();
+    let connection = Connection::from_device(&device_file).unwrap();
+    let remote = connection.remote.clone().unwrap();
+    // No relay here: the device dials the server's port on this machine.
+    let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
+    let address = EndpointAddr::from_parts(remote.endpoint.parse().unwrap(), [TransportAddr::Ip(([127, 0, 0, 1], port).into())]);
+    let stall = std::time::Duration::from_secs(10);
+    // One endpoint per device, shared by every RemoteAccess it makes.
+    let devices = [DeviceEndpoint::new([1; 32], vec![]).unwrap(), DeviceEndpoint::new([2; 32], vec![]).unwrap()];
+    let away = |key: u8| RemoteAccess::dialling(devices[key as usize - 1].clone(), address.clone(), remote.alpn.as_bytes(), stall);
+    let home = || PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, stall);
+    let store = helper.store.clone();
+    let library_key = Arc::new(move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
+
+    // Away before ever connecting at home: told to connect at home once, not a failure.
+    let first = flock_client::Client::new(Arc::new(away(1)), DEVICE, "Sam's iPhone", None, Some(library_key.clone()));
+    assert_eq!(first.info().unwrap_err(), ClientError::NotAtHome);
+    // Its connection never showed a token the server knows: while it's open, the server takes no other connection from
+    // the key until one does. (An app keeps one client per server, so it never holds two.)
+    drop(first);
+
+    // Enrolled at home, the same token works away.
+    let at_home = flock_client::Client::new(Arc::new(home()), DEVICE, "Sam's iPhone", None, Some(library_key.clone()));
+    let token = at_home.enrol().unwrap();
+    let roaming = flock_client::Client::new(Arc::new(away(1)), DEVICE, "Sam's iPhone", Some(token.clone()), Some(library_key.clone()));
+    assert_eq!(roaming.info().unwrap().device, DEVICE);
+    assert_eq!(roaming.listing(Folder::Archive).unwrap().entries.len(), 1);
+    let part = roaming.original(Folder::Archive, "clip.mov", Some(100..200), Some(&sha256_hex(&clip))).unwrap();
+    assert_eq!((part.data.as_slice(), part.total), (&clip[100..200], 5000));
+    assert_eq!(roaming.pairing_key().unwrap_err(), ClientError::NotAtHome);
+    // More requests at once than a connection has streams: they wait their turn on the one connection.
+    let roaming = Arc::new(roaming);
+    let digests: Vec<String> = (0..40).map(|i| format!("{i:064x}")).collect();
+    let threads: Vec<_> = (0..20)
+        .map(|i| {
+            let (roaming, digests) = (roaming.clone(), digests[i * 2..i * 2 + 2].to_vec());
+            std::thread::spawn(move || roaming.thumbnails(&digests).map(|found| found.len()))
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), Ok(0));
+    }
+    // The device's two RemoteAccess (both its own, through its one endpoint) work side by side.
+    let alongside = flock_client::Client::new(Arc::new(away(1)), DEVICE, "Sam's iPhone", Some(token.clone()), None);
+    assert_eq!(alongside.info().unwrap().device, DEVICE);
+    assert_eq!(roaming.info().unwrap().device, DEVICE);
+
+    // A pairing code works from anywhere.
+    let code = PairingCode { helper: HELPER.into(), name: "DiskStation".into(), connection: connection.clone(), key: at_home.pairing_key().unwrap() };
+    let phone = flock_client::Client::new(Arc::new(away(2)), "PHONE-1", "Sam's phone", None, None);
+    phone.pair(&code).unwrap();
+    assert_eq!(phone.info().unwrap().device, "PHONE-1");
+
+    // The server takes three connections from one key, and one before the key shows a token: an app keeps one client
+    // per server, and these were the device's.
+    drop((roaming, alongside, phone));
+
+    // Home unreachable: the other way, and it's kept to.
+    let nowhere = PinnedHttps::new(vec!["127.0.0.1:1".into()], &running.fingerprint, stall);
+    let either = Arc::new(HomeOrAway::new(nowhere, Some(away(1))));
+    let request = flock_client::Request::new("GET", paths::HELLO);
+    assert!(either.send(&request).unwrap().remote);
+    assert!(either.send(&request).unwrap().remote);
+    let both = HomeOrAway::new(home(), Some(away(1)));
+    assert!(!both.send(&request).unwrap().remote, "home first");
+    drop(either);
+    // Someone else's server at the home address: remote access is the server's, proved by its key.
+    let impostor = || PinnedHttps::new(vec![running.address.to_string()], &"0".repeat(64), stall);
+    assert!(HomeOrAway::new(impostor(), Some(away(1))).send(&request).unwrap().remote);
+    let unreachable_away = RemoteAccess::dialling(
+        DeviceEndpoint::new([3; 32], vec![]).unwrap(),
+        EndpointAddr::from_parts(remote.endpoint.parse().unwrap(), []),
+        remote.alpn.as_bytes(),
+        std::time::Duration::from_secs(1),
+    );
+    let neither = HomeOrAway::new(impostor(), Some(unreachable_away));
+    assert_eq!(neither.send(&request).unwrap_err(), ClientError::CertificateChanged);
+}

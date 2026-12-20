@@ -53,3 +53,52 @@ pub trait Transport: Send + Sync {
     /// Sends `request` and returns the server's answer, whatever its status. An error only when no whole answer came.
     fn send(&self, request: &Request) -> Result<Exchanged>;
 }
+
+/// The server at home when it answers there, and over remote access when it doesn't: the way that answered last is
+/// tried first. Another way is tried only when nothing was sent (the server can't be reached, or someone else answered
+/// at its home address: another server on a network like home's), so no request goes twice.
+pub struct HomeOrAway<Home: Transport, Away: Transport> {
+    home: Home,
+    away: Option<Away>,
+    away_first: std::sync::atomic::AtomicBool,
+}
+
+impl<Home: Transport, Away: Transport> HomeOrAway<Home, Away> {
+    /// `away` is None for a server without remote access.
+    pub fn new(home: Home, away: Option<Away>) -> Self {
+        HomeOrAway { home, away, away_first: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// Tries home first again. Call it when the device joins a network, and when it's told `NotAtHome`: remote access
+    /// keeps answering at home too, so nothing else moves a device back onto the faster way, or to where it can enrol
+    /// again.
+    pub fn look_again(&self) {
+        self.away_first.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl<Home: Transport, Away: Transport> Transport for HomeOrAway<Home, Away> {
+    fn send(&self, request: &Request) -> Result<Exchanged> {
+        use std::sync::atomic::Ordering;
+        let Some(away) = &self.away else { return self.home.send(request) };
+        let away_first = self.away_first.load(Ordering::Relaxed);
+        let (first, second): (&dyn Transport, &dyn Transport) = if away_first { (away, &self.home) } else { (&self.home, away) };
+        use crate::ClientError::{CertificateChanged, Unreachable};
+        let first_failure = match first.send(request) {
+            Err(e @ (Unreachable(_) | CertificateChanged)) => e,
+            other => return other,
+        };
+        match second.send(request) {
+            Ok(exchanged) => {
+                self.away_first.store(!away_first, Ordering::Relaxed);
+                Ok(exchanged)
+            }
+            // Neither way: a wrong certificate is what to tell, else both reasons.
+            Err(second_failure @ (Unreachable(_) | CertificateChanged)) => Err(match (first_failure, second_failure) {
+                (Unreachable(first), Unreachable(second)) => Unreachable(format!("{first}; {second}")),
+                _ => CertificateChanged,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}

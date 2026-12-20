@@ -76,7 +76,7 @@ See [docs/overview.md](docs/overview.md) for why the helper exists and how its p
 | `flock-reader` | Reads a library without changing it: a read-only `Source` (`FolderSource`), its Archives, a local copy of each browse index kept current month by month, and pairing listed files with index rows. |
 | `flock-dropbox` | Dropbox's API as a `Store`: the HTTP client, OAuth with PKCE, `DropboxStore`. |
 | `flock-protocol` | The app/helper protocol: `connect.json`, the device file's `connection`, enrolment (HMAC), API messages. |
-| `flock-client` | A device's end of the server's API: enrolment (the library's key or a pairing code), listings, `.photoflock`, thumbnails and previews by content, originals by range, over HTTPS pinned to the server's certificate. |
+| `flock-client` | A device's end of the server's API: enrolment (the library's key or a pairing code), listings, `.photoflock`, thumbnails and previews by content, originals by range, over HTTPS pinned to the server's certificate at home and over `flock-remote` away from it. |
 | `flock-remote` | A device's end of remote access over iroh: dialing the helper and HTTP/1.1 exchanges over QUIC streams. |
 | `photoflock-server` | The daemon: config, catalogs, scan, Archive ID, publishing, the API, remote access, the status page. |
 

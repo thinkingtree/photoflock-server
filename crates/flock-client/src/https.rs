@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How long connecting to one address and the TLS handshake may take: a server at home answers in milliseconds, and
+/// away from home a home address usually never answers, so each one tried costs this.
+const CONNECT: Duration = Duration::from_secs(2);
+
 /// The name the server's certificate is made for; with a pinned certificate it's only what TLS needs to be given.
 const SERVER_NAME: &str = "photoflock-helper";
 
@@ -33,7 +37,7 @@ enum Connect {
 
 impl PinnedHttps {
     /// The server at `addresses` whose certificate's SHA-256 (lowercase hex, of its DER) is `fingerprint`. `timeout`
-    /// is how long connecting to an address, or nothing moving in an exchange, may take.
+    /// is how long nothing may move in an exchange; connecting to an address takes at most `CONNECT` of it.
     pub fn new(addresses: Vec<String>, fingerprint: &str, timeout: Duration) -> PinnedHttps {
         // ring rather than aws-lc-rs, as for the server's own TLS: it builds everywhere with no C++ or cmake. Its
         // provider lacks only the post-quantum key exchange, which a pinned LAN connection doesn't need.
@@ -64,15 +68,18 @@ impl PinnedHttps {
 
     fn connect_to(&self, address: SocketAddr) -> std::result::Result<Stream, Connect> {
         let failed = |e: std::io::Error| if is_wrong_certificate(&e) { Connect::WrongCertificate } else { Connect::Failed(e.to_string()) };
-        let socket = TcpStream::connect_timeout(&address, self.timeout).map_err(failed)?;
-        socket.set_read_timeout(Some(self.timeout)).map_err(failed)?;
-        socket.set_write_timeout(Some(self.timeout)).map_err(failed)?;
+        let connect = CONNECT.min(self.timeout);
+        let socket = TcpStream::connect_timeout(&address, connect).map_err(failed)?;
+        socket.set_read_timeout(Some(connect)).map_err(failed)?;
+        socket.set_write_timeout(Some(connect)).map_err(failed)?;
         let name = ServerName::try_from(SERVER_NAME).expect("a valid name");
         let connection = rustls::ClientConnection::new(self.config.clone(), name).map_err(|e| Connect::Failed(e.to_string()))?;
         let mut tls = rustls::StreamOwned::new(connection, socket);
         while tls.conn.is_handshaking() {
             tls.conn.complete_io(&mut tls.sock).map_err(failed)?;
         }
+        tls.sock.set_read_timeout(Some(self.timeout)).map_err(failed)?;
+        tls.sock.set_write_timeout(Some(self.timeout)).map_err(failed)?;
         Ok(tls)
     }
 

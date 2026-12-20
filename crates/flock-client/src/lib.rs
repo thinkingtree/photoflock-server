@@ -1,19 +1,23 @@
 //! A device's end of the PhotoFlock server's API (docs/connecting-apps.md): enrolling with the library's connection
 //! key or a pairing code, then reading what the server serves (listings, the library's `.photoflock`, thumbnails and
 //! previews by content, originals by range). Requests go through a [`Transport`]: [`PinnedHttps`] at home, accepting
-//! only the certificate the server's device file names.
+//! only the certificate the server's device file names, and [`RemoteAccess`] away from it.
 //!
 //! Every call blocks until its answer is in: call it from a thread of its own, never from inside an async runtime (a
 //! remote-access transport runs one of its own).
 
 pub mod client;
 pub mod https;
+#[cfg(feature = "remote")]
+pub mod remote;
 pub mod transport;
 
 pub use client::{Client, KeySource, Listing, Original, Preview};
 pub use flock_protocol::http1::{Answer, ExchangeError};
 pub use https::PinnedHttps;
-pub use transport::{Exchanged, Request, Transport};
+#[cfg(feature = "remote")]
+pub use remote::{DeviceEndpoint, RemoteAccess};
+pub use transport::{Exchanged, HomeOrAway, Request, Transport};
 
 use flock_protocol::messages::ApiError;
 use std::fmt;
