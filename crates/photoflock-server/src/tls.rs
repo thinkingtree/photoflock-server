@@ -22,7 +22,7 @@ pub fn load_or_create(data: &Path) -> Result<Identity, String> {
     let (cert_path, key_path) = (data.join("tls-cert.pem"), data.join("tls-key.pem"));
     if !cert_path.exists() || !key_path.exists() {
         let made = rcgen::generate_simple_self_signed(vec!["photoflock-helper".to_string()]).map_err(|e| format!("certificate: {e}"))?;
-        crate::write_private(&key_path, made.key_pair.serialize_pem().as_bytes()).map_err(|e| format!("{}: {e}", key_path.display()))?;
+        crate::write_private(&key_path, made.signing_key.serialize_pem().as_bytes()).map_err(|e| format!("{}: {e}", key_path.display()))?;
         crate::write_private(&cert_path, made.cert.pem().as_bytes()).map_err(|e| format!("{}: {e}", cert_path.display()))?;
     }
     let cert = CertificateDer::from_pem_file(&cert_path).map_err(|e| format!("{}: {e}", cert_path.display()))?;
