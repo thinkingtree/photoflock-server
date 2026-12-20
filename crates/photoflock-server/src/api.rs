@@ -257,7 +257,8 @@ impl Api {
                     folder: served.folder,
                     files: catalog.count(served.paired_only).unwrap_or(0),
                     generation: catalog.generation(),
-                    ready: catalog.ready(served.paired_only),
+                    ready: catalog.ready(),
+                    problem: catalog.problem(),
                 }
             })
             .collect();

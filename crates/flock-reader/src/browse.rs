@@ -7,7 +7,7 @@
 use crate::index_cache::IndexCache;
 use crate::library::Library;
 use crate::matching::match_rows;
-use crate::source::{ListedFile, Source};
+use crate::source::{ListedFile, Readiness, Source};
 use crate::Result;
 use flock_format::browse_index::{self, Row, UNDATED};
 use flock_store::Store;
@@ -47,6 +47,8 @@ pub struct Browsed {
     pub listing_problems: Vec<String>,
     /// False when the listing missed part of the library.
     pub complete: bool,
+    /// How much of the library the source has (`Source::readiness`): None for one that has all of it.
+    pub readiness: Option<Readiness>,
 }
 
 impl Browsed {
@@ -75,7 +77,7 @@ pub fn browse(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Resu
     source.refresh()?;
     let store = source.store();
     let library = Library::read(store.as_ref())?;
-    let mut browsed = Browsed::default();
+    let mut browsed = Browsed { readiness: source.readiness(), ..Browsed::default() };
     let Some(id) = library.id else {
         browsed.unnamed = true;
         return finish(source, &[], &[], browsed, stop);

@@ -56,8 +56,8 @@ fn known((path, size, modified_ns, inode, sidecar, sha256, dropbox, facts): Raw)
 }
 
 /// `state` keys for `Catalog::ready`.
-const LISTED_STATE: &str = "listed";
-const PAIRED_STATE: &str = "cloud-paired";
+const TRIED_STATE: &str = "tried";
+const PROBLEM_STATE: &str = "problem";
 
 impl Catalog {
     /// The catalog for reading only, from another thread (the API): it never changes the file, even one of another
@@ -81,11 +81,8 @@ impl Catalog {
              CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS cloud_stamps(path TEXT PRIMARY KEY, sha256 BLOB NOT NULL, modified INTEGER NOT NULL);",
         )?;
-        // A catalog from before `ready` was kept: one a pass has settled, or paired, has been read through.
-        db.execute_batch(&format!(
-            "INSERT OR IGNORE INTO state(key,value) SELECT '{LISTED_STATE}','1' WHERE EXISTS(SELECT 1 FROM state WHERE key='generation');
-             INSERT OR IGNORE INTO state(key,value) SELECT '{PAIRED_STATE}','1' WHERE EXISTS(SELECT 1 FROM cloud_stamps);"
-        ))?;
+        // A mirror's catalog from before `ready` was kept: stamps are only ever kept by a pass that paired it through.
+        db.execute(&format!("INSERT OR IGNORE INTO state(key,value) SELECT '{TRIED_STATE}','1' WHERE EXISTS(SELECT 1 FROM cloud_stamps)"), [])?;
         Ok(Catalog { db })
     }
 
@@ -225,20 +222,22 @@ impl Catalog {
         self.db.execute("DELETE FROM files WHERE pass<>?1", params![pass])
     }
 
-    /// Whether the folder has been read through at least once, so its listing is the whole folder (`ServedFolder.ready`).
-    /// With `paired_only`, whether a pass has paired it with the cloud's listing: until then nothing of it is served.
-    pub fn ready(&self, paired_only: bool) -> bool {
-        self.state(if paired_only { PAIRED_STATE } else { LISTED_STATE }).ok().flatten().is_some()
+    /// Whether a pass has been through the folder since the helper started keeping it (`ServedFolder.ready`): until
+    /// then its listing may be empty or partial because the helper hasn't got to it yet.
+    pub fn ready(&self) -> bool {
+        self.state(TRIED_STATE).ok().flatten().is_some()
     }
 
-    /// A pass read the whole folder (`ready`).
-    pub fn mark_listed(&self) -> rusqlite::Result<()> {
-        self.set_state(LISTED_STATE, Some("1"))
+    /// Why the last pass through the folder couldn't make its listing whole (`ServedFolder.problem`).
+    pub fn problem(&self) -> Option<String> {
+        self.state(PROBLEM_STATE).ok().flatten()
     }
 
-    /// A pass paired the mirror with the cloud's listing (`ready` with `paired_only`).
-    pub fn mark_paired(&self) -> rusqlite::Result<()> {
-        self.set_state(PAIRED_STATE, Some("1"))
+    /// A pass got through the folder, with what kept its listing from being whole, if anything (`ready`, `problem`).
+    /// Not for a pass that was stopped: it didn't get through.
+    pub fn finish_pass(&self, problem: Option<&str>) -> rusqlite::Result<()> {
+        self.set_state(TRIED_STATE, Some("1"))?;
+        self.set_state(PROBLEM_STATE, problem)
     }
 
     pub fn state(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -264,26 +263,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_is_ready_once_read_through_and_a_mirror_once_paired() {
+    fn a_folder_is_ready_once_a_pass_got_through_it() {
         let folder = std::env::temp_dir().join(format!("flock-catalog-ready-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("catalog.sqlite");
         let catalog = Catalog::open(&path).unwrap();
-        assert!(!catalog.ready(false) && !catalog.ready(true), "nothing read yet");
-        catalog.mark_listed().unwrap();
-        assert!(catalog.ready(false) && !catalog.ready(true), "read, not yet paired");
-        catalog.mark_paired().unwrap();
-        assert!(catalog.ready(true));
+        assert!(!catalog.ready() && catalog.problem().is_none(), "no pass yet");
+        catalog.finish_pass(Some("not connected to Dropbox")).unwrap();
+        assert!(catalog.ready() && catalog.problem().as_deref() == Some("not connected to Dropbox"), "tried, and said why not");
+        catalog.finish_pass(None).unwrap();
+        assert!(catalog.ready() && catalog.problem().is_none());
 
-        // A catalog kept from before `ready`: a settled pass, and stamps, say it was read through.
-        catalog.set_state(LISTED_STATE, None).unwrap();
-        catalog.set_state(PAIRED_STATE, None).unwrap();
+        // A pass part way through when the helper stopped settles what it read: that's not a pass got through.
+        catalog.set_state(TRIED_STATE, None).unwrap();
         catalog.set_state("generation", Some("3")).unwrap();
-        catalog.set_cloud_stamps(&[("a.jpg".into(), [1; 32], 5)], 3).unwrap();
         drop(catalog);
-        let reopened = Catalog::open(&path).unwrap();
-        assert!(reopened.ready(false) && reopened.ready(true));
+        assert!(!Catalog::open(&path).unwrap().ready());
+        // A mirror's catalog kept from before `ready`: its stamps say a pass paired it through.
+        Catalog::open(&path).unwrap().set_cloud_stamps(&[("a.jpg".into(), [1; 32], 5)], 3).unwrap();
+        assert!(Catalog::open(&path).unwrap().ready());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

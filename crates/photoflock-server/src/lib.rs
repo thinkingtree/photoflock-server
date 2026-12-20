@@ -489,7 +489,7 @@ impl Helper {
         let mut stopped = false;
         let published = match self.config.photos.clone() {
             Some(photos) => {
-                self.status.begin_folder("Archive");
+                self.status.begin_folder("Archive", Some(Folder::Archive));
                 let scan = scan::scan(&photos, &self.catalog, pass, &self.status, &self.stop);
                 report.files = scan.files.len();
                 report.read = scan.read;
@@ -504,6 +504,13 @@ impl Helper {
                     wanted = scan.wanted(Folder::Archive);
                 }
                 (complete, stopped) = (scan.complete, scan.stopped);
+                if !stopped {
+                    let problem = (!complete).then(|| match scan.problems.first() {
+                        Some(problem) => format!("part of it couldn't be read: {problem}"),
+                        None => "part of it couldn't be read".into(),
+                    });
+                    let _ = self.catalog.finish_pass(problem.as_deref());
+                }
                 if writing {
                     self.publish(scan, &mut report)
                 } else {
@@ -664,6 +671,14 @@ impl Helper {
         wanted: Option<&mut Vec<thumbs::Wanted>>,
     ) -> (LibraryReport, Vec<String>) {
         let result = self.read_and_publish_library(pass, writing, budget, wanted);
+        // Through the library, unless stopped: whole, or why not. A mirror of Dropbox serves only what this pass
+        // paired, so it's whole only once its pairing is published.
+        if let Some(catalog) = self.library_catalog.as_ref().filter(|_| !self.stop.load(std::sync::atomic::Ordering::SeqCst)) {
+            let report = &result.0;
+            let whole = report.complete && (!self.config.uses_dropbox() || report.base.is_some());
+            let problem = (!whole).then(|| report.note.clone().unwrap_or_else(|| "it couldn't be read through".into()));
+            let _ = catalog.finish_pass(problem.as_deref());
+        }
         // Published nothing: a drop seen before is watched afresh when publishing resumes.
         if result.0.facts.is_none() {
             let catalog = self.library_catalog.as_ref();
@@ -685,7 +700,7 @@ impl Helper {
         let clock = self.clock();
         let mut report = LibraryReport::default();
         let (Some(root), Some(catalog)) = (self.config.library_photos.clone(), self.library_catalog.as_ref()) else { return (report, vec![]) };
-        self.status.begin_folder("Library");
+        self.status.begin_folder("Library", Some(Folder::Library));
         let scan = scan::scan(&root, catalog, pass, &self.status, &self.stop);
         let mut problems: Vec<String> = scan.problems.iter().map(|p| format!("library photos: {p}")).collect();
         report.files = scan.files.len();
@@ -739,7 +754,6 @@ impl Helper {
                     })
                     .collect();
                 catalog.set_cloud_stamps(&stamps, pass).map_err(|e| format!("the library catalog: {e}"))?;
-                catalog.mark_paired().map_err(|e| format!("the library catalog: {e}"))?;
             }
             drop(scan);
             self.status.phase(Phase::Publishing);
@@ -841,7 +855,7 @@ impl Helper {
                 inbox.covered(folder, listed_at);
             }
             let (rules, zone_name) = self.rules(clock())?;
-            self.status.begin_folder(folder);
+            self.status.begin_folder(folder, None);
             let (paired, downloaded) = self.pair_and_download(Some(&listing), &[], &rules, CloudFolder::Other(folder), folder, budget);
             problems.extend(downloaded.as_ref().map(|d| d.problems.clone()).unwrap_or_default());
             report.downloaded = downloaded;

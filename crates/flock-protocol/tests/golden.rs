@@ -121,8 +121,8 @@ fn info() {
         version: "0.2.0".into(),
         indexed_at: Some(1_797_200_000),
         folders: vec![
-            ServedFolder { folder: Folder::Archive, files: 74_187, generation: 42, ready: true },
-            ServedFolder { folder: Folder::Library, files: 12_345, generation: 7, ready: true },
+            ServedFolder { folder: Folder::Archive, files: 74_187, generation: 42, ready: true, problem: None },
+            ServedFolder { folder: Folder::Library, files: 12_345, generation: 7, ready: true, problem: None },
         ],
         device: DEVICE.into(),
         protocols: PROTOCOLS.to_vec(),
@@ -140,9 +140,10 @@ fn info() {
     // A folder not read through yet, while the helper reads it: both said, and read back.
     let mut reading = info.clone();
     reading.folders[1].ready = false;
+    reading.folders[0].problem = Some("part of it couldn't be read: 2019 (permission denied)".into());
     reading.reading = Some(Reading { folder: Folder::Library, listed: 9_000, to_read: 4_000, read: 1_500 });
     let json = reading.to_json().to_compact();
-    assert!(json.contains(r#""ready":false"#) && json.contains(r#""toRead":4000"#), "{json}");
+    assert!(json.contains(r#""ready":false"#) && json.contains(r#""toRead":4000"#) && json.contains(r#""problem":"#), "{json}");
     assert_eq!(Info::decode(json.as_bytes()).unwrap(), reading);
 }
 

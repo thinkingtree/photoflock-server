@@ -425,10 +425,13 @@ pub struct ServedFolder {
     pub files: i64,
     /// Its listing's generation (`ListingPage.generation`): a device whose copy is of it needn't list it again.
     pub generation: i64,
-    /// The helper has finished reading it at least once. Until then its listing may be empty or part of the folder,
-    /// so a device says the helper is still reading rather than that the folder is empty. Sent only when false; a
-    /// helper that doesn't send it is ready.
+    /// A pass has been through it since the helper started. Until then its listing may be empty or part of the
+    /// folder, so a device says the helper is still reading rather than that the folder is empty. Sent only when
+    /// false; a helper that doesn't send it is ready.
     pub ready: bool,
+    /// Why the last pass couldn't make its listing whole (Dropbox not connected, a folder it couldn't read): its
+    /// listing is what's served, which may be none of it.
+    pub problem: Option<String>,
 }
 
 impl ServedFolder {
@@ -437,6 +440,7 @@ impl ServedFolder {
             .set("files", self.files)
             .set("folder", self.folder.as_str())
             .set("generation", self.generation)
+            .maybe("problem", self.problem.as_deref())
             .maybe("ready", (!self.ready).then_some(false))
             .build()
     }
@@ -449,6 +453,7 @@ impl ServedFolder {
             files: int(json, "files")?,
             generation: int(json, "generation")?,
             ready: json.get("ready").and_then(Json::as_bool).unwrap_or(true),
+            problem: json.get("problem").and_then(Json::as_str).map(String::from),
         }))
     }
 }
@@ -520,10 +525,8 @@ impl Info {
             folders: folders.iter().filter_map(|f| ServedFolder::from_json(f).transpose()).collect::<Result<_>>()?,
             device: string(&json, "device")?,
             protocols: protocols(&json, None)?,
-            reading: match json.get("reading") {
-                Some(reading) => Reading::from_json(reading)?,
-                None => None,
-            },
+            // Progress only: one it can't read is no progress, not a failed answer.
+            reading: json.get("reading").and_then(|reading| Reading::from_json(reading).ok().flatten()),
         })
     }
 

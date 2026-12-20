@@ -48,6 +48,8 @@ pub struct Progress {
     pub started_at: i64,
     /// The folder being read: `Archive` or `Library`.
     pub folder: String,
+    /// The served folder it is, if it's one (`Info.reading`).
+    pub served: Option<flock_protocol::Folder>,
     pub listed: usize,
     pub listed_bytes: u64,
     /// Files whose size, modification time or sidecar changed since the catalog read them: what's left to read.
@@ -183,10 +185,10 @@ impl Status {
     }
 
     /// Starts reading another folder this pass: its counts start again.
-    pub fn begin_folder(&self, folder: &str) {
+    pub fn begin_folder(&self, folder: &str, served: Option<flock_protocol::Folder>) {
         self.with(|s| {
             let (pass, started_at) = s.progress.as_ref().map(|p| (p.pass, p.started_at)).unwrap_or_default();
-            s.progress = Some(Progress { pass, started_at, folder: folder.into(), ..Default::default() });
+            s.progress = Some(Progress { pass, started_at, folder: folder.into(), served, ..Default::default() });
         });
     }
 
@@ -198,10 +200,8 @@ impl Status {
                 return None;
             }
             let progress = s.progress.as_ref()?;
-            // "Library", or "Library from Dropbox" while it downloads what the mirror lacks.
-            let name = progress.folder.split(' ').next().unwrap_or_default().to_lowercase();
             Some(flock_protocol::Reading {
-                folder: flock_protocol::Folder::parse(&name)?,
+                folder: progress.served?,
                 listed: progress.listed as i64,
                 to_read: progress.to_read as i64,
                 read: progress.read as i64,

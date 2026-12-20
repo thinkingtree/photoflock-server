@@ -864,6 +864,10 @@ fn a_library_read_through_the_server_reads_as_its_folder_does() {
     assert!(!through_server.files("settings").unwrap().contains(&"places.json".to_string()));
     server.refresh().unwrap();
     assert!(through_server.files("settings").unwrap().contains(&"places.json".to_string()));
+    // The server has been through the library: it says so, and that nothing kept part of it out; a folder is all there.
+    let readiness = server.readiness().unwrap();
+    assert!(readiness.ready && readiness.problem.is_none() && readiness.reading.is_none(), "{readiness:?}");
+    assert_eq!(folder.readiness(), None);
 
     // The photos: the folder's, each with its content's SHA-256; a folder lists what's under it, not its namesakes.
     let listed = server.list("", &never);

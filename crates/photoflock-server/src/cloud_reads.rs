@@ -147,7 +147,8 @@ pub fn fetch(
         fetched.left = queue.len();
         return fetched;
     }
-    status.begin_folder(&format!("{name} from Dropbox"));
+    let served = matches!(folder, CloudFolder::Library).then_some(flock_protocol::Folder::Library);
+    status.begin_folder(&format!("{name} from Dropbox"), served);
     status.phase(Phase::Reading);
     status.progress(|p| {
         p.listed = queue.len();
