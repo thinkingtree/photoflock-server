@@ -38,7 +38,10 @@ pub struct Browsed {
     pub months: BTreeMap<String, Vec<Entry>>,
     /// Index months fetched this time.
     pub fetched: usize,
-    /// Indexes that couldn't be synced (what was cached of them is used): dates may be missing until they can.
+    /// The library's `library.json` names no ID (missing, or unreadable): there's no index to read, so nothing is dated.
+    pub unnamed: bool,
+    /// Indexes that couldn't be synced (what was cached of them is used), and months not readable yet (still syncing,
+    /// or written in a newer format): photos they'd date show as undated until they can be read.
     pub index_problems: Vec<String>,
     /// What the listing couldn't read.
     pub listing_problems: Vec<String>,
@@ -74,14 +77,19 @@ pub fn browse(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Resu
     let library = Library::read(store.as_ref())?;
     let mut browsed = Browsed::default();
     let Some(id) = library.id else {
-        browsed.index_problems.push("the library has no library.json naming it".into());
+        browsed.unnamed = true;
         return finish(source, &[], &[], browsed, stop);
     };
     // The Mac's index, then its base layer, whose rows fill in what the Mac's lacks.
     let mut layers = [id.clone(), browse_index::base_layer_id(&id)].map(|layer| {
         let index = IndexCache { cache, id: layer.clone() };
         match index.sync(store.as_ref(), false) {
-            Ok(synced) => browsed.fetched += synced.fetched.len(),
+            Ok(synced) => {
+                browsed.fetched += synced.fetched.len();
+                if !synced.unavailable.is_empty() {
+                    browsed.index_problems.push(format!("index {layer}: months not readable yet: {}", synced.unavailable.join(", ")));
+                }
+            }
             Err(e) => browsed.index_problems.push(format!("index {layer}: {e}")),
         }
         index.cached().1.into_values().flatten().collect::<Vec<Row>>()
@@ -175,7 +183,8 @@ mod tests {
         // No library.json: everything undated, and said why.
         let browsed = browse(&source, &cache, &never).unwrap();
         assert_eq!(browsed.month_keys(), [UNDATED]);
-        assert_eq!((browsed.photos(), browsed.indexed(), browsed.index_problems.len()), (4, 0, 1));
+        assert_eq!((browsed.photos(), browsed.indexed(), browsed.unnamed), (4, 0, true));
+        assert!(browsed.index_problems.is_empty());
 
         let data = LocalStore::open(&library.join(".photoflock")).unwrap();
         let file = flock_format::json::Json::parse(format!(r#"{{"libraryID":"{ID}"}}"#).as_bytes()).unwrap();
@@ -186,7 +195,7 @@ mod tests {
         publish(&data, &browse_index::base_layer_id(ID), &[dated("2024/a.jpg", august), dated("2024/c.jpg", august)]);
 
         let browsed = browse(&source, &cache, &never).unwrap();
-        assert!(browsed.index_problems.is_empty(), "{:?}", browsed.index_problems);
+        assert!(browsed.index_problems.is_empty() && !browsed.unnamed, "{:?}", browsed.index_problems);
         assert_eq!(browsed.month_keys(), ["2024-08", "2024-07", UNDATED]);
         let paths = |month: &str| browsed.months[month].iter().map(|e| e.file.path.as_str()).collect::<Vec<_>>();
         assert_eq!(paths("2024-07"), ["2024/b.jpg", "2024/a.jpg"], "newest first");
