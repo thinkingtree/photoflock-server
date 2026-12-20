@@ -298,7 +298,7 @@ fn full_pass(helper: &mut Helper) -> Option<Instant> {
         }
     }
     let stopping = helper.stop.load(Ordering::SeqCst);
-    helper.status.finish_pass(finished, helper.catalog.count().ok(), if stopping { None } else { next });
+    helper.status.finish_pass(finished, helper.catalog.count(false).ok(), if stopping { None } else { next });
     helper.config.interval.map(|interval| Instant::now() + Duration::from_secs(interval))
 }
 

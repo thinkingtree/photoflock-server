@@ -31,6 +31,10 @@ pub struct Known {
 
 /// The columns `raw` reads.
 const COLUMNS: &str = "path, size, modified_ns, inode, sidecar, sha256, dropbox, facts";
+/// The same, qualified, for a query joining `cloud_stamps`.
+const FILES_COLUMNS: &str = "files.path, files.size, files.modified_ns, files.inode, files.sidecar, files.sha256, files.dropbox, files.facts";
+/// A file's cloud stamp, when the last pairing found its bytes, as read here, in the cloud's listing.
+const PAIRED_JOIN: &str = "LEFT JOIN cloud_stamps ON cloud_stamps.path=files.path AND cloud_stamps.sha256=files.sha256";
 
 type Raw = (String, i64, i64, i64, String, Vec<u8>, Vec<u8>, String);
 
@@ -70,7 +74,8 @@ impl Catalog {
                  path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified_ns INTEGER NOT NULL, inode INTEGER NOT NULL,
                  sidecar TEXT NOT NULL, sha256 BLOB NOT NULL, dropbox BLOB NOT NULL, facts TEXT NOT NULL, reader INTEGER NOT NULL,
                  pass INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS cloud_stamps(path TEXT PRIMARY KEY, sha256 BLOB NOT NULL, modified INTEGER NOT NULL);",
         )?;
         Ok(Catalog { db })
     }
@@ -91,10 +96,73 @@ impl Catalog {
 
     /// Up to `limit` files after `after` in path order (by UTF-8 bytes), for the API's listing: each path, and what
     /// was read of it (nil for a row that doesn't read, which the next pass reads again).
-    pub fn page(&self, after: &str, limit: usize) -> rusqlite::Result<Vec<(String, Option<Known>)>> {
-        let mut statement = self.db.prepare_cached(&format!("SELECT {COLUMNS} FROM files WHERE path>?1 AND reader=?2 ORDER BY path LIMIT ?3"))?;
-        let rows = statement.query_map(params![after, READER_VERSION, limit as i64], raw)?;
-        rows.map(|row| row.map(|raw| (raw.0.clone(), known(raw)))).collect()
+    ///
+    /// With `paired_only` (a mirror of a cloud library), only the files the last pass paired with the cloud's listing,
+    /// each with the cloud's modification time (`set_cloud_stamps`): the mirror's other files aren't the library's.
+    pub fn page(&self, after: &str, limit: usize, paired_only: bool) -> rusqlite::Result<Vec<(String, Option<Known>)>> {
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {FILES_COLUMNS}, cloud_stamps.modified FROM files {PAIRED_JOIN}
+             WHERE files.path>?1 AND reader=?2 AND (?4=0 OR cloud_stamps.modified IS NOT NULL) ORDER BY files.path LIMIT ?3"
+        ))?;
+        let rows =
+            statement.query_map(params![after, READER_VERSION, limit as i64, paired_only], |row| Ok((raw(row)?, row.get::<_, Option<i64>>(8)?)))?;
+        rows.map(|row| {
+            row.map(|(raw, stamp)| {
+                let path = raw.0.clone();
+                let known = known(raw).map(|mut known| {
+                    if let Some(stamp) = stamp.filter(|_| paired_only) {
+                        known.modified_ns = stamp.saturating_mul(1_000_000_000);
+                    }
+                    known
+                });
+                (path, known)
+            })
+        })
+        .collect()
+    }
+
+    /// Whether the last pass paired `path`, as the catalog holds it, with the cloud's listing (`set_cloud_stamps`).
+    pub fn is_paired(&self, path: &str) -> rusqlite::Result<bool> {
+        self.db
+            .query_row("SELECT 1 FROM files JOIN cloud_stamps USING(path, sha256) WHERE path=?1", params![path], |_| Ok(()))
+            .optional()
+            .map(|found| found.is_some())
+    }
+
+    /// Records what a pass paired with the cloud's listing: each path, the SHA-256 of the bytes paired (a file here
+    /// holding other bytes isn't the library's), and the cloud's modification time (seconds), in place of the last
+    /// pass's; moves the generation on to `pass` when that changed what's listed.
+    pub fn set_cloud_stamps(&self, stamps: &[(String, [u8; 32], i64)], pass: i64) -> rusqlite::Result<()> {
+        self.db.execute_batch(
+            "BEGIN; CREATE TEMP TABLE IF NOT EXISTS new_stamps(path TEXT PRIMARY KEY, sha256 BLOB NOT NULL, modified INTEGER NOT NULL);
+             DELETE FROM new_stamps;",
+        )?;
+        let outcome = (|| {
+            {
+                let mut insert = self.db.prepare_cached("INSERT OR REPLACE INTO new_stamps(path, sha256, modified) VALUES(?1, ?2, ?3)")?;
+                for (path, sha256, modified) in stamps {
+                    insert.execute(params![path, sha256.as_slice(), modified])?;
+                }
+            }
+            let changed: i64 = self.db.query_row(
+                "SELECT (SELECT COUNT(*) FROM (SELECT * FROM new_stamps EXCEPT SELECT * FROM cloud_stamps))
+                      + (SELECT COUNT(*) FROM (SELECT * FROM cloud_stamps EXCEPT SELECT * FROM new_stamps))",
+                [],
+                |r| r.get(0),
+            )?;
+            if changed > 0 {
+                self.db.execute_batch("DELETE FROM cloud_stamps; INSERT INTO cloud_stamps SELECT path, sha256, modified FROM new_stamps;")?;
+                self.set_state("generation", Some(&pass.to_string()))?;
+            }
+            self.db.execute_batch("DELETE FROM new_stamps")
+        })();
+        match outcome {
+            Ok(()) => self.db.execute_batch("COMMIT"),
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     /// Changes when a pass changes what's listed (the pass that last did).
@@ -113,8 +181,10 @@ impl Catalog {
         self.db.execute_batch("COMMIT; BEGIN")
     }
 
-    pub fn count(&self) -> rusqlite::Result<i64> {
-        self.db.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+    /// The files listed (with `paired_only`, those paired with the cloud's listing, as `page` lists them).
+    pub fn count(&self, paired_only: bool) -> rusqlite::Result<i64> {
+        let sql = if paired_only { "SELECT COUNT(*) FROM files JOIN cloud_stamps USING(path, sha256)" } else { "SELECT COUNT(*) FROM files" };
+        self.db.query_row(sql, [], |r| r.get(0))
     }
 
     pub fn record(&self, file: &Known, pass: i64) -> rusqlite::Result<()> {

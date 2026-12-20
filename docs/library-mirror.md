@@ -55,6 +55,20 @@ under half of what the library lists, the status page says so (still syncing, or
 When the library's `.photoflock` is a folder on the same machine with no cloud listing, the folder is the library and
 its walk is the truth.
 
+## Serving the mirror
+
+The API serves a Dropbox library's mirror to devices that can't reach Dropbox, with the same rule: its listing holds
+only the photos the last pass paired with Dropbox's listing (by path and the bytes read), at Dropbox's modification
+times, so a photo Dropbox no longer has, or whose mirror copy differs, isn't listed or served, and the count `Info`
+gives is what the base layer holds. The catalog keeps each pairing as `cloud_stamps` (path, SHA-256, Dropbox's time).
+Before a pass pairs (Dropbox not connected yet), nothing is listed. Thumbnails and previews are made for the mirror's
+photos as for any served folder.
+
+The mirror's `.photoflock` is served only while its `library.json` names the library the helper reads through
+Dropbox: a mirror of another folder, or one not synced yet, serves none. It trails Dropbox by the mirror's sync, so a
+device can see a manifest before its shards: it reads the shards it can, as from any synced copy, and the enrolment
+key, and any copy a sync client made of it, is never served.
+
 ## What the mirror lacks comes through Dropbox
 
 A listed photo with no matching mirror copy is downloaded through the API and read and hashed by the Archive's reader.

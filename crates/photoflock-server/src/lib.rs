@@ -213,7 +213,7 @@ pub fn catalog_file(folder: Folder) -> &'static str {
 
 /// The catalog state that keeps the library's ID once read, so the Archive's publishing keeps the library's digest
 /// list in a pass that couldn't read `library.json`.
-const LIBRARY_ID_STATE: &str = "library-id";
+pub(crate) const LIBRARY_ID_STATE: &str = "library-id";
 
 pub struct Helper {
     pub config: Config,
@@ -721,6 +721,18 @@ impl Helper {
             let cloud = self.store.cloud_files(CloudFolder::Library).map_err(|e| format!("the library's listing: {e}"))?;
             let (rules, zone_name) = self.rules(clock())?;
             let (paired, downloaded) = self.pair_and_download(cloud.as_deref(), &scan.files, &rules, CloudFolder::Library, "Library", budget);
+            // What the API serves of the mirror: only what this pairing found is the library's, at the cloud's times.
+            if cloud.is_some() {
+                let stamps: Vec<(String, [u8; 32], i64)> = paired
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        let sha256 = flock_format::hashes::unhex(row.sha256.as_deref()?)?.try_into().ok()?;
+                        Some((row.path.clone(), sha256, row.modified))
+                    })
+                    .collect();
+                catalog.set_cloud_stamps(&stamps, pass).map_err(|e| format!("the library catalog: {e}"))?;
+            }
             drop(scan);
             self.status.phase(Phase::Publishing);
             problems.extend(downloaded.as_ref().map(|d| d.problems.clone()).unwrap_or_default());

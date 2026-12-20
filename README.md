@@ -377,7 +377,8 @@ port on the LAN.
 
 The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), read-only: the Archive, and the
 library's own photos with its `.photoflock` when this machine has them (the library's folder, or a library in
-Dropbox's mirror), so a device that can't reach the library's storage reads it all here. For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
+Dropbox's mirror: only the photos paired with Dropbox's listing, and the mirror's copy of `.photoflock`, which can trail
+Dropbox by the mirror's sync), so a device that can't reach the library's storage reads it all here. For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
 are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.md) explains the design.
 
 - **Finding it.** The helper's device file records `helper.connection`: the addresses apps reach it at
@@ -434,8 +435,9 @@ your relay admits is up to its own configuration.
 When the library lives in Dropbox, the helper reads and writes its `.photoflock` through Dropbox's API: no sync client
 and no synced copy needed. That's the default when nothing is mounted at `/library/.photoflock`. With a folder mounted
 (a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, something mounted is taken as the library's
-folder, never quietly swapped for Dropbox. With Dropbox chosen, the mounted `.photoflock` is never opened; the photos
-beside it are read, read-only, as the library's ("With a Cloud Sync mirror").
+folder, never quietly swapped for Dropbox. With Dropbox chosen, the helper never reads or writes the mounted
+`.photoflock` itself: the photos beside it are read, read-only, as the library's ("With a Cloud Sync mirror"), and the
+API serves the mirror's `.photoflock` to devices only while it names the library the helper reads through Dropbox.
 
 1. Open the status page, signed in (above), and, under **Library in Dropbox**, choose **Open Dropbox to allow the
    helper**. Dropbox asks you to sign in and allow "PhotoFlock NAS Helper", then shows a code.
