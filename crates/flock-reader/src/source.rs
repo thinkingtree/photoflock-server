@@ -72,4 +72,9 @@ pub trait Source: Send + Sync {
     fn listing_hash(&self) -> Option<ListingHash> {
         None
     }
+    /// Lets go of what the source keeps from earlier reads, so what follows reads the library as it is now (a server's
+    /// listing of `.photoflock`). Nothing for a source that keeps nothing.
+    fn refresh(&self) -> Result<()> {
+        Ok(())
+    }
 }
