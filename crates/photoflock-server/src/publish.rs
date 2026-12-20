@@ -204,9 +204,11 @@ pub fn publish_base(
     if !shrink_accepts(catalog, &path, rows.len(), listed, clock()) {
         return Ok(Outcome::ShrinkWaiting { now: rows.len(), listed: listed.unwrap_or(0) });
     }
-    let mut months: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    // By reference, each month encoded only as the folder takes it: a layer's rows are never held twice, nor every
+    // month's bytes at once.
+    let mut months: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
     for row in rows {
-        months.entry(row.month()).or_default().push(row.clone());
+        months.entry(row.month()).or_default().push(row);
     }
     let info = Info {
         role: role.as_str().into(),
@@ -220,10 +222,10 @@ pub fn publish_base(
             .chain(layer_folder.map(|f| (browse_index::FOLDER_ATTRIBUTE.to_string(), browse_index::normal_folder(f))))
             .collect(),
     };
-    let files: Vec<_> = months
-        .iter()
-        .map(|(month, rows)| (browse_index::rows_prefix(month), browse_index::ROWS_EXTENSION, browse_index::encode_shard(rows), rows.len() as i64))
-        .collect();
+    let files = months.into_iter().map(|(month, rows)| {
+        let items = rows.len() as i64;
+        (browse_index::rows_prefix(&month), browse_index::ROWS_EXTENSION, browse_index::encode_shard_of(rows), items)
+    });
     // Just before writing: a lease another device took over meanwhile never lets two write.
     if !holder.confirm() {
         return Ok(Outcome::Held("another device, or a lease that couldn't be confirmed just now".into()));

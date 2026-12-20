@@ -335,16 +335,25 @@ impl Row {
 
 /// The shard's JSON before compression: what both sides must agree on byte for byte.
 pub fn shard_body(rows: &[Row]) -> Vec<u8> {
-    let mut sorted: Vec<&Row> = rows.iter().collect();
+    shard_body_of(rows.iter().collect())
+}
+
+/// `shard_body` of rows held elsewhere: a writer grouping a whole layer's rows by month needn't copy them.
+pub fn shard_body_of(mut sorted: Vec<&Row>) -> Vec<u8> {
     sorted.sort_by(|a, b| crate::paths::path_order(&a.path, &b.path));
     let body = ObjectBuilder::new().set("rows", Json::Array(sorted.into_iter().map(Row::to_json).collect())).build();
     body.to_compact().into_bytes()
 }
 
 pub fn encode_shard(rows: &[Row]) -> Vec<u8> {
+    encode_shard_of(rows.iter().collect())
+}
+
+/// `encode_shard` of rows held elsewhere (`shard_body_of`).
+pub fn encode_shard_of(rows: Vec<&Row>) -> Vec<u8> {
     let mut data = MAGIC.to_vec();
     data.push(ROW_FORMAT);
-    data.extend(compression::deflate(&shard_body(rows)));
+    data.extend(compression::deflate(&shard_body_of(rows)));
     data
 }
 

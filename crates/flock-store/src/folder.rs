@@ -32,11 +32,15 @@ pub struct Transaction<'f, 'a> {
     pub files: Vec<Entry>,
     pub attributes: Option<BTreeMap<String, String>>,
     folder: &'f ManifestedFolder<'a>,
+    /// The folder's files, listed once when first needed: a file already there under its hashed name isn't read back.
+    stored: Option<HashSet<String>>,
 }
 
 impl Transaction<'_, '_> {
     /// Adds `data` as `<prefix><hash>.<ext>`, named by its SHA-256 so a reader holding an older manifest never finds other
-    /// bytes under a name it lists. Bytes already there are kept as they are.
+    /// bytes under a name it lists. Bytes already there are kept as they are: a file of that name is those bytes (files
+    /// here are written whole and never rewritten), so it's found in one listing of the folder rather than read back,
+    /// which through a cloud store would download every unchanged file each time.
     pub fn add_hashed(&mut self, data: &[u8], prefix: &str, extension: &str, items: Option<i64>) -> Result<Entry> {
         let mut entry = Entry::of("", data);
         entry.path = format!("{prefix}{}.{extension}", &entry.sha256[..16]);
@@ -44,9 +48,13 @@ impl Transaction<'_, '_> {
         if !self.files.iter().any(|e| e.is_same_file(&entry)) {
             self.files.push(entry.clone());
         }
-        let path = self.folder.store_path(&entry.path);
-        if !self.folder.store.data(&path)?.is_some_and(|stored| entry.verifies(&stored)) {
-            self.folder.store.write(&path, data)?;
+        if self.stored.is_none() {
+            self.stored = Some(self.folder.stored_files()?.into_iter().collect());
+        }
+        let stored = self.stored.as_mut().expect("listed");
+        if !stored.contains(&entry.path) {
+            self.folder.store.write(&self.folder.store_path(&entry.path), data)?;
+            stored.insert(entry.path.clone());
         }
         Ok(entry)
     }
@@ -141,8 +149,13 @@ impl<'a> ManifestedFolder<'a> {
             }
         };
         let started_fresh = previous.is_placeholder();
-        let mut transaction =
-            Transaction { files: previous.files.clone(), attributes: previous.attributes.clone(), previous: previous.clone(), folder: self };
+        let mut transaction = Transaction {
+            files: previous.files.clone(),
+            attributes: previous.attributes.clone(),
+            previous: previous.clone(),
+            folder: self,
+            stored: None,
+        };
         let result = body(&mut transaction)?;
         let Transaction { files, attributes, .. } = transaction;
         if !started_fresh && same_files(&files, &previous.files) && attributes == previous.attributes && now - previous.written_at < refresh_after {
