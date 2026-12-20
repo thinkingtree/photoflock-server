@@ -3,7 +3,7 @@
 
 use crate::source::{ListedFile, Listing, Source};
 use crate::Result;
-use flock_format::media_kind::{is_ignored_name, kind_of_path, photo_kind_of_path};
+use flock_format::media_kind::{kind_of_path, path_is_ignored, photo_kind_of_path};
 use flock_store::files::{folder_inside, is_plain_relative, open_inside};
 use flock_store::paths::native_join;
 use flock_store::walk::{modified_ns, walk, Problem, Visitor};
@@ -39,12 +39,19 @@ impl Source for FolderSource {
     fn list(&self, folder: &str, stop: &AtomicBool) -> Listing {
         let folder = folder.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
         let mut listing = Listing { complete: true, ..Listing::default() };
-        if folder.split('/').any(is_ignored_name) || folder_inside(&self.root, &folder).is_none() {
-            // Not there (an empty listing), or not a folder of the library's photos: a link, a file, a hidden or
-            // system folder.
-            if fs::symlink_metadata(native_join(&self.root, &folder)).is_ok() {
-                listing.complete = false;
-                listing.problems.push(format!("{folder}: not a folder of the library"));
+        if path_is_ignored(&folder) || folder_inside(&self.root, &folder).is_none() {
+            // Not there (an empty listing), or not a folder of the library's photos (a link, a file, a hidden or
+            // system folder), or one that can't be reached.
+            match fs::symlink_metadata(native_join(&self.root, &folder)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    listing.complete = false;
+                    listing.problems.push(format!("{folder}: {e}"));
+                }
+                Ok(_) => {
+                    listing.complete = false;
+                    listing.problems.push(format!("{folder}: not a folder of the library"));
+                }
             }
             return listing;
         }
@@ -61,10 +68,10 @@ impl Source for FolderSource {
             return Err(StoreError::UnsafePath(path.to_string()).into());
         }
         // Only what a listing could name, and a RAW's sidecar: never the library's own folder or a system's.
-        if path.split('/').any(is_ignored_name) || kind_of_path(path).is_none() {
+        if path_is_ignored(path) || kind_of_path(path).is_none() {
             return Ok(None);
         }
-        let Some(mut file) = open_inside(&self.root, path) else { return Ok(None) };
+        let Some(mut file) = open_inside(&self.root, path)? else { return Ok(None) };
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
         file.take(length).read_to_end(&mut data)?;

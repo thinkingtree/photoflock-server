@@ -39,8 +39,6 @@ pub enum Recorded {
     Unchanged,
 }
 
-/// Writes the helper's own device file when it's missing, describes it differently, or was seen `SEEN_INTERVAL` ago.
-/// Refuses to touch a file at its ID that isn't a helper's: an ID another device uses is never taken over.
 /// The library's `library.json`; None when it isn't there. An error when it can't be read.
 pub fn library_file(store: &dyn Store) -> Result<Option<Envelope>> {
     match store.data(library::LIBRARY_PATH)? {
@@ -49,6 +47,8 @@ pub fn library_file(store: &dyn Store) -> Result<Option<Envelope>> {
     }
 }
 
+/// Writes the helper's own device file when it's missing, describes it differently, or was seen `SEEN_INTERVAL` ago.
+/// Refuses to touch a file at its ID that isn't a helper's: an ID another device uses is never taken over.
 pub fn record_self(
     store: &dyn Store,
     id: &str,

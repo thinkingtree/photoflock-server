@@ -101,9 +101,9 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(open(&temp.join("photos/pipe.jpg")).is_err());
         let root = temp.join("photos");
-        assert!(open_inside(&root, "a/x.jpg").is_some());
+        assert!(open_inside(&root, "a/x.jpg").unwrap().is_some());
         for bad in ["b/y.jpg", "c.jpg", "pipe.jpg", "../outside/y.jpg", "a/../a/x.jpg", "a", "", "/a/x.jpg", "a//x.jpg"] {
-            assert!(open_inside(&root, bad).is_none(), "{bad}");
+            assert!(open_inside(&root, bad).unwrap().is_none(), "{bad}");
         }
         let _ = fs::remove_dir_all(temp);
     }
@@ -116,11 +116,11 @@ mod tests {
         fs::create_dir_all(temp.join("photos").join("2024").join("Trip")).unwrap();
         fs::write(temp.join("photos").join("2024").join("Trip").join("a.jpg"), b"a").unwrap();
         let root = temp.join("photos");
-        assert!(open_inside(&root, "2024/Trip/a.jpg").is_some());
-        let file = open_inside(&root, "2024/Trip/a.jpg").unwrap();
+        assert!(open_inside(&root, "2024/Trip/a.jpg").unwrap().is_some());
+        let file = open_inside(&root, "2024/Trip/a.jpg").unwrap().unwrap();
         assert_eq!(path_of(&file).map(|p| p.ends_with(Path::new("2024").join("Trip").join("a.jpg"))), Some(true));
-        assert!(open_inside(&root, "2024\\Trip\\a.jpg").is_none());
-        assert!(open_inside(&root, "2024/Trip/a.jpg:x").is_none());
+        assert!(open_inside(&root, "2024\\Trip\\a.jpg").unwrap().is_none());
+        assert!(open_inside(&root, "2024/Trip/a.jpg:x").unwrap().is_none());
         let _ = fs::remove_dir_all(temp);
     }
 }

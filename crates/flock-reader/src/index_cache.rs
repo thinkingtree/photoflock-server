@@ -33,7 +33,8 @@ pub struct Synced {
 
 /// What the cache holds, kept in `state.json`: each month's file by the SHA-256 it was read at, and the manifest's
 /// attributes. Saved after the files it lists are written and before files it no longer lists are removed, so it never
-/// lists a file that isn't there; one listed whose file has gone (a cleared cache) is fetched again.
+/// lists a file that isn't there; one listed whose file has gone (a cleared cache) is fetched again. A month's file
+/// replaced before a save that then failed holds newer bytes than its SHA-256 says, and is fetched again too.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct State {
     rows: BTreeMap<String, String>,
@@ -119,6 +120,7 @@ impl IndexCache<'_> {
     }
 
     /// What the cache held at the last sync: the index's facts and every month's rows, without reading the library.
+    /// Empty when nothing was synced, and when the cache can't be read: then the next sync fetches it again.
     pub fn cached(&self) -> (Option<Info>, BTreeMap<String, Vec<Row>>) {
         let Ok(Some(state)) = self.state() else { return (None, BTreeMap::new()) };
         let info = state.attributes.as_ref().and_then(|a| Info::from_attributes(a).ok());
@@ -155,7 +157,7 @@ impl IndexCache<'_> {
         };
         // A layer's ID is its index's, or that with `.base` for a base layer (browse-index.md).
         if index.info.id != self.id && browse_index::base_layer_id(&index.info.id) != self.id {
-            return Err(not_an_index(browse_index::NotAnIndex::Incomplete));
+            return Err(not_an_index(browse_index::NotAnIndex::OtherIndex));
         }
         let mut state = match self.state()? {
             Some(state) => state,

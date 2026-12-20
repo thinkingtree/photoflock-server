@@ -113,19 +113,27 @@ pub fn walk(root: &Path, folder: &str, visitor: &mut dyn Visitor, stop: &AtomicB
 /// `$RECYCLE.BIN` (deleted photos) and `System Volume Information` (which only the system may list), `desktop.ini`.
 /// Never photos, and never read. Nothing elsewhere.
 fn is_system_entry(entry: &fs::DirEntry) -> bool {
+    is_system(&entry.file_name(), || entry.metadata().ok())
+}
+
+/// The same for the item at `path` (`is_system_entry`), for a path given rather than walked to.
+pub fn is_system_item(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| is_system(name, || fs::symlink_metadata(path).ok()))
+}
+
+fn is_system(name: &std::ffi::OsStr, metadata: impl FnOnce() -> Option<fs::Metadata>) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
         let both = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-        let name = entry.file_name();
         name.eq_ignore_ascii_case("$RECYCLE.BIN")
             || name.eq_ignore_ascii_case("System Volume Information")
-            || entry.metadata().is_ok_and(|m| m.file_attributes() & both == both)
+            || metadata().is_some_and(|m| m.file_attributes() & both == both)
     }
     #[cfg(not(windows))]
     {
-        let _ = entry;
+        let _ = (name, metadata);
         false
     }
 }

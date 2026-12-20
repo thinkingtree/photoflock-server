@@ -342,7 +342,7 @@ impl Api {
         let not_found = || error(ErrorCode::NotFound, &format!("no such file in the {} folder", served.folder.as_str()));
         let Some(path) = request.query("path") else { return Err(error(ErrorCode::BadRequest, "path is required")) };
         let known = crate::db::lock(&served.catalog).previous(path).ok().flatten().ok_or_else(not_found)?;
-        let file = photos::open_inside(&served.root, path).ok_or_else(not_found)?;
+        let file = photos::open_inside(&served.root, path).ok().flatten().ok_or_else(not_found)?;
         let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
         let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
         Ok((path.to_string(), file, size as u64, tag))
@@ -395,7 +395,7 @@ impl Api {
         if !is_served_data(path) {
             return not_found();
         }
-        let Some(file) = photos::open_inside(root, path) else { return not_found() };
+        let Some(file) = photos::open_inside(root, path).ok().flatten() else { return not_found() };
         // The name it opened as, checked again: another spelling of a name the check refuses (`CONNEC~1.JSO`, a
         // Windows short name) is still that file.
         let opened = root.canonicalize().ok().zip(photos::path_of(&file)).and_then(|(root, path)| relative_inside(&root, &path));

@@ -148,13 +148,35 @@ pub fn same_file(file: &File, path: &Path) -> bool {
 
 /// Opens `relative` inside `root` for serving: a plain relative path (no `..`, `.` or empty parts), a plain file,
 /// and, checked on the open file itself, inside the folder (so a folder on the way swapped for a link is refused).
-pub fn open_inside(root: &Path, relative: &str) -> Option<File> {
-    if !is_plain_relative(relative) {
-        return None;
+///
+/// None when there's no such file: nothing there, a link, a folder, a path through a file or a system folder, or a
+/// path from outside that isn't plain (`is_plain_relative`). An error when it's there but can't be opened.
+pub fn open_inside(root: &Path, relative: &str) -> io::Result<Option<File>> {
+    let parent = relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+    if !is_plain_relative(relative) || folder_inside(root, parent).is_none() {
+        return Ok(None);
     }
-    let root = root.canonicalize().ok()?;
-    let file = open(&native_join(&root, relative)).ok()?;
-    path_of(&file).filter(|path| path.starts_with(&root)).map(|_| file)
+    let root = root.canonicalize()?;
+    let full = native_join(&root, relative);
+    if crate::walk::is_system_item(&full) {
+        return Ok(None);
+    }
+    let file = match open(&full) {
+        Ok(file) => file,
+        Err(e) if is_absent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(path_of(&file).filter(|path| path.starts_with(&root)).map(|_| file))
+}
+
+/// An error that means there's no plain file there: missing, a path through a file, or refused as a link or not a
+/// plain file (`open`).
+fn is_absent(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput)
 }
 
 /// A path from outside that may name something inside a folder: relative, `/`-separated, no `..`, `.` or empty parts,
@@ -167,7 +189,8 @@ pub fn is_plain_relative(relative: &str) -> bool {
 }
 
 /// The folder `relative` (`/`-separated, "" for `root` itself) under `root`, when every folder on the way is a real
-/// folder, not a link (a symbolic link or junction could lead out of `root`); None otherwise, or when it isn't there.
+/// folder, not a link (a symbolic link or junction could lead out of `root`) or the system's own (`$RECYCLE.BIN`);
+/// None otherwise, or when it isn't there.
 pub fn folder_inside(root: &Path, relative: &str) -> Option<PathBuf> {
     if !relative.is_empty() && !is_plain_relative(relative) {
         return None;
@@ -176,7 +199,7 @@ pub fn folder_inside(root: &Path, relative: &str) -> Option<PathBuf> {
     for part in relative.split('/').filter(|part| !part.is_empty()) {
         path.push(part);
         let meta = fs::symlink_metadata(&path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if meta.file_type().is_symlink() || !meta.is_dir() || crate::walk::is_system_item(&path) {
             return None;
         }
     }
@@ -213,15 +236,27 @@ mod tests {
         fs::write(outside.join("b.jpg"), b"b").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
         std::os::unix::fs::symlink(root.join("real/a.jpg"), root.join("real/link.jpg")).unwrap();
-        assert!(open_inside(&root, "real/a.jpg").is_some());
-        assert!(open_inside(&root, "linked/b.jpg").is_none());
-        assert!(open_inside(&root, "real/link.jpg").is_none());
-        assert!(open_inside(&root, "real").is_none());
+        assert!(open_inside(&root, "real/a.jpg").unwrap().is_some());
+        for absent in ["linked/b.jpg", "real/link.jpg", "real", "real/a.jpg/x", "missing/a.jpg", "../a.jpg"] {
+            assert!(open_inside(&root, absent).unwrap().is_none(), "{absent}");
+        }
         assert!(folder_inside(&root, "real").is_some());
         assert!(folder_inside(&root, "linked").is_none());
         assert!(folder_inside(&root, "missing").is_none());
         assert_eq!(folder_inside(&root, ""), Some(root.clone()));
         fs::remove_dir_all(&root).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn never_into_the_systems_folders() {
+        let root = std::env::temp_dir().join(format!("flock-files-system-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("$RECYCLE.BIN")).unwrap();
+        fs::write(root.join("$RECYCLE.BIN/a.jpg"), b"a").unwrap();
+        assert!(open_inside(&root, "$RECYCLE.BIN/a.jpg").unwrap().is_none());
+        assert!(folder_inside(&root, "$RECYCLE.BIN").is_none());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
