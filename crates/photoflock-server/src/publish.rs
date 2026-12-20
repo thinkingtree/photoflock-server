@@ -235,7 +235,7 @@ pub fn publish_base(
 /// `Outcome::NewerFormat` when a newer app published the layer in a row format this helper doesn't write.
 fn newer_format(manifest: &Option<Manifest>) -> Option<Outcome> {
     let attributes = manifest.as_ref()?.attributes.as_ref()?;
-    let format = attributes.get("rowFormat")?.parse::<i64>().ok().filter(|f| *f > browse_index::ROW_FORMAT as i64)?;
+    let format = browse_index::row_format(attributes).filter(|f| *f > i64::from(browse_index::ROW_FORMAT))?;
     let writer = attributes.get("writer").cloned().unwrap_or_else(|| "a newer app".into());
     Some(Outcome::NewerFormat { writer, format })
 }

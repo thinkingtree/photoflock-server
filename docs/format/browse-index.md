@@ -44,7 +44,7 @@ prints/<month>-<hash16>.prints   image prints, one per month that has any (Mac i
 `<month>` is `yyyy-mm` or `undated`. `<hash16>` is the first 16 hex digits of the file's SHA-256. To find a file's
 month, take the last path component, cut it at its last `-`, and accept `undated` or four digits, `-`, two digits.
 A file under `rows/` ending `.rows` is a rows shard; under `prints/` ending `.prints`, a prints file. Ignore any other
-listed file.
+listed file. Where a manifest lists two files of one kind for a month (it shouldn't), the later entry counts.
 
 ## The manifest's attributes
 
