@@ -163,7 +163,8 @@ pub fn open_inside(root: &Path, relative: &str) -> io::Result<Option<File>> {
     }
     let file = match open(&full) {
         Ok(file) => file,
-        Err(e) if is_absent(&e) => return Ok(None),
+        // A folder named like a photo: Windows refuses to open it as a file (access denied).
+        Err(e) if is_absent(&e) || fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) => return Ok(None),
         Err(e) => return Err(e),
     };
     Ok(path_of(&file).filter(|path| path.starts_with(&root)).map(|_| file))
