@@ -21,9 +21,9 @@ pub struct Identity {
 pub fn load_or_create(data: &Path) -> Result<Identity, String> {
     let (cert_path, key_path) = (data.join("tls-cert.pem"), data.join("tls-key.pem"));
     if !cert_path.exists() || !key_path.exists() {
-        let made = rcgen::generate_simple_self_signed(vec!["photoflock-helper".to_string()]).map_err(|e| format!("certificate: {e}"))?;
-        crate::write_private(&key_path, made.key_pair.serialize_pem().as_bytes()).map_err(|e| format!("{}: {e}", key_path.display()))?;
-        crate::write_private(&cert_path, made.cert.pem().as_bytes()).map_err(|e| format!("{}: {e}", cert_path.display()))?;
+        let (key, cert) = self_signed().map_err(|e| format!("certificate: {e}"))?;
+        crate::write_private(&key_path, key.serialize_pem().as_bytes()).map_err(|e| format!("{}: {e}", key_path.display()))?;
+        crate::write_private(&cert_path, cert.pem().as_bytes()).map_err(|e| format!("{}: {e}", cert_path.display()))?;
     }
     let cert = CertificateDer::from_pem_file(&cert_path).map_err(|e| format!("{}: {e}", cert_path.display()))?;
     let key = PrivateKeyDer::from_pem_file(&key_path).map_err(|e| format!("{}: {e}", key_path.display()))?;
@@ -39,6 +39,14 @@ pub fn load_or_create(data: &Path) -> Result<Identity, String> {
         .with_single_cert(vec![cert], key)
         .map_err(|e| format!("certificate: {e}"))?;
     Ok(Identity { config: Arc::new(config), fingerprint })
+}
+
+/// A new key and self-signed certificate. The key is ECDSA P-256, named here rather than left to rcgen's default
+/// (which has changed between versions), so every helper's identity is one the devices' TLS stacks are known to take.
+fn self_signed() -> Result<(rcgen::KeyPair, rcgen::Certificate), rcgen::Error> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let cert = rcgen::CertificateParams::new(vec!["photoflock-helper".to_string()])?.self_signed(&key)?;
+    Ok((key, cert))
 }
 
 pub type TlsStream = StreamOwned<ServerConnection, Guarded>;
@@ -57,4 +65,21 @@ impl Connection for TlsStream {
 pub fn wrap(config: &Arc<ServerConfig>, stream: Guarded) -> io::Result<TlsStream> {
     let connection = ServerConnection::new(config.clone()).map_err(io::Error::other)?;
     Ok(StreamOwned::new(connection, stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_identity_is_p256_and_is_kept() {
+        let data = std::env::temp_dir().join(format!("photoflock-server-tls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let made = load_or_create(&data).unwrap();
+        let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(data.join("tls-key.pem")).unwrap()).unwrap();
+        assert_eq!(key.algorithm(), &rcgen::PKCS_ECDSA_P256_SHA256);
+        assert_eq!(load_or_create(&data).unwrap().fingerprint, made.fingerprint);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }
