@@ -675,6 +675,7 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
     assert_eq!(listed.keys().map(String::as_str).collect::<Vec<_>>(), by_path.keys().copied().collect::<Vec<_>>());
     assert!(listed.values().all(|&modified| modified == CLOUD_MODIFIED * 1_000_000_000));
     assert_eq!(served.count(true).unwrap(), library.mirrored as i64);
+    assert!(served.ready() && served.problem().is_none(), "read through, and paired with Dropbox's listing");
     assert!(served.is_paired("offset.jpg").unwrap() && !served.is_paired("Camera/gps.jpg").unwrap() && !served.is_paired("Gone/old.jpg").unwrap());
     assert!(served.page("", 10_000, false).unwrap().iter().any(|(path, _)| path == "Gone/old.jpg"), "the mirror as it is");
     let read = by_path["offset.jpg"];

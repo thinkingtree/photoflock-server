@@ -147,6 +147,13 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
   between passes), never its hidden files or `helpers/<id>/connect.json`. A folder it doesn't serve answers
   `not-found`. Thumbnails and previews are by content, whichever folder holds the photo (`conformance/protocol/`:
   `info.json`, `data-page.json`, `pairing-key.json`, `pairing-code.txt`).
+- **Still reading.** A folder no pass has got through since the helper started keeping it has `"ready": false` in
+  `Info.folders` (absent means ready, as from older helpers): its listing may be empty or partial, so an app says the
+  helper is still reading rather than that the folder is empty, and asks again. A pass that got through but couldn't
+  make the listing whole says why in `problem` (Dropbox not connected, a folder it couldn't read); for a library served
+  from a Dropbox mirror, that includes not having paired the mirror with Dropbox's listing, so nothing of it is
+  served. While a pass reads a served folder, `Info.reading` says which, with the files found so far (`listed`),
+  those that changed and need reading (`toRead`) and those read (`read`); a pass reads the Archive before the library.
 - **Previews.** Every helper answers `POST /v1/previews` with up to 16 digests (`PreviewsRequest`), answered in the same frame as thumbnails with two items
   per digest, in order: a JSON `PreviewHeader` (`sha256`; then `width`, `height`, `originalWidth`, `originalHeight`
   and `source`, `generated` or `nas`; or `"missing":true`), then the JPEG, empty when missing. The sizes are upright

@@ -355,6 +355,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
 
     let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
     assert_eq!((info.folder(Folder::Archive).unwrap().files, info.device.as_str(), info.name.as_str()), (2, DEVICE, "DiskStation"));
+    assert!(info.folder(Folder::Archive).unwrap().ready && info.reading.is_none(), "read through, and between passes");
 
     // A link that opens the status page signed in, for an enrolled device only; its ticket works once.
     assert_eq!(client.post(paths::CONSOLE, None, &Json::parse(b"{}").unwrap()).code, 401);
@@ -863,6 +864,10 @@ fn a_library_read_through_the_server_reads_as_its_folder_does() {
     assert!(!through_server.files("settings").unwrap().contains(&"places.json".to_string()));
     server.refresh().unwrap();
     assert!(through_server.files("settings").unwrap().contains(&"places.json".to_string()));
+    // The server has been through the library: it says so, and that nothing kept part of it out; a folder is all there.
+    let readiness = server.readiness().unwrap();
+    assert!(readiness.ready && readiness.problem.is_none() && readiness.reading.is_none(), "{readiness:?}");
+    assert_eq!(folder.readiness(), None);
 
     // The photos: the folder's, each with its content's SHA-256; a folder lists what's under it, not its namesakes.
     let listed = server.list("", &never);

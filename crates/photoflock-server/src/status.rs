@@ -48,6 +48,8 @@ pub struct Progress {
     pub started_at: i64,
     /// The folder being read: `Archive` or `Library`.
     pub folder: String,
+    /// The served folder it is, if it's one (`Info.reading`).
+    pub served: Option<flock_protocol::Folder>,
     pub listed: usize,
     pub listed_bytes: u64,
     /// Files whose size, modification time or sidecar changed since the catalog read them: what's left to read.
@@ -183,11 +185,28 @@ impl Status {
     }
 
     /// Starts reading another folder this pass: its counts start again.
-    pub fn begin_folder(&self, folder: &str) {
+    pub fn begin_folder(&self, folder: &str, served: Option<flock_protocol::Folder>) {
         self.with(|s| {
             let (pass, started_at) = s.progress.as_ref().map(|p| (p.pass, p.started_at)).unwrap_or_default();
-            s.progress = Some(Progress { pass, started_at, folder: folder.into(), ..Default::default() });
+            s.progress = Some(Progress { pass, started_at, folder: folder.into(), served, ..Default::default() });
         });
+    }
+
+    /// The served folder being read now, and how far (`Info.reading`): none between passes, while making thumbnails
+    /// or previews, or while reading a folder that isn't served (an Inbox).
+    pub fn reading(&self) -> Option<flock_protocol::Reading> {
+        self.with(|s| {
+            if !matches!(s.phase, Some(Phase::Listing | Phase::Reading | Phase::Publishing)) {
+                return None;
+            }
+            let progress = s.progress.as_ref()?;
+            Some(flock_protocol::Reading {
+                folder: progress.served?,
+                listed: progress.listed as i64,
+                to_read: progress.to_read as i64,
+                read: progress.read as i64,
+            })
+        })
     }
 
     /// The progress as it is, to put back with [`Status::restore_progress`] once another folder's reading is done.

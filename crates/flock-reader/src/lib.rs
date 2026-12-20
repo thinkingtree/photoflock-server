@@ -22,7 +22,7 @@ pub use index_cache::{IndexCache, Synced};
 pub use library::{archives, Archive, Library};
 #[cfg(feature = "server")]
 pub use server::ServerSource;
-pub use source::{ListedFile, Listing, ListingHash, Source};
+pub use source::{ListedFile, Listing, ListingHash, Readiness, Reading, Source};
 
 use flock_format::browse_index::NotAnIndex;
 use flock_store::StoreError;

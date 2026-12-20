@@ -3,11 +3,11 @@
 //! originals (docs/connecting-apps.md). A server that doesn't serve the library answers with errors, never with an
 //! empty library.
 
-use crate::source::{ListedFile, Listing, ListingHash, Source};
+use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, Source};
 use crate::Result;
 use flock_client::{Client, ClientError};
 use flock_format::media_kind::MediaKind;
-use flock_protocol::messages::{DataEntry, FileKind};
+use flock_protocol::messages::{DataEntry, FileKind, Info};
 use flock_protocol::{ErrorCode, Folder};
 use flock_store::paths::is_hidden;
 use flock_store::{Download, ScopedStore, Store, StoreError};
@@ -20,6 +20,8 @@ pub struct ServerSource {
     data: Arc<ServerData>,
     store: Arc<dyn Store>,
     photos: Mutex<Option<Arc<Photos>>>,
+    /// As the server last said.
+    readiness: Mutex<Option<Readiness>>,
 }
 
 /// The library's listing as the server last gave it, kept by its generation: listed again only once it changed.
@@ -35,12 +37,29 @@ impl ServerSource {
     pub fn new(client: Arc<Client>) -> ServerSource {
         let data = Arc::new(ServerData { client: client.clone(), entries: Mutex::new(None) });
         let store = Arc::new(ScopedStore::read_only(data.clone()));
-        ServerSource { client, data, store, photos: Mutex::new(None) }
+        ServerSource { client, data, store, photos: Mutex::new(None), readiness: Mutex::new(None) }
+    }
+
+    /// The server's `Info`, keeping what it says of the library (`readiness`).
+    fn info(&self) -> std::result::Result<Info, StoreError> {
+        let info = self.client.info().map_err(store_error)?;
+        let readiness = info.folder(Folder::Library).map(|served| Readiness {
+            ready: served.ready,
+            problem: served.problem.clone(),
+            reading: info.reading.as_ref().map(|r| Reading {
+                library: r.folder == Folder::Library,
+                listed: r.listed.max(0) as u64,
+                to_read: r.to_read.max(0) as u64,
+                read: r.read.max(0) as u64,
+            }),
+        });
+        *self.readiness.lock().unwrap_or_else(|p| p.into_inner()) = readiness;
+        Ok(info)
     }
 
     /// The library's photos: the listing kept, unless the server's generation moved on.
     fn photos(&self) -> std::result::Result<Arc<Photos>, StoreError> {
-        let info = self.client.info().map_err(store_error)?;
+        let info = self.info()?;
         let served = info.folders.iter().find(|f| f.folder == Folder::Library).ok_or_else(not_served)?;
         let kept = self.photos.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(kept) = kept.filter(|kept| kept.generation == served.generation) {
@@ -130,7 +149,13 @@ impl Source for ServerSource {
     /// listing it took last (taking one the first time) and reads each file afresh, so call this before reading the
     /// library anew (before `Library::read` and `IndexCache::sync`): a device file new since then isn't seen until then.
     fn refresh(&self) -> Result<()> {
+        self.info()?;
         self.data.refresh().map(|_| ()).map_err(Into::into)
+    }
+
+    /// What the server said of the library at the last `refresh` (or listing).
+    fn readiness(&self) -> Option<Readiness> {
+        self.readiness.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The server lists every photo with its content's SHA-256, which index rows record too.

@@ -44,6 +44,33 @@ pub struct ListedFile {
 }
 
 /// A folder's photos and videos (sidecars left out), sorted by path, and what couldn't be listed.
+/// How much of the library a source that reads it through something else (a server) has yet
+/// (`Source::readiness`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Readiness {
+    /// The server has been through the library at least once. Until then what's listed is part of it, or none, and
+    /// asking again later lists more: say it's still being read, not that it's empty.
+    pub ready: bool,
+    /// Why the server's last pass couldn't list the whole library (its Dropbox isn't connected, a folder it couldn't
+    /// read): what's listed is all it serves, which may be none of it.
+    pub problem: Option<String>,
+    /// What the server is reading now, and how far.
+    pub reading: Option<Reading>,
+}
+
+/// How far a server is through reading a folder (`Readiness::reading`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// The library (else the Archive, which a pass reads first).
+    pub library: bool,
+    /// Files found so far.
+    pub listed: u64,
+    /// Of those, the ones that changed since it last read them.
+    pub to_read: u64,
+    /// Of those, the ones read.
+    pub read: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub files: Vec<ListedFile>,
@@ -76,5 +103,10 @@ pub trait Source: Send + Sync {
     /// listing of `.photoflock`). Nothing for a source that keeps nothing.
     fn refresh(&self) -> Result<()> {
         Ok(())
+    }
+    /// How much of the library the source has, as of the last `refresh`: None for one that always has all of it (a
+    /// folder).
+    fn readiness(&self) -> Option<Readiness> {
+        None
     }
 }

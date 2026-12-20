@@ -257,6 +257,8 @@ impl Api {
                     folder: served.folder,
                     files: catalog.count(served.paired_only).unwrap_or(0),
                     generation: catalog.generation(),
+                    ready: catalog.ready(),
+                    problem: catalog.problem(),
                 }
             })
             .collect();
@@ -268,6 +270,7 @@ impl Api {
             folders,
             device,
             protocols: PROTOCOLS.to_vec(),
+            reading: self.status.reading(),
         };
         Response::json(200, &info.to_json())
     }
