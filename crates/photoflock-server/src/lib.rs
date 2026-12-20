@@ -672,10 +672,10 @@ impl Helper {
     ) -> (LibraryReport, Vec<String>) {
         let result = self.read_and_publish_library(pass, writing, budget, wanted);
         // Through the library, unless stopped: whole, or why not. A mirror of Dropbox serves only what this pass
-        // paired, so it's whole only once its pairing is published.
+        // paired, so it's whole once the pairing is kept (it read some of the mirror, or published the layer).
         if let Some(catalog) = self.library_catalog.as_ref().filter(|_| !self.stop.load(std::sync::atomic::Ordering::SeqCst)) {
             let report = &result.0;
-            let whole = report.complete && (!self.config.uses_dropbox() || report.base.is_some());
+            let whole = report.complete && (!self.config.uses_dropbox() || report.mirrored > 0 || report.base.is_some());
             let problem = (!whole).then(|| report.note.clone().unwrap_or_else(|| "it couldn't be read through".into()));
             let _ = catalog.finish_pass(problem.as_deref());
         }
