@@ -417,7 +417,7 @@ impl Previews {
                         let Some(wanted) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
                         let generate = !full.load(Ordering::SeqCst) && !evicted.contains(&wanted.sha256);
                         // Held out: one would have been made but for the limit.
-                        let (outcome, held) = self.decide(wanted, generate);
+                        let (outcome, held) = self.decide(wanted, generate, &|| stop.load(Ordering::SeqCst) || give_up.load(Ordering::SeqCst));
                         if send.send((wanted, outcome, held)).is_err() {
                             return;
                         }
@@ -509,7 +509,7 @@ impl Previews {
     /// One photo's outcome: made (when `generate` and the mode makes them), else the NAS's thumbnail, else none; and
     /// whether it's held out by the limit (`generate` false for one that would otherwise have been made). Read only
     /// while the file is as the catalog read it.
-    fn decide(&self, wanted: &Wanted, generate: bool) -> (Outcome, bool) {
+    fn decide(&self, wanted: &Wanted, generate: bool, stopped: &dyn Fn() -> bool) -> (Outcome, bool) {
         // Gone since the catalog read it: the pass that reads the folder again decides.
         let Ok(file) = wanted.open(&self.roots) else { return (Outcome::Changed, false) };
         let as_read = |file: &std::fs::File| wanted.is_as_read(file);
@@ -529,24 +529,35 @@ impl Previews {
                     .map_err(Skip::as_str),
             };
             // What the above can't make one from (HEIC, PNG, CR3, videos, a RAW with a small preview), on a Mac: its
-            // own frameworks, held out by the limit like the rest.
+            // own frameworks; on Linux a video's frame by ffmpeg; held out by the limit like the rest.
             let made = match made {
-                Err(reason) if crate::platform::MAKES_PICTURES && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => match generate {
-                    false => Err(reason::LIMIT),
-                    true => crate::platform::picture(&file, wanted, edge, QUALITY)
-                        .map(|picture| {
-                            // What it was made from as stored: as the catalog read it, else as the frameworks read it,
-                            // else (a video's frame) the frame's own.
-                            let (source_width, source_height) =
-                                wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
-                            let preview =
-                                preview::Preview { jpeg: picture.jpeg, width: picture.width, height: picture.height, source_width, source_height };
-                            (preview, picture.orientation)
-                        })
-                        .ok_or(reason),
-                },
+                Err(reason) if crate::platform::makes_picture_of(wanted.kind) && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => {
+                    match generate {
+                        false => Err(reason::LIMIT),
+                        true => crate::platform::picture(&file, wanted, edge, QUALITY, stopped)
+                            .map(|picture| {
+                                // What it was made from as stored: as the catalog read it, else as the frameworks read it,
+                                // else (a video's frame) the frame's own.
+                                let (source_width, source_height) =
+                                    wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
+                                let preview = preview::Preview {
+                                    jpeg: picture.jpeg,
+                                    width: picture.width,
+                                    height: picture.height,
+                                    source_width,
+                                    source_height,
+                                };
+                                (preview, picture.orientation)
+                            })
+                            .ok_or(reason),
+                    }
+                }
                 other => other,
             };
+            // Stopped mid-way: nothing noted, so the next pass decides.
+            if stopped() {
+                return (Outcome::Changed, false);
+            }
             match made {
                 Ok((preview, upright_by)) => {
                     if !as_read(&file) {
@@ -1050,7 +1061,7 @@ mod tests {
     impl Previews {
         /// The size of the preview `wanted` makes.
         fn decide_size(&self, wanted: &Wanted) -> u64 {
-            match self.decide(wanted, true).0 {
+            match self.decide(wanted, true, &|| false).0 {
                 Outcome::Made(preview, _) => preview.jpeg.len() as u64,
                 _ => panic!("made none"),
             }

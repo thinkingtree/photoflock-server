@@ -6,7 +6,7 @@
 use crate::photos::{self, WHOLE_READ_LIMIT};
 use crate::thumbs::Wanted;
 use flock_format::library::HelperKind;
-#[cfg(target_os = "macos")]
+use flock_format::media_kind::MediaKind;
 use flock_media::thumbnail;
 use std::path::Path;
 
@@ -30,6 +30,12 @@ pub const GENERATES_PREVIEWS: bool = MAKES_PICTURES || cfg!(windows);
 /// are no NAS thumbnails to reuse, so previews are made by default.
 pub const MAKES_PICTURES: bool = cfg!(target_os = "macos");
 
+/// Whether [`picture`] can make one of a `kind`: anything the Mac's frameworks read, and on Linux a video when there's
+/// an `ffmpeg` to run (`crate::ffmpeg`).
+pub fn makes_picture_of(kind: MediaKind) -> bool {
+    MAKES_PICTURES || (kind == MediaKind::Video && crate::ffmpeg::program().is_some())
+}
+
 /// A picture made by the system's frameworks, upright as the catalog says the photo is.
 #[derive(Debug)]
 pub struct Picture {
@@ -42,16 +48,18 @@ pub struct Picture {
     pub orientation: u16,
 }
 
-/// A picture of `wanted` (open as `file`) made by the Mac's own frameworks (`flock_media::system`): ImageIO from the
+/// A picture of `wanted` (open as `file`): on a Mac by its own frameworks (`flock_media::system`), ImageIO from the
 /// open file's bytes, AVFoundation from a video at the path the open file resolves to (checked to be the same file
-/// before and after, so never another file through a link swapped in). Upright by `wanted.orientation` when the catalog
-/// read one: what the frameworks applied (the file's own) is turned by the difference, so a RAW's sidecar counts. At most `long_edge` on
-/// its long edge. Nil on other systems, and for what the frameworks can't read.
-pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8) -> Option<Picture> {
+/// before and after, so never another file through a link swapped in); on Linux a video's frame by `ffmpeg`. Upright
+/// by `wanted.orientation` when the catalog read one: what was applied (the file's own) is turned by the difference, so
+/// a RAW's sidecar counts. At most `long_edge` on its long edge. Nil for what can't be read here, or once `stopped`
+/// says so (a video's frame takes a while).
+pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8, stopped: &dyn Fn() -> bool) -> Option<Picture> {
+    // The JPEG, its size, the orientation applied making it, and what it was made from as stored.
     #[cfg(target_os = "macos")]
-    {
-        use flock_format::media_kind::MediaKind;
+    let (jpeg, width, height, applied, source) = {
         use std::io::Read;
+        let _ = stopped;
         let made = match wanted.kind {
             MediaKind::Video => {
                 let path = photos::path_of(file)?;
@@ -73,21 +81,27 @@ pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u
                 flock_media::system::image(data, long_edge, quality)?
             }
         };
-        // An orientation the catalog couldn't read (a CR3's or a PNG's own) leaves the frameworks' reading standing.
-        let orientation = if wanted.orientation_known { wanted.orientation } else { made.applied };
-        let turn = thumbnail::relative_orientation(made.applied, orientation);
-        if turn == 1 {
-            return Some(Picture { jpeg: made.jpeg, width: made.width, height: made.height, source: made.source, orientation });
-        }
-        let jpeg = thumbnail::upright(&made.jpeg, turn, quality)?;
-        let (width, height) = thumbnail::jpeg_size(&jpeg)?;
-        Some(Picture { jpeg, width, height, source: made.source, orientation })
-    }
+        (made.jpeg, made.width, made.height, made.applied, made.source)
+    };
+    // A video's frame, made upright by its own rotation.
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (file, wanted, long_edge, quality);
-        None
+    let (jpeg, width, height, applied, source) = {
+        if wanted.kind != MediaKind::Video {
+            return None;
+        }
+        let jpeg = crate::ffmpeg::frame(file, long_edge, quality, stopped)?;
+        let (width, height) = thumbnail::jpeg_size(&jpeg)?;
+        (jpeg, width, height, 1, None)
+    };
+    // An orientation the catalog couldn't read (a CR3's or a PNG's own) leaves the one applied standing.
+    let orientation = if wanted.orientation_known { wanted.orientation } else { applied };
+    let turn = thumbnail::relative_orientation(applied, orientation);
+    if turn == 1 {
+        return Some(Picture { jpeg, width, height, source, orientation });
     }
+    let jpeg = thumbnail::upright(&jpeg, turn, quality)?;
+    let (width, height) = thumbnail::jpeg_size(&jpeg)?;
+    Some(Picture { jpeg, width, height, source, orientation })
 }
 
 /// Whether `folder` is on one of this machine's own disks rather than a network share; an error when it can't be
@@ -214,7 +228,7 @@ mod tests {
             width: None,
             height: None,
         };
-        let picture = picture(&file, &wanted, 400, 80).expect("a picture");
+        let picture = picture(&file, &wanted, 400, 80, &|| false).expect("a picture");
         let _ = std::fs::remove_dir_all(folder);
         picture
     }

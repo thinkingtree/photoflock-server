@@ -149,6 +149,12 @@ fn run(args: Vec<String>) -> i32 {
         Some(folder) => format!("library's photos: {} (read-only)", folder.display()),
         None => "library's photos: not read (nothing mounted beside the library's .photoflock)".into(),
     });
+    if cfg!(target_os = "linux") {
+        log(&match &helper.config.ffmpeg {
+            Some(program) => format!("videos' thumbnails: made by {}", program.display()),
+            None => "videos' thumbnails: none made here (no ffmpeg)".into(),
+        });
+    }
     // Kept for as long as the process runs: dropping it would end the advertisement.
     let mut _bonjour = None;
     let mut _remote = None;

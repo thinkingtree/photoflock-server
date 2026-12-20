@@ -63,6 +63,14 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
 
+      # Video thumbnails off a Mac are made by ffmpeg (src/ffmpeg.rs): on Linux the test of them may not skip.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          echo "FLOCK_TEST_NEEDS_FFMPEG=1" >> "$GITHUB_ENV"
+
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
 
@@ -115,3 +123,12 @@ jobs:
       # BuildKit (the runner's default; the Dockerfile uses cache mounts) builds the runner's own platform, pushes nothing.
       - name: Build
         run: docker build --tag photoflock-server:ci .
+
+      # The image's own ffmpeg (built small, not the one the Test job installs) reads a rotated video's frame upright.
+      - name: ffmpeg in the image
+        run: |
+          docker run --rm --entrypoint /ffmpeg -v "$PWD/crates/photoflock-server/tests/fixtures:/f:ro" photoflock-server:ci \
+            -nostdin -loglevel error -protocol_whitelist file,pipe -noaccurate_seek -ss 1 -i file:/f/rotated.mov \
+            -frames:v 1 -vf "scale='iw*sar':'ih',setsar=1,scale='min(384,iw)':'min(384,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuvj420p" \
+            -c:v mjpeg -f image2 pipe:1 > frame.jpg
+          file frame.jpg | tee /dev/stderr | grep -q "48x96"
