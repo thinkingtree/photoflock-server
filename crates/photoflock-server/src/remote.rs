@@ -63,8 +63,8 @@ const HANDSHAKE: Duration = Duration::from_secs(3);
 /// Of those, the most from one sender (an IPv4 address, an IPv6 /64: `sender`) on a direct path (where QUIC's retry has shown the address is the
 /// sender's). Through a relay the source is the key the peer claims, free to change, so only the total holds there.
 const HANDSHAKES_BY_ADDRESS: usize = 2;
-/// Streams open at once on one connection: a device fetching a grid asks a few at a time.
-const STREAMS: u32 = 8;
+/// Streams open at once on one connection (`REMOTE_STREAMS`).
+const STREAMS: u32 = flock_protocol::REMOTE_STREAMS;
 /// The longest a write may wait for the device to read.
 const WRITE_STALL: Duration = Duration::from_secs(30);
 

@@ -8,13 +8,15 @@
 
 pub mod client;
 pub mod https;
+#[cfg(feature = "remote")]
 pub mod remote;
 pub mod transport;
 
 pub use client::{Client, KeySource, Listing, Original, Preview};
 pub use flock_protocol::http1::{Answer, ExchangeError};
 pub use https::PinnedHttps;
-pub use remote::RemoteAccess;
+#[cfg(feature = "remote")]
+pub use remote::{DeviceEndpoint, RemoteAccess};
 pub use transport::{Exchanged, HomeOrAway, Request, Transport};
 
 use flock_protocol::messages::ApiError;
