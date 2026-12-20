@@ -1,0 +1,12 @@
+[package]
+name = "flock-reader"
+description = "Reads a PhotoFlock library: its .photoflock folder, browse indexes and photos, through a read-only source."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flock-format.workspace = true
+flock-store.workspace = true

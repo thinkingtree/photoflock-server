@@ -397,6 +397,8 @@ pub enum NotAnIndex {
     Incomplete,
     /// `rowFormat` missing, not a number, or above `ROW_FORMAT`: a newer app's index, refused whole.
     RowFormat,
+    /// An index, but not the one asked for: its `id` isn't the one its folder's name says.
+    OtherIndex,
 }
 
 impl std::fmt::Display for NotAnIndex {
@@ -404,6 +406,7 @@ impl std::fmt::Display for NotAnIndex {
         f.write_str(match self {
             NotAnIndex::Incomplete => "not a browse index",
             NotAnIndex::RowFormat => "a browse index in a row format this build doesn't read",
+            NotAnIndex::OtherIndex => "another browse index's manifest",
         })
     }
 }

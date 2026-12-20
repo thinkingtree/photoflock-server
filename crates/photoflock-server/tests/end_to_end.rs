@@ -377,6 +377,29 @@ fn a_raws_sidecar_dates_it_and_a_change_to_the_sidecar_reads_it_again() {
     assert_eq!(base_row(&sample, "DSC_0001.NEF").date, Some(1_686_121_750.0));
 }
 
+#[test]
+fn each_raw_takes_its_own_folders_sidecar_in_any_case() {
+    let sample = sample();
+    let xmp = |hour: u32| format!(r#"<x:xmpmeta><rdf:Description exif:DateTimeOriginal="2023-06-07T{hour:02}:00:00+00:00"/></x:xmpmeta>"#);
+    fs::create_dir_all(sample.photos.join("x/sub")).unwrap();
+    for (path, data) in [
+        ("x/a.NEF", "raw".to_string()),
+        ("x/sub/a.xmp", xmp(1)),
+        ("x/sub/b.NEF", "raw".to_string()),
+        ("x/sub/b.xmp", xmp(2)),
+        // After the subfolder, so its folder's names must be the ones looked in again.
+        ("x/z.NEF", "raw".to_string()),
+        ("x/Z.XMP", xmp(3)),
+    ] {
+        fs::write(sample.photos.join(path), data).unwrap();
+    }
+    let mut helper = Helper::open(config(&sample, HELPER, now())).unwrap();
+    helper.pass().unwrap();
+    assert_eq!(base_row(&sample, "x/a.NEF").date, None, "another folder's sidecar");
+    assert_eq!(base_row(&sample, "x/sub/b.NEF").date, Some(1_686_103_200.0));
+    assert_eq!(base_row(&sample, "x/z.NEF").date, Some(1_686_106_800.0));
+}
+
 /// A row as the base layer publishes it.
 fn base_row(sample: &Sample, path: &str) -> flock_format::browse_index::Row {
     let folder = sample.library.join(format!("index/{ARCHIVE}.base"));

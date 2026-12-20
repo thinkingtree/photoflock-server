@@ -111,7 +111,7 @@ pub fn normalize_folder(text: &str) -> Option<String> {
     if components == [""] {
         components.clear();
     }
-    if components.last() == Some(&".photoflock") {
+    if components.last() == Some(&flock_format::library::SHARED_FOLDER) {
         components.pop();
     }
     if components.iter().any(|c| c.is_empty() || *c == "." || *c == ".." || c.contains(['\\', '\0'])) {

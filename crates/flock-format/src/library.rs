@@ -6,6 +6,8 @@ use crate::envelope::Envelope;
 use crate::json::{Json, ObjectBuilder};
 use crate::time::{iso8601, parse_iso8601};
 
+/// The folder beside a library's photos that holds its shared data.
+pub const SHARED_FOLDER: &str = ".photoflock";
 pub const DEVICES_FOLDER: &str = "devices";
 pub const FACTS_FOLDER: &str = "facts";
 pub const DEVICE_KIND: &str = "device";
@@ -57,15 +59,16 @@ pub struct RecordedArchive {
     pub samples: Vec<FolderSample>,
 }
 
+/// The Archive ID a device file records (`archiveIDs.archive.id`); nil without one, or for one that isn't an ID.
+pub fn recorded_archive_id(envelope: &Envelope) -> Option<&str> {
+    envelope.value.get("archiveIDs")?.get("archive")?.get("id")?.as_str().filter(|id| is_valid_id(id))
+}
+
 impl RecordedArchive {
     /// The Archive a device file records with its folder; nil without either.
     pub fn from_device(envelope: &Envelope) -> Option<RecordedArchive> {
-        let ids = envelope.value.get("archiveIDs")?.get("archive")?;
-        let archive_id = ids.get("id")?.as_str()?;
-        let since = parse_iso8601(ids.get("since")?.as_str()?)?;
-        if !is_valid_id(archive_id) {
-            return None;
-        }
+        let archive_id = recorded_archive_id(envelope)?;
+        let since = parse_iso8601(envelope.value.get("archiveIDs")?.get("archive")?.get("since")?.as_str()?)?;
         let folder = recorded_folder(envelope, ARCHIVE_ROLE)?;
         folder.get("kind")?.as_str()?;
         let samples = folder

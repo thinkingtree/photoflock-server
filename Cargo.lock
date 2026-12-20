@@ -734,6 +734,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flock-reader"
+version = "0.12.1"
+dependencies = [
+ "flock-format",
+ "flock-store",
+]
+
+[[package]]
 name = "flock-remote"
 version = "0.12.1"
 dependencies = [

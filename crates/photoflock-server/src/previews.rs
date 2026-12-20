@@ -299,7 +299,7 @@ impl Previews {
     /// this content) and the thumbnail is newer than it.
     fn nas(&self, folder: flock_protocol::Folder, path: &str, stamp: (i64, i64), turn: u16) -> Option<(Vec<u8>, u32, u32)> {
         let root = self.roots.get(folder)?;
-        let file = photos::open_inside(root, path)?;
+        let file = photos::open_inside(root, path).ok().flatten()?;
         let (_, modified_ns) = photos::stamp(&file).filter(|now| *now == stamp)?;
         let data = thumbs::synology_thumbnail(&flock_store::paths::native_join(root, path), modified_ns, thumbs::SYNOLOGY_XL)?;
         let data = thumbnail::upright(&data, turn, QUALITY)?;
