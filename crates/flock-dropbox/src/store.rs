@@ -23,6 +23,7 @@
 
 use crate::client::{Client, WriteMode};
 use crate::Error;
+use flock_store::paths::is_hidden;
 use flock_store::{keyed_lock, CloudFile, CloudFolder, Result, Store, StoreError};
 use std::sync::Arc;
 
@@ -169,8 +170,6 @@ impl DropboxStore {
         }
     }
 }
-
-pub use flock_store::paths::is_hidden;
 
 impl Store for DropboxStore {
     fn data(&self, path: &str) -> Result<Option<Vec<u8>>> {

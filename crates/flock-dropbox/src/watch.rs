@@ -6,12 +6,12 @@
 //! - A cursor Dropbox resets is taken afresh, and counts as a change: what changed meanwhile isn't known.
 //! - A folder that's gone is looked for again after a minute.
 //! - Other failures wait 5 seconds, then twice as long each time, up to 5 minutes.
-//! - Changes only to hidden files ([`is_hidden`]) aren't reported.
+//! - Changes only to hidden files ([`is_hidden`](flock_store::paths::is_hidden)) aren't reported.
 //! - No two polls start less than a second apart, whatever the server answers, so the watch can't spin.
 
 use crate::client::Client;
-use crate::store::is_hidden;
 use crate::Error;
+use flock_store::paths::is_hidden;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
