@@ -250,8 +250,8 @@ signed-in user's and the administrators' only; once the service is installed it'
 needs an administrator's terminal (or `--data` another folder, which should be private to you). One server at a time
 uses a data folder: stop the service before running it in a console.
 
-**Not yet on Windows.** Thumbnails and previews of HEIC, PNG, CR3 and videos (a NAS uses Synology Photos', a Mac its
-own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as having none, and each pass's log says
+**Not yet on Windows.** Thumbnails and previews of HEIC, PNG, CR3 and videos (a NAS uses Synology Photos' and makes
+videos' with ffmpeg, a Mac uses its own frameworks): JPEGs and TIFF-based RAWs get them, other files are listed as having none, and each pass's log says
 how many. A drive's
 `$RECYCLE.BIN`, `System Volume Information` and other hidden system entries are never read.
 
@@ -283,6 +283,7 @@ how many. A drive's
 | | `PHOTOFLOCK_KEY_GRACE` | `3600`: seconds the key before a replacement is still accepted |
 | | `PHOTOFLOCK_BONJOUR` | `on`: advertise `_photoflock._tcp` (reaches the LAN only with host networking) |
 | | `PHOTOFLOCK_THUMBNAILS` | `on`: make grid thumbnails each pass |
+| | `PHOTOFLOCK_FFMPEG` | Linux only: the image's own `/ffmpeg`, else `ffmpeg` on the `PATH`; the program that makes a video's thumbnail from its frame where Synology Photos has none (`off`: none) |
 | | `PHOTOFLOCK_PREVIEWS` | `reuse` (`generate` on a Mac and on Windows): `reuse` serves the NAS's own larger thumbnails as previews, storing nothing; `generate`: make and keep previews; `off` ("Previews", below) |
 | | `PHOTOFLOCK_PREVIEW_SIZE` | `2048`: with `generate`, the previews' long edge in pixels (512 to 4096; never larger than the photo) |
 | | `PHOTOFLOCK_PREVIEW_LIMIT_GB` | unset (no limit): with `generate`, the most gigabytes of previews kept |
@@ -312,7 +313,8 @@ long edge.
   (decoded at a reduced DCT scale) and from TIFF-based RAWs' largest embedded JPEG (CR2, NEF, ARW, RW2, DNG; none
   from one under 1600 px). They're kept in `/data/previews/` (one file each, about 0.5 MB, so 100,000 photos take
   about 50 GB), indexed in `/data/previews.sqlite`. HEIC, PNG, CR3, videos and RAWs with only a small preview are made
-  by the system's own frameworks on a Mac, and get the NAS's thumbnail as with `reuse` elsewhere. With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
+  by the system's own frameworks on a Mac, and get the NAS's thumbnail as with `reuse` elsewhere (videos with none: a
+  frame by ffmpeg). With `PHOTOFLOCK_PREVIEW_LIMIT_GB`, the previews used least lately (served or
   made before this pass) are removed to make room; when nothing is left to remove, the rest aren't made. Either way
   the photo is held out: it gets the NAS's thumbnail (on a Mac, none) and isn't made again until the limit is raised. Lowering the
   limit removes what's over it at the next pass.
@@ -328,6 +330,14 @@ The status page shows the mode, how many photos have a preview by source (made, 
 many have none and why (no NAS thumbnail, a format the helper can't decode, a RAW's small preview, the limit), how
 many are held out by the size limit, and the phase's progress. The count of the NAS's own thumbnails is what the helper found in
 `@eaDir` (hidden over SMB, so it's the only place to see it).
+
+## Video thumbnails on a NAS
+
+Off a Mac, a video Synology Photos has no thumbnail of (a folder it doesn't index, such as a Cloud Sync copy of
+Dropbox) gets one from its frame a second in, made by ffmpeg: one video at a time, on one thread, stopped after a
+minute. The container image carries a small static ffmpeg built for this alone (FFmpeg's own release, the version and
+configuration in the `Dockerfile`), under the LGPL 2.1 or later: its license and source are named in `/licenses/ffmpeg`.
+HDR videos aren't tone-mapped, so their thumbnails look flatter than a Mac's.
 
 ## Status page
 
@@ -561,3 +571,6 @@ at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as
 defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+The container image also carries FFmpeg (`/ffmpeg`), under the LGPL 2.1 or later: see `/licenses/ffmpeg` in the image
+and "Video thumbnails on a NAS" above.

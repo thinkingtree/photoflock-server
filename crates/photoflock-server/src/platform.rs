@@ -30,7 +30,7 @@ pub const GENERATES_PREVIEWS: bool = MAKES_PICTURES || cfg!(windows);
 /// are no NAS thumbnails to reuse, so previews are made by default.
 pub const MAKES_PICTURES: bool = cfg!(target_os = "macos");
 
-/// Whether [`picture`] can make one of a `kind`: anything the Mac's frameworks read, and elsewhere a video when there's
+/// Whether [`picture`] can make one of a `kind`: anything the Mac's frameworks read, and on Linux a video when there's
 /// an `ffmpeg` to run (`crate::ffmpeg`).
 pub fn makes_picture_of(kind: MediaKind) -> bool {
     MAKES_PICTURES || (kind == MediaKind::Video && crate::ffmpeg::program().is_some())
@@ -50,14 +50,16 @@ pub struct Picture {
 
 /// A picture of `wanted` (open as `file`): on a Mac by its own frameworks (`flock_media::system`), ImageIO from the
 /// open file's bytes, AVFoundation from a video at the path the open file resolves to (checked to be the same file
-/// before and after, so never another file through a link swapped in); elsewhere a video's frame by `ffmpeg`. Upright
+/// before and after, so never another file through a link swapped in); on Linux a video's frame by `ffmpeg`. Upright
 /// by `wanted.orientation` when the catalog read one: what was applied (the file's own) is turned by the difference, so
-/// a RAW's sidecar counts. At most `long_edge` on its long edge. Nil for what can't be read here.
-pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8) -> Option<Picture> {
+/// a RAW's sidecar counts. At most `long_edge` on its long edge. Nil for what can't be read here, or once `stopped`
+/// says so (a video's frame takes a while).
+pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u8, stopped: &dyn Fn() -> bool) -> Option<Picture> {
     // The JPEG, its size, the orientation applied making it, and what it was made from as stored.
     #[cfg(target_os = "macos")]
     let (jpeg, width, height, applied, source) = {
         use std::io::Read;
+        let _ = stopped;
         let made = match wanted.kind {
             MediaKind::Video => {
                 let path = photos::path_of(file)?;
@@ -87,7 +89,7 @@ pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u
         if wanted.kind != MediaKind::Video {
             return None;
         }
-        let jpeg = crate::ffmpeg::frame(file, long_edge, quality)?;
+        let jpeg = crate::ffmpeg::frame(file, long_edge, quality, stopped)?;
         let (width, height) = thumbnail::jpeg_size(&jpeg)?;
         (jpeg, width, height, 1, None)
     };
@@ -226,7 +228,7 @@ mod tests {
             width: None,
             height: None,
         };
-        let picture = picture(&file, &wanted, 400, 80).expect("a picture");
+        let picture = picture(&file, &wanted, 400, 80, &|| false).expect("a picture");
         let _ = std::fs::remove_dir_all(folder);
         picture
     }

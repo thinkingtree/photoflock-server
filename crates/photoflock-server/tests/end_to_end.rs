@@ -155,6 +155,7 @@ fn config(sample: &Sample, id: &str, now: i64) -> Config {
         other_folders: vec![],
         watch_inbox: false,
         dropbox_read_bytes: 0,
+        ffmpeg: None,
     }
 }
 

@@ -4,16 +4,19 @@
 # The build runs on the builder's own platform and cross-compiles with zig (cargo-zigbuild), so an arm64 Mac builds
 # the amd64 image natively, without emulation. See README.md for buildx and docker-compose.yml.
 ARG RUST_VERSION=1.100
+ARG ZIG_VERSION=0.17.1
 
 # ffmpeg for video thumbnails (src/ffmpeg.rs): FFmpeg's own release (its signature checked once, its SHA-256 pinned
-# here), cross-compiled with zig like the server, static, with only what reading one frame of a camera's or phone's
-# video needs. LGPL: no GPL or non-free parts are enabled.
+# here), cross-compiled with zig like the server, static, with only what reading one frame of the videos the helper
+# lists needs (media_kind's VIDEOS: MOV, MP4, M4V, 3GP, AVI, MPEG). LGPL 2.1 or later: no GPL, version 3 or non-free
+# parts are enabled, and its license is in the image (/licenses/ffmpeg).
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ffmpeg
+ARG ZIG_VERSION
 ARG FFMPEG_VERSION=9.1
 ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils make python3-pip llvm \
- && pip3 install --no-cache-dir --break-system-packages "ziglang==0.17.1" \
+ && pip3 install --no-cache-dir --break-system-packages "ziglang==${ZIG_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /ffmpeg
 RUN curl -sSfLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
@@ -33,17 +36,22 @@ RUN case "$TARGETARCH" in \
       --enable-static --disable-shared --extra-ldflags="-static -s" --disable-stripping --disable-asm --disable-debug --disable-doc \
       --disable-autodetect --disable-network --disable-ffplay --disable-ffprobe --disable-avdevice \
       --disable-everything --enable-protocol=file,pipe \
-      --enable-demuxer=mov,matroska,avi,mpegts,mpegps,asf,flv,m4v,h264,hevc \
-      --enable-parser=h264,hevc,mpeg4video,mpegvideo,vp8,vp9,vc1,mjpeg \
-      --enable-decoder=h264,hevc,mpeg4,mpeg1video,mpeg2video,mjpeg,prores,vp8,vp9,wmv3,vc1,h263,dvvideo \
-      --enable-encoder=mjpeg --enable-muxer=image2 --enable-filter=scale,format,transpose,hflip,vflip,rotate \
+      --enable-demuxer=mov,avi,mpegps \
+      --enable-parser=h264,hevc,mpeg4video,mpegvideo,mjpeg \
+      --enable-decoder=h264,hevc,mpeg4,mpeg1video,mpeg2video,mjpeg,prores,h263,dvvideo \
+      --enable-encoder=mjpeg --enable-muxer=image2 \
+      --enable-filter=scale,setsar,format,transpose,hflip,vflip,rotate \
  && make -j"$(nproc)" ffmpeg \
- && cp ffmpeg /ffmpeg-bin
+ && cp ffmpeg /ffmpeg-bin \
+ && mkdir -p /licenses/ffmpeg \
+ && cp COPYING.LGPLv2.1 /licenses/ffmpeg/ \
+ && echo "FFmpeg ${FFMPEG_VERSION} (https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz), configured as in this image's Dockerfile" > /licenses/ffmpeg/SOURCE
 
 FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-slim-bookworm AS build
+ARG ZIG_VERSION
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-pip \
- && pip3 install --no-cache-dir --break-system-packages "ziglang==0.17.1" "cargo-zigbuild==0.25.0" \
+ && pip3 install --no-cache-dir --break-system-packages "ziglang==${ZIG_VERSION}" "cargo-zigbuild==0.25.0" \
  && rm -rf /var/lib/apt/lists/* \
  && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 WORKDIR /src
@@ -66,10 +74,11 @@ FROM scratch
 # Links the published image to its repository on GitHub (ghcr.io), with what it is and its license.
 LABEL org.opencontainers.image.source="https://github.com/thinkingtree/photoflock-server" \
       org.opencontainers.image.description="PhotoFlock's helper, next to a photo library" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0"
+      org.opencontainers.image.licenses="(MIT OR Apache-2.0) AND LGPL-2.1-or-later"
 COPY --from=build --chown=65532:65532 /root-fs/ /
 COPY --from=build /photoflock-server /photoflock-server
 COPY --from=ffmpeg /ffmpeg-bin /ffmpeg
+COPY --from=ffmpeg /licenses/ /licenses/
 # Not root. On a Synology, run it as the DSM user that owns the shared folders (`user:` in docker-compose.yml).
 USER 65532:65532
 ENV TMPDIR=/tmp

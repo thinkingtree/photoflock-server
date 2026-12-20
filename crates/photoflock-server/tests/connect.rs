@@ -277,6 +277,7 @@ fn config_with(root: &Path, previews: photoflock_server::previews::Mode) -> Conf
         other_folders: vec![],
         watch_inbox: false,
         dropbox_read_bytes: 0,
+        ffmpeg: None,
     }
 }
 

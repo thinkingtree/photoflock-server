@@ -274,6 +274,7 @@ impl Helper {
     pub fn open(mut config: Config) -> Result<Helper, String> {
         config.resolve_source();
         config.check()?;
+        crate::ffmpeg::set(config.ffmpeg.clone());
         let id = identity(&config)?;
         let now = config.now.unwrap_or_else(flock_format::time::now);
         let (library, link) = if config.uses_dropbox() {

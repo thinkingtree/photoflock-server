@@ -179,7 +179,7 @@ impl Thumbnails {
                         return;
                     }
                     let Some(wanted) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else { return };
-                    if send.send((wanted, make_one(roots, wanted))).is_err() {
+                    if send.send((wanted, make_one(roots, wanted, &|| stop.load(Ordering::SeqCst)))).is_err() {
                         return;
                     }
                 });
@@ -236,7 +236,7 @@ impl Thumbnails {
 }
 
 /// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
-fn make_one(roots: &Roots, wanted: &Wanted) -> Outcome {
+fn make_one(roots: &Roots, wanted: &Wanted, stopped: &dyn Fn() -> bool) -> Outcome {
     let Some(full) = wanted.full_path(roots) else { return Outcome::None };
     let Ok(file) = photos::open(&full) else { return Outcome::None };
     if !wanted.is_as_read(&file) {
@@ -249,15 +249,18 @@ fn make_one(roots: &Roots, wanted: &Wanted) -> Outcome {
             .map(|t| (t, if input == flock_media::preview::Input::Raw { "raw" } else { "jpeg" }, wanted.orientation)),
         None => None,
     };
-    // On a Mac, its own frameworks; elsewhere a video's frame by ffmpeg: made upright, so turned by the photo's
-    // orientation.
-    let made = made.or_else(|| crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY).map(|p| (p.jpeg, "system", wanted.orientation)));
-    // (Stored as turned by the catalog's orientation even when the frameworks' stood: a sidecar read later differs, and
-    // makes it again.)
-    // Synology Photos makes its thumbnails upright.
-    let made = made.or_else(|| synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0)));
+    // On a Mac, its own frameworks: made upright, so turned by the photo's orientation. (Stored as turned by the
+    // catalog's orientation even when the frameworks' stood: a sidecar read later differs, and makes it again.)
+    // Elsewhere Synology Photos' (made upright) when it has one, else a video's frame by ffmpeg: the NAS's CPU spared.
+    let system = || crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY, stopped).map(|p| (p.jpeg, "system", wanted.orientation));
+    let nas = || synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0));
+    let made = match crate::platform::MAKES_PICTURES {
+        true => made.or_else(system).or_else(nas),
+        false => made.or_else(nas).or_else(system),
+    };
     match made {
-        _ if !wanted.is_as_read(&file) => Outcome::Changed,
+        // Stopped mid-way: nothing noted, so the next pass tries again.
+        _ if !wanted.is_as_read(&file) || stopped() => Outcome::Changed,
         Some((jpeg, source, orientation)) => Outcome::Made(jpeg, source, orientation),
         None => Outcome::None,
     }
@@ -377,6 +380,11 @@ mod tests {
             height: None,
         };
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
+        // Tried a moment ago with no ffmpeg: tried again at once now there is one, not a day later.
+        thumbs
+            .db()
+            .execute("INSERT INTO missing(sha256,maker,tried_at) VALUES(?1,?2,999)", params![wanted.sha256.as_slice(), MAKER_VERSION * 2])
+            .unwrap();
         let made = thumbs
             .make(&Roots::archive(photos.clone()), std::slice::from_ref(&wanted), true, 1000, &Status::new("h", "NAS", 0), &AtomicBool::new(false))
             .unwrap();

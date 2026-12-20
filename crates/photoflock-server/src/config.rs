@@ -26,6 +26,8 @@ pub struct Config {
     pub watch_inbox: bool,
     /// How many bytes a pass may download from the cloud to read photos no folder on the NAS holds; 0 downloads none.
     pub dropbox_read_bytes: u64,
+    /// The `ffmpeg` that makes videos' thumbnails off a Mac (`crate::ffmpeg`), if there is one.
+    pub ffmpeg: Option<PathBuf>,
     /// The helper's own state: its identity and catalog. Never shared.
     pub data: PathBuf,
     /// The name Macs show for the helper.
@@ -301,6 +303,7 @@ impl Config {
             },
             watch_inbox: switch("PHOTOFLOCK_WATCH_INBOX", env("PHOTOFLOCK_WATCH_INBOX"), true)?,
             dropbox_read_bytes: gigabytes("PHOTOFLOCK_DROPBOX_READ_GB", env("PHOTOFLOCK_DROPBOX_READ_GB").as_deref())?,
+            ffmpeg: crate::ffmpeg::configured(env("PHOTOFLOCK_FFMPEG").as_deref()),
             data: env("PHOTOFLOCK_DATA").map_or_else(default_data, |f| expand_home(&f)),
             name: env("PHOTOFLOCK_NAME").unwrap_or_else(|| match device_kind {
                 HelperKind::Nas => "NAS".into(),
