@@ -67,24 +67,31 @@ impl Role {
             Role::Folder => "folder",
         }
     }
+    pub const ALL: [Role; 3] = [Role::Archive, Role::Library, Role::Folder];
+    pub fn parse(text: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|role| role.as_str() == text)
+    }
 }
 
-/// The start of a month's rows shard name, before its hash: `rows/2024-07-`.
 /// Which kind of file a path listed in an index's manifest is, and its month (browse-index.md, "Indexes and layers"):
 /// `rows/<month>-<hash16>.rows` or `prints/<month>-<hash16>.prints`, `<month>` `yyyy-mm` or `undated`. None for any other
 /// file, which readers ignore.
-pub fn listed_month(path: &str) -> Option<(Listed, &str)> {
+pub fn listed_file(path: &str) -> Option<(Listed, &str)> {
     let (folder, rest) = path.split_once('/')?;
     let name = rest.rsplit('/').next()?;
     let listed = match folder {
-        ROWS_FOLDER if name.ends_with(&format!(".{ROWS_EXTENSION}")) => Listed::Rows,
-        crate::prints::FOLDER if name.ends_with(&format!(".{}", crate::prints::EXTENSION)) => Listed::Prints,
+        ROWS_FOLDER if has_extension(name, ROWS_EXTENSION) => Listed::Rows,
+        crate::prints::FOLDER if has_extension(name, crate::prints::EXTENSION) => Listed::Prints,
         _ => return None,
     };
     let month = &name[..name.rfind('-')?];
     let bytes = month.as_bytes();
     let dated = bytes.len() == 7 && bytes[4] == b'-' && bytes.iter().enumerate().all(|(i, b)| i == 4 || b.is_ascii_digit());
     (month == UNDATED || dated).then_some((listed, month))
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    name.strip_suffix(extension).is_some_and(|stem| stem.ends_with('.'))
 }
 
 /// What a published index lists, read from its manifest: its attributes and each month's rows and prints files. It
@@ -106,7 +113,8 @@ impl Index {
         let info = Info::from_attributes(manifest.attributes.as_ref().unwrap_or(&BTreeMap::new()))?;
         let (mut rows, mut prints) = (BTreeMap::new(), BTreeMap::new());
         for entry in &manifest.files {
-            match listed_month(&entry.path) {
+            // A month listed twice (only in a damaged manifest: one file per month) keeps its later entry, as in the apps.
+            match listed_file(&entry.path) {
                 Some((Listed::Rows, month)) => rows.insert(month.to_string(), entry.clone()),
                 Some((Listed::Prints, month)) => prints.insert(month.to_string(), entry.clone()),
                 None => None,
@@ -143,6 +151,7 @@ pub enum Listed {
     Prints,
 }
 
+/// The start of a month's rows shard name, before its hash: `rows/2024-07-`.
 pub fn rows_prefix(month: &str) -> String {
     format!("{ROWS_FOLDER}/{month}-")
 }
@@ -361,7 +370,7 @@ pub fn decode_shard(data: &[u8]) -> Result<Vec<Row>, FormatError> {
 /// What a browse index is, kept in its manifest's attributes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
-    /// `archive` or `library`.
+    /// `archive`, `library` or `folder` (`Role`).
     pub role: String,
     pub id: String,
     pub writer: String,
@@ -372,31 +381,47 @@ pub struct Info {
     pub extra: BTreeMap<String, String>,
 }
 
-/// The attributes `Info` reads itself; the rest go in `extra`.
-const INFO_KEYS: [&str; 7] = ["kind", "role", "id", "writer", "writerName", "people", "calendarTimeZone"];
+/// The attributes `Info` reads itself or always writes; the rest go in `extra`.
+const INFO_KEYS: [&str; 8] = ["kind", "role", "id", "writer", "writerName", "rowFormat", "people", "calendarTimeZone"];
+
+/// The `rowFormat` attribute as a number; None when it's missing or isn't one. Readers refuse an index without one or
+/// above `ROW_FORMAT`; writers leave an index above it alone.
+pub fn row_format(attributes: &BTreeMap<String, String>) -> Option<i64> {
+    attributes.get("rowFormat")?.parse().ok()
+}
 
 /// Why a manifest's attributes aren't an index this build reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotAnIndex {
     /// No `kind` `browseIndex`, known `role`, `id` or `writer`: not a browse index at all.
-    Missing,
+    Incomplete,
     /// `rowFormat` missing, not a number, or above `ROW_FORMAT`: a newer app's index, refused whole.
     RowFormat,
 }
+
+impl std::fmt::Display for NotAnIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            NotAnIndex::Incomplete => "not a browse index",
+            NotAnIndex::RowFormat => "a browse index in a row format this build doesn't read",
+        })
+    }
+}
+
+impl std::error::Error for NotAnIndex {}
 
 impl Info {
     /// A manifest's attributes as an index (browse-index.md, "The manifest's attributes"): `kind` `browseIndex`, a
     /// known `role` (`archive`, `library` or `folder`), an `id`, a `writer`, and a `rowFormat` this build reads.
     pub fn from_attributes(attributes: &BTreeMap<String, String>) -> Result<Info, NotAnIndex> {
-        let known_role = attributes.get("role").filter(|role| ["archive", "library", "folder"].contains(&role.as_str()));
+        let known_role = attributes.get("role").filter(|role| Role::parse(role).is_some());
         let (Some("browseIndex"), Some(role), Some(id), Some(writer)) =
             (attributes.get("kind").map(String::as_str), known_role, attributes.get("id"), attributes.get("writer"))
         else {
-            return Err(NotAnIndex::Missing);
+            return Err(NotAnIndex::Incomplete);
         };
-        match attributes.get("rowFormat").and_then(|format| format.parse::<u8>().ok()) {
-            Some(format) if format <= ROW_FORMAT => {}
-            _ => return Err(NotAnIndex::RowFormat),
+        if !row_format(attributes).is_some_and(|format| format <= i64::from(ROW_FORMAT)) {
+            return Err(NotAnIndex::RowFormat);
         }
         Ok(Info {
             role: role.clone(),
@@ -405,19 +430,16 @@ impl Info {
             writer_name: attributes.get("writerName").cloned(),
             includes_people: attributes.get("people").is_some_and(|people| people == "1"),
             calendar_time_zone: attributes.get("calendarTimeZone").cloned(),
-            extra: attributes
-                .iter()
-                .filter(|(key, _)| !INFO_KEYS.contains(&key.as_str()) && key.as_str() != "rowFormat")
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            extra: attributes.iter().filter(|(key, _)| !INFO_KEYS.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         })
     }
 
     /// An attribute `Info` doesn't read itself (`printModel`, `printEncoding`, `folder`, `layer`…).
-    pub fn extra(&self, key: &str) -> Option<&str> {
+    pub fn attribute(&self, key: &str) -> Option<&str> {
         self.extra.get(key).map(String::as_str)
     }
 
+    /// The attributes to publish: `rowFormat` is always this build's, and `people` always written.
     pub fn attributes(&self) -> BTreeMap<String, String> {
         let mut result = self.extra.clone();
         for (key, value) in [
@@ -441,17 +463,27 @@ impl Info {
 }
 
 #[cfg(test)]
-mod folder_layer_tests {
+mod tests {
     use super::*;
 
     #[test]
     fn listed_files_are_told_by_folder_extension_and_month() {
-        assert_eq!(listed_month("rows/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
-        assert_eq!(listed_month("prints/undated-0123456789abcdef.prints"), Some((Listed::Prints, "undated")));
+        assert_eq!(listed_file("rows/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
+        assert_eq!(listed_file("prints/undated-0123456789abcdef.prints"), Some((Listed::Prints, "undated")));
         // The month comes from the last path component.
-        assert_eq!(listed_month("rows/x/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
-        for other in ["rows/2024-7-0123.rows", "rows/notes.rows", "prints/2024-07-01.rows", "lease.json"] {
-            assert_eq!(listed_month(other), None, "{other}");
+        assert_eq!(listed_file("rows/x/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
+        for other in [
+            "rows/2024-7-0123.rows",
+            "rows/notes.rows",
+            "rows/undated.rows",
+            "rows/2024-07.rows",
+            "rows/2024-07-abc.rows.tmp",
+            "prints/2024-07-01.rows",
+            "rows/2024-07-01.prints",
+            "rows/2024-07-01rows",
+            "lease.json",
+        ] {
+            assert_eq!(listed_file(other), None, "{other}");
         }
     }
 
@@ -469,7 +501,7 @@ mod folder_layer_tests {
         let mut manifest = Manifest::placeholder(0);
         assert_eq!(Index::from_manifest(&manifest), Ok(None));
         manifest.fresh = None;
-        assert_eq!(Index::from_manifest(&manifest), Err(NotAnIndex::Missing));
+        assert_eq!(Index::from_manifest(&manifest), Err(NotAnIndex::Incomplete));
         manifest.attributes = Some(info.attributes());
         manifest.files = ["rows/2024-07-aaaa.rows", "rows/undated-bbbb.rows", "prints/2024-07-cccc.prints", "notes.txt"]
             .iter()
@@ -487,6 +519,15 @@ mod folder_layer_tests {
         assert_eq!(index.changed_months(Listed::Rows, &read), ["undated"]);
         assert_eq!(index.removed_months(Listed::Rows, &read), ["2023-01"]);
         assert_eq!(index.changed_months(Listed::Prints, &BTreeMap::new()), ["2024-07"]);
+        assert_eq!(index.removed_months(Listed::Prints, &read), ["2023-01", "undated"]);
+        // A month listed twice keeps its later entry.
+        manifest.files.push(Entry::of("rows/2024-07-dddd.rows", b"later"));
+        assert_eq!(Index::from_manifest(&manifest).unwrap().unwrap().rows["2024-07"].path, "rows/2024-07-dddd.rows");
+        // A manifest that isn't fresh is read, and one without attributes isn't an index.
+        manifest.fresh = Some(false);
+        assert!(Index::from_manifest(&manifest).unwrap().is_some());
+        manifest.attributes = None;
+        assert_eq!(Index::from_manifest(&manifest), Err(NotAnIndex::Incomplete));
     }
 
     #[test]
@@ -501,16 +542,22 @@ mod folder_layer_tests {
             extra: BTreeMap::from([("printModel".to_string(), "m".to_string())]),
         };
         assert_eq!(Info::from_attributes(&info.attributes()), Ok(info.clone()));
-        assert_eq!(Info::from_attributes(&info.attributes()).unwrap().extra("printModel"), Some("m"));
-        for (key, value) in [("kind", Some("other")), ("role", Some("photos")), ("writer", None)] {
+        assert_eq!(Info::from_attributes(&info.attributes()).unwrap().attribute("printModel"), Some("m"));
+        for (key, value) in [("kind", Some("other")), ("kind", None), ("role", Some("photos")), ("id", None), ("writer", None)] {
             let mut attributes = info.attributes();
             match value {
                 Some(value) => attributes.insert(key.into(), value.into()),
                 None => attributes.remove(key),
             };
-            assert_eq!(Info::from_attributes(&attributes), Err(NotAnIndex::Missing), "{key}");
+            assert_eq!(Info::from_attributes(&attributes), Err(NotAnIndex::Incomplete), "{key}");
         }
-        for format in [None, Some("x"), Some("2")] {
+        // As the apps parse it: an integer, optionally signed or zero-padded, and nothing around it.
+        for format in ["1", "+1", "01", "0", "-1"] {
+            let mut attributes = info.attributes();
+            attributes.insert("rowFormat".into(), format.into());
+            assert!(Info::from_attributes(&attributes).is_ok(), "{format}");
+        }
+        for format in [None, Some("x"), Some("2"), Some(" 1"), Some("256"), Some("")] {
             let mut attributes = info.attributes();
             match format {
                 Some(format) => attributes.insert("rowFormat".into(), format.into()),
