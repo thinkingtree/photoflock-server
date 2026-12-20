@@ -6,6 +6,8 @@ use crate::envelope::Envelope;
 use crate::json::{Json, ObjectBuilder};
 use crate::time::{iso8601, parse_iso8601};
 
+/// The folder beside a library's photos that holds its shared data.
+pub const SHARED_FOLDER: &str = ".photoflock";
 pub const DEVICES_FOLDER: &str = "devices";
 pub const FACTS_FOLDER: &str = "facts";
 pub const DEVICE_KIND: &str = "device";

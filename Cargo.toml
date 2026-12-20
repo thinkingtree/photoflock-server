@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flock-format", "crates/flock-media", "crates/flock-protocol", "crates/flock-remote", "crates/flock-store", "crates/flock-dropbox", "crates/photoflock-server"]
+members = ["crates/flock-format", "crates/flock-media", "crates/flock-protocol", "crates/flock-remote", "crates/flock-store", "crates/flock-reader", "crates/flock-dropbox", "crates/photoflock-server"]
 
 [workspace.package]
 version = "0.12.1"

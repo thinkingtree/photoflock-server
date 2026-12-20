@@ -454,6 +454,11 @@ impl ScopedStore {
         ScopedStore { inner, writable }
     }
 
+    /// A store that changes nothing: what a reader holds.
+    pub fn read_only(inner: Arc<dyn Store>) -> ScopedStore {
+        ScopedStore::new(inner, Arc::new(|_: &str| false))
+    }
+
     fn check(&self, path: &str) -> Result<()> {
         if (self.writable)(path) {
             Ok(())
