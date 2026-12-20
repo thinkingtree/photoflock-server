@@ -416,3 +416,34 @@ fn prints_match_swift() {
         assert_eq!(prints::decode(&large).unwrap().prints.len(), 300);
     }
 }
+
+#[test]
+fn settings_read_as_swift_reads_them() {
+    use flock_format::settings::{self, Category, Person, Templates};
+    let input = input("settings.json");
+    let swift = golden_json("settings.json");
+    let check = |kind: &str, golden: &str, read: &dyn Fn(&Json) -> Option<Json>| {
+        let values = input.get(kind).unwrap().as_array().unwrap();
+        let expected = swift.get(golden).unwrap().as_array().unwrap();
+        assert_eq!(values.len(), expected.len(), "{kind}");
+        for (index, (value, expected)) in values.iter().zip(expected).enumerate() {
+            assert_eq!(&read(value).unwrap_or(Json::Null), expected, "{kind} {index}");
+        }
+    };
+    // The goldens hold values without their files' IDs, which the readers check apart.
+    const ID: &str = "0f8e2c3a-5b7d-4e1f-9a2b-3c4d5e6f7a8b";
+    check("person", "person", &|v| Person::from_value(ID, v).map(|p| p.to_json()));
+    check("category", "category", &|v| Category::from_value(ID, v).map(|c| c.to_json()));
+    check("templates", "templates", &|v| Templates::from_value(v).map(|t| t.to_json()));
+    check("collection", "companionFolders", &|v| {
+        settings::companion_folders_value(v).map(|folders| {
+            let list = Json::Array(folders.iter().map(|f| f.to_json()).collect());
+            flock_format::json::ObjectBuilder::new().set("companionFolders", list).build()
+        })
+    });
+    // With the apps' defaults where the file has no readable list.
+    check("collection", "companionFoldersInUse", &|v| {
+        let envelope = flock_format::envelope::Envelope::new(settings::COLLECTION_KIND, "", 1, 0, "0123456789abcdef0123456789abcdef", v.clone());
+        Some(Json::Array(settings::companion_folders(Some(&envelope)).iter().map(|f| f.to_json()).collect()))
+    });
+}

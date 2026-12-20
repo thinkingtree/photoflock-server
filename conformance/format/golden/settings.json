@@ -1,0 +1,270 @@
+{
+  "category" : [
+    {
+      "destination" : "Birds",
+      "rule" : "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B"
+    },
+    {
+      "archiveAliases" : [
+        "Hikes",
+        "Hiking trips"
+      ],
+      "destination" : "Trips/Hiking",
+      "rule" : "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B"
+    },
+    null,
+    null,
+    {
+      "destination" : "Odd setup",
+      "rule" : "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B"
+    }
+  ],
+  "companionFolders" : [
+    null,
+    {
+      "companionFolders" : [
+        {
+          "name" : "Edits",
+          "showInLibrary" : true
+        },
+        {
+          "addedManually" : true,
+          "match" : "word",
+          "matchCase" : true,
+          "name" : "RAW",
+          "showInLibrary" : false
+        },
+        {
+          "name" : "Originals",
+          "showInLibrary" : true
+        }
+      ]
+    },
+    {
+      "companionFolders" : [
+        {
+          "name" : "Edits",
+          "showInLibrary" : true
+        }
+      ]
+    },
+    null,
+    {
+      "companionFolders" : [
+        {
+          "name" : "RAW",
+          "showInLibrary" : false
+        }
+      ]
+    },
+    {
+      "companionFolders" : [
+
+      ]
+    }
+  ],
+  "companionFoldersInUse" : [
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Edited",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "RAW",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Exports",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Export",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPEG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Selects",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "addedManually" : true,
+        "match" : "word",
+        "matchCase" : true,
+        "name" : "RAW",
+        "showInLibrary" : false
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Edited",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "RAW",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Exports",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Export",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPEG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Selects",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "RAW",
+        "showInLibrary" : false
+      }
+    ],
+    [
+
+    ]
+  ],
+  "person" : [
+    {
+      "name" : "Ada"
+    },
+    {
+      "birthday" : {
+        "day" : 9,
+        "month" : 12
+      },
+      "name" : "Grace"
+    },
+    {
+      "birthday" : {
+        "day" : 29,
+        "month" : 2
+      },
+      "name" : "Old file"
+    },
+    null,
+    null,
+    null,
+    {
+      "birthday" : {
+        "day" : 1,
+        "month" : 9
+      },
+      "name" : "Integral"
+    },
+    null,
+    {
+      "name" : "Null birthday"
+    },
+    {
+      "name" : ""
+    }
+  ],
+  "templates" : [
+    {
+      "rules" : [
+
+      ]
+    },
+    {
+      "rules" : [
+        {
+          "confirmed" : true,
+          "enabled" : true,
+          "id" : "11111111-2222-4333-8444-555555555555",
+          "kind" : "Events",
+          "pattern" : "{year}/{year}_{month}_{day} - {event}"
+        },
+        {
+          "confirmed" : false,
+          "enabled" : true,
+          "id" : "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+          "kind" : "Categories",
+          "notCategories" : [
+            "Inbox",
+            "Edits"
+          ],
+          "partialDates" : true,
+          "pattern" : "{category}"
+        },
+        {
+          "confirmed" : true,
+          "enabled" : true,
+          "id" : "12345678-1234-4234-8234-12345678901A",
+          "kind" : "Folders",
+          "notCategories" : [
+
+          ],
+          "pattern" : "{folder}"
+        }
+      ]
+    },
+    null,
+    null,
+    {
+      "rules" : [
+        {
+          "confirmed" : true,
+          "enabled" : true,
+          "id" : "ABCDEF01-2345-4678-89AB-CDEF01234567",
+          "kind" : "Documents",
+          "pattern" : "{title}"
+        }
+      ]
+    },
+    {
+      "rules" : [
+
+      ]
+    }
+  ]
+}
