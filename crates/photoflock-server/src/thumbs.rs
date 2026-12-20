@@ -5,8 +5,9 @@
 //! - **A JPEG or a TIFF-based RAW** (CR2, NEF, ARW, RW2, DNG…): an embedded preview of the right size, else the largest
 //!   embedded JPEG or the JPEG itself decoded at a reduced DCT scale and made 384 px on its long edge.
 //! - **Anything else** (HEIC, PNG, CR3, videos), and anything the above fails on: on a Mac, a picture made by its own
-//!   frameworks (ImageIO, AVFoundation: `platform::picture`); elsewhere Synology Photos' own thumbnail in `@eaDir`, but
-//!   only when it's newer than the file, so a replaced photo never shows its old picture.
+//!   frameworks (ImageIO, AVFoundation: `platform::picture`); elsewhere a video's frame by `ffmpeg` when there is one
+//!   (`crate::ffmpeg`), and Synology Photos' own thumbnail in `@eaDir`, but only when it's newer than the file, so a
+//!   replaced photo never shows its old picture.
 //!
 //! Every thumbnail is sent upright: one cut from the file is turned by the photo's orientation (a RAW's sidecar's when
 //! it has one), and Synology's are made upright already. One is made again when the orientation it was turned by
@@ -31,6 +32,11 @@ use std::time::{Duration, Instant};
 /// Bump to make every thumbnail again (a better maker).
 pub const MAKER_VERSION: i64 = 2;
 const SCHEMA_VERSION: i64 = 2;
+/// What a file with no thumbnail was last tried with: this maker, and whether videos could be made here (an `ffmpeg`
+/// found since makes them at once, not a day later).
+fn missing_maker() -> i64 {
+    MAKER_VERSION * 2 + i64::from(crate::platform::makes_picture_of(MediaKind::Video))
+}
 /// How long a file with no thumbnail waits before it's tried again.
 const RETRY_MISSING: i64 = 24 * 60 * 60;
 /// Threads making thumbnails.
@@ -146,8 +152,9 @@ impl Thumbnails {
     fn known(&self, now: i64) -> rusqlite::Result<HashMap<[u8; 32], u16>> {
         let db = self.db();
         let mut statement =
-            db.prepare("SELECT sha256, orientation FROM thumbs WHERE maker=?1 UNION SELECT sha256, 0 FROM missing WHERE maker=?1 AND tried_at>?2")?;
-        let rows = statement.query_map(params![MAKER_VERSION, now - RETRY_MISSING], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
+            db.prepare("SELECT sha256, orientation FROM thumbs WHERE maker=?1 UNION SELECT sha256, 0 FROM missing WHERE maker=?3 AND tried_at>?2")?;
+        let rows = statement
+            .query_map(params![MAKER_VERSION, now - RETRY_MISSING, missing_maker()], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.flatten().filter_map(|(b, o)| Some((b.try_into().ok()?, o as u16))).collect())
     }
 
@@ -195,7 +202,7 @@ impl Thumbnails {
                     Outcome::None => {
                         db.execute(
                             "INSERT OR REPLACE INTO missing(sha256,maker,tried_at) VALUES(?1,?2,?3)",
-                            params![wanted.sha256.as_slice(), MAKER_VERSION, now],
+                            params![wanted.sha256.as_slice(), missing_maker(), now],
                         )?;
                         made.missing += 1;
                     }
@@ -242,7 +249,8 @@ fn make_one(roots: &Roots, wanted: &Wanted) -> Outcome {
             .map(|t| (t, if input == flock_media::preview::Input::Raw { "raw" } else { "jpeg" }, wanted.orientation)),
         None => None,
     };
-    // On a Mac, its own frameworks: made upright, so turned by the photo's orientation.
+    // On a Mac, its own frameworks; elsewhere a video's frame by ffmpeg: made upright, so turned by the photo's
+    // orientation.
     let made = made.or_else(|| crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY).map(|p| (p.jpeg, "system", wanted.orientation)));
     // (Stored as turned by the catalog's orientation even when the frameworks' stood: a sidecar read later differs, and
     // makes it again.)
@@ -336,6 +344,45 @@ mod tests {
             let (width, height) = thumbnail::jpeg_size(&thumbs.get(&w.sha256).unwrap()).unwrap();
             assert!(width.max(height) <= GRID_EDGE && width > 0, "{}", w.path);
         }
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    /// Elsewhere than a Mac, a video's thumbnail is its frame by ffmpeg, upright by the video's rotation (the fixture
+    /// is stored landscape and turned to portrait). Needs an `ffmpeg`: CI's Linux job installs one and sets
+    /// `FLOCK_TEST_NEEDS_FFMPEG`, so there it can't be skipped.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn elsewhere_a_videos_thumbnail_is_its_frame_by_ffmpeg() {
+        if crate::ffmpeg::program().is_none() {
+            assert!(std::env::var_os("FLOCK_TEST_NEEDS_FFMPEG").is_none(), "no ffmpeg found");
+            eprintln!("no ffmpeg: skipped");
+            return;
+        }
+        let temp = std::env::temp_dir().join(format!("thumbs-ffmpeg-{}", std::process::id()));
+        let photos = temp.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let name = "rotated.mov";
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name), photos.join(name)).unwrap();
+        let (size, modified_ns) = photos::stamp(&std::fs::File::open(photos.join(name)).unwrap()).unwrap();
+        let wanted = Wanted {
+            folder: flock_protocol::Folder::Archive,
+            path: name.into(),
+            sha256: [7; 32],
+            kind: MediaKind::Video,
+            size,
+            modified_ns,
+            orientation: 1,
+            orientation_known: false,
+            width: None,
+            height: None,
+        };
+        let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
+        let made = thumbs
+            .make(&Roots::archive(photos.clone()), std::slice::from_ref(&wanted), true, 1000, &Status::new("h", "NAS", 0), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!((made.made, made.missing), (1, 0));
+        let (width, height) = thumbnail::jpeg_size(&thumbs.get(&wanted.sha256).unwrap()).unwrap();
+        assert!(height > width && height <= GRID_EDGE, "portrait, as the video plays: {width}x{height}");
         let _ = std::fs::remove_dir_all(temp);
     }
 

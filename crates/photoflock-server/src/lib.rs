@@ -10,6 +10,7 @@ pub mod cloud_reads;
 pub mod config;
 pub mod db;
 pub mod dropbox;
+pub mod ffmpeg;
 pub mod http;
 pub mod inbox;
 pub mod keys;

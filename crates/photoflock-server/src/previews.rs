@@ -529,22 +529,29 @@ impl Previews {
                     .map_err(Skip::as_str),
             };
             // What the above can't make one from (HEIC, PNG, CR3, videos, a RAW with a small preview), on a Mac: its
-            // own frameworks, held out by the limit like the rest.
+            // own frameworks; elsewhere a video's frame by ffmpeg; held out by the limit like the rest.
             let made = match made {
-                Err(reason) if crate::platform::MAKES_PICTURES && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => match generate {
-                    false => Err(reason::LIMIT),
-                    true => crate::platform::picture(&file, wanted, edge, QUALITY)
-                        .map(|picture| {
-                            // What it was made from as stored: as the catalog read it, else as the frameworks read it,
-                            // else (a video's frame) the frame's own.
-                            let (source_width, source_height) =
-                                wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
-                            let preview =
-                                preview::Preview { jpeg: picture.jpeg, width: picture.width, height: picture.height, source_width, source_height };
-                            (preview, picture.orientation)
-                        })
-                        .ok_or(reason),
-                },
+                Err(reason) if crate::platform::makes_picture_of(wanted.kind) && reason != reason::LIMIT && reason != Skip::TooLarge.as_str() => {
+                    match generate {
+                        false => Err(reason::LIMIT),
+                        true => crate::platform::picture(&file, wanted, edge, QUALITY)
+                            .map(|picture| {
+                                // What it was made from as stored: as the catalog read it, else as the frameworks read it,
+                                // else (a video's frame) the frame's own.
+                                let (source_width, source_height) =
+                                    wanted.width.zip(wanted.height).or(picture.source).unwrap_or((picture.width, picture.height));
+                                let preview = preview::Preview {
+                                    jpeg: picture.jpeg,
+                                    width: picture.width,
+                                    height: picture.height,
+                                    source_width,
+                                    source_height,
+                                };
+                                (preview, picture.orientation)
+                            })
+                            .ok_or(reason),
+                    }
+                }
                 other => other,
             };
             match made {

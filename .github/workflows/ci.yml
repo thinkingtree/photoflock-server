@@ -63,6 +63,14 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --locked
 
+      # Video thumbnails off a Mac are made by ffmpeg (src/ffmpeg.rs): on Linux the test of them may not skip.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          echo "FLOCK_TEST_NEEDS_FFMPEG=1" >> "$GITHUB_ENV"
+
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
 
