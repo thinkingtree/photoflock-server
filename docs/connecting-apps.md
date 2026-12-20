@@ -62,7 +62,8 @@ other inside it, a port forwarded on a router whose own address is in that range
 A device's end of all this is the `flock-client` crate: enrolling, enrolling again when its token is refused at home,
 reading the key again when it's stale, pairing, and the requests below, over HTTPS pinned to the certificate at home
 and over remote access away from it (`HomeOrAway` tries home first), both framed by the same HTTP code
-(`flock_protocol::http1`).
+(`flock_protocol::http1`). `flock-reader`'s `ServerSource` (its `server` feature) reads a library through it as a folder is read: the
+`.photoflock` files through the data routes and the photos through the library's listing and originals.
 
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same

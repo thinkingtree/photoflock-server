@@ -66,6 +66,12 @@ pub fn is_native_relative(relative: &str) -> bool {
     relative.split('/').all(|name| !name.is_empty() && (cfg!(not(windows)) || is_windows_name(name)))
 }
 
+/// Whether a path relative to a folder is hidden (a dot name, or inside a dot folder: a sync client's own files, the
+/// store's temporary files). Neither a listing nor a watch counts these.
+pub fn is_hidden(relative: &str) -> bool {
+    relative.split('/').any(|c| c.starts_with('.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

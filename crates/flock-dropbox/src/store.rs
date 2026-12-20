@@ -23,6 +23,7 @@
 
 use crate::client::{Client, WriteMode};
 use crate::Error;
+use flock_store::paths::is_hidden;
 use flock_store::{keyed_lock, CloudFile, CloudFolder, Result, Store, StoreError};
 use std::sync::Arc;
 
@@ -168,12 +169,6 @@ impl DropboxStore {
             }
         }
     }
-}
-
-/// Whether a path relative to a folder is hidden (a dot name, or inside a dot folder: a sync client's own files, the
-/// store's temporary files). Neither a listing nor a watch counts these.
-pub fn is_hidden(relative: &str) -> bool {
-    relative.split('/').any(|c| c.starts_with('.'))
 }
 
 impl Store for DropboxStore {

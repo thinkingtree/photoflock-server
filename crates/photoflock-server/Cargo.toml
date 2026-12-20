@@ -36,6 +36,7 @@ test-support = []
 
 [dev-dependencies]
 flock-client = { path = "../flock-client" }
+flock-reader = { path = "../flock-reader", features = ["server"] }
 flock-remote.workspace = true
 photoflock-server = { path = ".", features = ["test-support"] }
 jpeg-encoder.workspace = true
