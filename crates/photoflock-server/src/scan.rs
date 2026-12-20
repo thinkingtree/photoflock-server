@@ -9,8 +9,9 @@ use crate::catalog::{Catalog, Known};
 use crate::photos::{modified_ns, open as open_read_only};
 use crate::status::{Phase, Status};
 use flock_format::hashes::{ContentHasher, ContentHashes};
-use flock_format::media_kind::{is_ignored_name, kind_of_path, MediaKind};
+use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_media::sidecar;
+use flock_store::walk::{walk, Problem, Visitor};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -150,7 +151,11 @@ pub fn scan(root: &Path, catalog: &Catalog, pass: i64, status: &Status, stop: &A
     status.phase(Phase::Listing);
     let mut listed = Vec::new();
     let mut unknown = Vec::new();
-    walk(root, "", &mut listed, &mut unknown, &mut scan, status, stop);
+    let mut lister = Lister { listed: &mut listed, unknown: &mut unknown, scan: &mut scan, status, present: Vec::new(), root };
+    if !walk(root, "", &mut lister, stop) {
+        scan.stopped = true;
+        scan.complete = false;
+    }
 
     let _ = catalog.begin();
     // Listed with an error: what was read before stands.
@@ -236,113 +241,73 @@ fn keep_previous(path: &str, catalog: &Catalog, pass: i64, scan: &mut Scan) {
     }
 }
 
-/// On Windows, what the system keeps in a folder for itself, hidden and marked as the system's: a drive's
-/// `$RECYCLE.BIN` (deleted photos) and `System Volume Information` (which only the system may list), `desktop.ini`.
-/// Never photos, and never read. Nothing elsewhere.
-fn is_system_entry(entry: &fs::DirEntry) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
-        let both = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-        let name = entry.file_name();
-        name.eq_ignore_ascii_case("$RECYCLE.BIN")
-            || name.eq_ignore_ascii_case("System Volume Information")
-            || entry.metadata().is_ok_and(|m| m.file_attributes() & both == both)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = entry;
-        false
+/// The helper's side of a walk: each photo and video with its RAW's sidecar, and what couldn't be read.
+struct Lister<'a> {
+    root: &'a Path,
+    listed: &'a mut Vec<Listed>,
+    unknown: &'a mut Vec<String>,
+    scan: &'a mut Scan,
+    status: &'a Status,
+    /// The names of the folders being walked (the current one last) by their lowercase form, for sidecars: the Mac
+    /// finds `img_1.Xmp` through a case-insensitive file system.
+    present: Vec<HashMap<String, String>>,
+}
+
+impl Lister<'_> {
+    fn root_join(&self, path: &str) -> std::path::PathBuf {
+        flock_store::paths::native_join(self.root, path)
     }
 }
 
-fn walk(root: &Path, relative: &str, listed: &mut Vec<Listed>, unknown: &mut Vec<String>, scan: &mut Scan, status: &Status, stop: &AtomicBool) {
-    if stop.load(Ordering::SeqCst) {
-        scan.stopped = true;
-        scan.complete = false;
-        return;
+impl Visitor for Lister<'_> {
+    fn enter(&mut self, _folder: &str, names: &[String]) {
+        let mut present = HashMap::new();
+        for name in names {
+            present.entry(name.to_lowercase()).or_insert(name.clone());
+        }
+        self.present.push(present);
     }
-    let folder = flock_store::paths::native_join(root, relative);
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(e) => {
-            scan.complete = false;
-            scan.problems.push(format!("{relative}: {e}"));
-            return;
-        }
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) if is_system_entry(&entry) => {}
-            Ok(entry) => names.push(entry),
-            Err(e) => {
-                scan.complete = false;
-                scan.problems.push(format!("{relative}: {e}"));
-            }
-        }
+
+    fn leave(&mut self, _folder: &str) {
+        self.present.pop();
     }
-    names.sort_by_key(|e| e.file_name());
-    // Names by their lowercase form, for sidecars: the Mac finds `img_1.Xmp` through a case-insensitive file system.
-    let mut present: HashMap<String, String> = HashMap::new();
-    for name in names.iter().filter_map(|e| e.file_name().into_string().ok()) {
-        present.entry(name.to_lowercase()).or_insert(name);
-    }
-    let join = |name: &str| if relative.is_empty() { name.to_string() } else { format!("{relative}/{name}") };
-    for entry in names {
-        let Ok(name) = entry.file_name().into_string() else {
-            // Never publishable (the format's paths are UTF-8), so never published before either.
-            scan.problems.push(format!("{relative}: a name that isn't UTF-8, left out"));
-            continue;
-        };
-        if is_ignored_name(&name) {
-            continue;
-        }
-        let path = join(&name);
-        let kind = match entry.file_type() {
-            Ok(kind) => kind,
-            Err(e) => {
-                scan.problems.push(format!("{path}: {e}"));
-                unknown.push(path);
-                continue;
-            }
-        };
-        if kind.is_dir() {
-            walk(root, &path, listed, unknown, scan, status, stop);
-            continue;
-        }
-        // Links are left alone: one could lead out of the folder, or around in it.
-        if !kind.is_file() {
-            continue;
-        }
-        let media = match kind_of_path(&path) {
-            Some(MediaKind::Sidecar) | None => continue,
+
+    fn file(&mut self, path: &str, name: &str, meta: fs::Metadata) {
+        let media = match kind_of_path(path) {
+            Some(MediaKind::Sidecar) | None => return,
             Some(media) => media,
         };
-        let meta = match fs::symlink_metadata(flock_store::paths::native_join(root, &path)) {
-            Ok(meta) => meta,
-            Err(e) => {
-                scan.problems.push(format!("{path}: {e}"));
-                unknown.push(path);
-                continue;
-            }
-        };
+        let folder = &path[..path.len() - name.len()];
         let sidecar = (media == MediaKind::Raw)
-            .then(|| sidecar::names(&name).into_iter().find_map(|candidate| present.get(&candidate.to_lowercase()).cloned()))
+            .then(|| sidecar::names(name).into_iter().find_map(|candidate| self.present.last()?.get(&candidate.to_lowercase()).cloned()))
             .flatten()
             .and_then(|candidate| {
-                let meta = fs::symlink_metadata(flock_store::paths::native_join(root, &join(&candidate))).ok().filter(|m| m.is_file())?;
+                let meta = fs::symlink_metadata(self.root_join(&format!("{folder}{candidate}"))).ok().filter(|m| m.is_file())?;
                 let stamp = format!("{candidate}|{}|{}", meta.len(), modified_ns(&meta));
                 Some((candidate, stamp))
             });
-        let file =
-            Listed { path, kind: media, size: meta.len() as i64, modified_ns: modified_ns(&meta), inode: crate::photos::file_number(&meta), sidecar };
-        status.progress(|p| {
+        let file = Listed {
+            path: path.to_string(),
+            kind: media,
+            size: meta.len() as i64,
+            modified_ns: modified_ns(&meta),
+            inode: crate::photos::file_number(&meta),
+            sidecar,
+        };
+        self.status.progress(|p| {
             p.listed += 1;
             p.listed_bytes += file.size.max(0) as u64;
         });
-        listed.push(file);
+        self.listed.push(file);
+    }
+
+    fn problem(&mut self, path: &str, problem: Problem) {
+        self.scan.problems.push(format!("{path}: {problem}"));
+        match problem {
+            Problem::Unlisted(_) => self.scan.complete = false,
+            Problem::Unknown(_) => self.unknown.push(path.to_string()),
+            Problem::NotUtf8 => {}
+        }
     }
 }
 

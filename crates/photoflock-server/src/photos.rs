@@ -115,20 +115,7 @@ fn file_id(file: &File) -> Option<(u32, u32, u32)> {
 }
 
 /// The modification time in nanoseconds since 1970, as the catalog records it.
-#[cfg(unix)]
-pub fn modified_ns(meta: &fs::Metadata) -> i64 {
-    meta.mtime().saturating_mul(1_000_000_000).saturating_add(meta.mtime_nsec())
-}
-
-/// The modification time in nanoseconds since 1970, as the catalog records it (NTFS keeps 100-nanosecond steps).
-#[cfg(not(unix))]
-pub fn modified_ns(meta: &fs::Metadata) -> i64 {
-    let Ok(modified) = meta.modified() else { return 0 };
-    match modified.duration_since(std::time::UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
-        Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |n| -n),
-    }
-}
+pub use flock_store::walk::modified_ns;
 
 /// What tells two files of the same size and time apart where they're listed: the inode on Unix. Windows has no file
 /// number without opening the file, so there it's the creation time (a file copied over another, keeping its time,

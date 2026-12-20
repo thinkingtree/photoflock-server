@@ -10,6 +10,7 @@ pub mod folder;
 pub mod lease;
 pub mod paths;
 pub mod store;
+pub mod walk;
 
 pub use folder::{ManifestedFolder, Transaction, Update};
 pub use lease::{Clock, Holding, LeaseFile, LeaseHolder, Renewal, Taking};
