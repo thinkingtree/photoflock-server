@@ -69,6 +69,30 @@ impl Role {
 }
 
 /// The start of a month's rows shard name, before its hash: `rows/2024-07-`.
+/// Which kind of file a path listed in an index's manifest is, and its month (browse-index.md, "Indexes and layers"):
+/// `rows/<month>-<hash16>.rows` or `prints/<month>-<hash16>.prints`, `<month>` `yyyy-mm` or `undated`. None for any other
+/// file, which readers ignore.
+pub fn listed_month(path: &str) -> Option<(Listed, &str)> {
+    let (folder, rest) = path.split_once('/')?;
+    let name = rest.rsplit('/').next()?;
+    let listed = match folder {
+        ROWS_FOLDER if name.ends_with(&format!(".{ROWS_EXTENSION}")) => Listed::Rows,
+        crate::prints::FOLDER if name.ends_with(&format!(".{}", crate::prints::EXTENSION)) => Listed::Prints,
+        _ => return None,
+    };
+    let month = &name[..name.rfind('-')?];
+    let bytes = month.as_bytes();
+    let dated = bytes.len() == 7 && bytes[4] == b'-' && bytes.iter().enumerate().all(|(i, b)| i == 4 || b.is_ascii_digit());
+    (month == UNDATED || dated).then_some((listed, month))
+}
+
+/// The two kinds of file an index lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Listed {
+    Rows,
+    Prints,
+}
+
 pub fn rows_prefix(month: &str) -> String {
     format!("{ROWS_FOLDER}/{month}-")
 }
@@ -298,7 +322,48 @@ pub struct Info {
     pub extra: BTreeMap<String, String>,
 }
 
+/// The attributes `Info` reads itself; the rest go in `extra`.
+const INFO_KEYS: [&str; 7] = ["kind", "role", "id", "writer", "writerName", "people", "calendarTimeZone"];
+
+/// Why a manifest's attributes aren't an index this build reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotAnIndex {
+    /// No `kind` `browseIndex`, known `role`, `id` or `writer`: not a browse index at all.
+    Missing,
+    /// `rowFormat` missing, not a number, or above `ROW_FORMAT`: a newer app's index, refused whole.
+    RowFormat,
+}
+
 impl Info {
+    /// A manifest's attributes as an index (browse-index.md, "The manifest's attributes"): `kind` `browseIndex`, a
+    /// known `role` (`archive`, `library` or `folder`), an `id`, a `writer`, and a `rowFormat` this build reads.
+    pub fn from_attributes(attributes: &BTreeMap<String, String>) -> Result<Info, NotAnIndex> {
+        let known_role = attributes.get("role").filter(|role| ["archive", "library", "folder"].contains(&role.as_str()));
+        let (Some("browseIndex"), Some(role), Some(id), Some(writer)) =
+            (attributes.get("kind").map(String::as_str), known_role, attributes.get("id"), attributes.get("writer"))
+        else {
+            return Err(NotAnIndex::Missing);
+        };
+        match attributes.get("rowFormat").and_then(|format| format.parse::<u8>().ok()) {
+            Some(format) if format <= ROW_FORMAT => {}
+            _ => return Err(NotAnIndex::RowFormat),
+        }
+        Ok(Info {
+            role: role.clone(),
+            id: id.clone(),
+            writer: writer.clone(),
+            writer_name: attributes.get("writerName").cloned(),
+            includes_people: attributes.get("people").is_some_and(|people| people == "1"),
+            calendar_time_zone: attributes.get("calendarTimeZone").cloned(),
+            extra: attributes.iter().filter(|(key, _)| !INFO_KEYS.contains(&key.as_str()) && key.as_str() != "rowFormat").map(|(k, v)| (k.clone(), v.clone())).collect(),
+        })
+    }
+
+    /// An attribute `Info` doesn't read itself (`printModel`, `printEncoding`, `folder`, `layer`…).
+    pub fn extra(&self, key: &str) -> Option<&str> {
+        self.extra.get(key).map(String::as_str)
+    }
+
     pub fn attributes(&self) -> BTreeMap<String, String> {
         let mut result = self.extra.clone();
         for (key, value) in [
@@ -324,6 +389,48 @@ impl Info {
 #[cfg(test)]
 mod folder_layer_tests {
     use super::*;
+
+    #[test]
+    fn listed_files_are_told_by_folder_extension_and_month() {
+        assert_eq!(listed_month("rows/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
+        assert_eq!(listed_month("prints/undated-0123456789abcdef.prints"), Some((Listed::Prints, "undated")));
+        // The month comes from the last path component.
+        assert_eq!(listed_month("rows/x/2024-07-0123456789abcdef.rows"), Some((Listed::Rows, "2024-07")));
+        for other in ["rows/2024-7-0123.rows", "rows/notes.rows", "prints/2024-07-01.rows", "lease.json"] {
+            assert_eq!(listed_month(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn attributes_read_as_an_index_only_when_complete_and_readable() {
+        let info = Info {
+            role: "archive".into(),
+            id: "A".into(),
+            writer: "W".into(),
+            writer_name: Some("Mac".into()),
+            includes_people: true,
+            calendar_time_zone: None,
+            extra: BTreeMap::from([("printModel".to_string(), "m".to_string())]),
+        };
+        assert_eq!(Info::from_attributes(&info.attributes()), Ok(info.clone()));
+        assert_eq!(Info::from_attributes(&info.attributes()).unwrap().extra("printModel"), Some("m"));
+        for (key, value) in [("kind", Some("other")), ("role", Some("photos")), ("writer", None)] {
+            let mut attributes = info.attributes();
+            match value {
+                Some(value) => attributes.insert(key.into(), value.into()),
+                None => attributes.remove(key),
+            };
+            assert_eq!(Info::from_attributes(&attributes), Err(NotAnIndex::Missing), "{key}");
+        }
+        for format in [None, Some("x"), Some("2")] {
+            let mut attributes = info.attributes();
+            match format {
+                Some(format) => attributes.insert("rowFormat".into(), format.into()),
+                None => attributes.remove("rowFormat"),
+            };
+            assert_eq!(Info::from_attributes(&attributes), Err(NotAnIndex::RowFormat), "{format:?}");
+        }
+    }
 
     #[test]
     fn a_folders_layer_is_named_by_its_path_in_any_case() {
