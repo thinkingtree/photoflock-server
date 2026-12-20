@@ -56,7 +56,122 @@
           "showInLibrary" : false
         }
       ]
+    },
+    {
+      "companionFolders" : [
+
+      ]
     }
+  ],
+  "companionFoldersInUse" : [
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Edited",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "RAW",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Exports",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Export",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPEG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Selects",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "addedManually" : true,
+        "match" : "word",
+        "matchCase" : true,
+        "name" : "RAW",
+        "showInLibrary" : false
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "Edits",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Edited",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "RAW",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Originals",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Exports",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Export",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "JPEG",
+        "showInLibrary" : true
+      },
+      {
+        "name" : "Selects",
+        "showInLibrary" : true
+      }
+    ],
+    [
+      {
+        "name" : "RAW",
+        "showInLibrary" : false
+      }
+    ],
+    [
+
+    ]
   ],
   "person" : [
     {

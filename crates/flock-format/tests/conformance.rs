@@ -441,4 +441,9 @@ fn settings_read_as_swift_reads_them() {
             flock_format::json::ObjectBuilder::new().set("companionFolders", list).build()
         })
     });
+    // With the apps' defaults where the file has no readable list.
+    check("collection", "companionFoldersInUse", &|v| {
+        let envelope = flock_format::envelope::Envelope::new(settings::COLLECTION_KIND, "", 1, 0, "0123456789abcdef0123456789abcdef", v.clone());
+        Some(Json::Array(settings::companion_folders(Some(&envelope)).iter().map(|f| f.to_json()).collect()))
+    });
 }

@@ -32,7 +32,8 @@ pub struct Birthday {
 /// `people/<uuid>.json`, kind `person`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
-    /// The file's ID, uppercase (`uuid`): what rows' `people` and faces files name the person by.
+    /// The file's ID, uppercase (`uuid`): what rows' `people` and faces files name the person by. Those may spell it
+    /// in either case: compare with `same_id`.
     pub id: String,
     pub name: String,
     pub birthday: Option<Birthday>,
@@ -40,7 +41,9 @@ pub struct Person {
 
 impl Person {
     pub fn from_envelope(envelope: &Envelope) -> Option<Person> {
-        (envelope.kind == PERSON_KIND).then_some(())?;
+        if envelope.kind != PERSON_KIND {
+            return None;
+        }
         Person::from_value(&envelope.id, &envelope.value)
     }
 
@@ -140,7 +143,9 @@ impl Templates {
     /// None when the file can't be read: the reader then knows no templates (the apps' default templates are for a
     /// library without the file, not one whose file they can't read).
     pub fn from_envelope(envelope: &Envelope) -> Option<Templates> {
-        (envelope.kind == TEMPLATES_KIND).then_some(())?;
+        if envelope.kind != TEMPLATES_KIND {
+            return None;
+        }
         Templates::from_value(&envelope.value)
     }
 
@@ -169,7 +174,9 @@ pub struct Category {
 
 impl Category {
     pub fn from_envelope(envelope: &Envelope) -> Option<Category> {
-        (envelope.kind == CATEGORY_KIND).then_some(())?;
+        if envelope.kind != CATEGORY_KIND {
+            return None;
+        }
         Category::from_value(&envelope.id, &envelope.value)
     }
 
@@ -265,6 +272,11 @@ pub fn companion_folders(collection: Option<&Envelope>) -> Vec<CompanionFolder> 
 #[doc(hidden)]
 pub fn companion_folders_value(collection: &Json) -> Option<Vec<CompanionFolder>> {
     known_elements(collection.get("companionFolders")?, CompanionFolder::from_value)
+}
+
+/// Whether two IDs of settings files are the same file's: UUIDs, compared in any case.
+pub fn same_id(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 /// A UUID (`library::is_valid_id`: 8-4-4-4-12 hex, either case), made uppercase as the apps write it.
