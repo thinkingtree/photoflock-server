@@ -49,7 +49,8 @@ note the difference.
 
 - `crates/flock-format` reads and writes the format's files, with no I/O: manifests, envelopes, leases,
   digest lists, row shards, image prints, float16 and int8 vectors, dates, hashes (OneDrive's QuickXorHash included)
-  and PhotoFlock's JSON spelling.
+  and PhotoFlock's JSON spelling; and the settings values a reader needs to show a library (people, folder templates,
+  categories, companion folders).
 - `crates/flock-store` holds the writing rules (write-then-rename, manifests, leases).
 - `crates/flock-media` holds the rules for making a row from a photo's bytes.
 - `conformance/format/golden/` holds files the Mac app wrote from the values in `conformance/format/inputs/`.

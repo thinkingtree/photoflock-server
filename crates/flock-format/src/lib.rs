@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod media_kind;
 pub mod paths;
 pub mod prints;
+pub mod settings;
 pub mod time;
 pub mod vectors;
 

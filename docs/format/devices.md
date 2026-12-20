@@ -49,7 +49,7 @@ An envelope of kind `collection`, with an empty `id`. Library-wide settings.
 |---|---|---|
 | `calendarTimeZone` | string, optional | An IANA time zone name (`America/Los_Angeles`). A capture date with no time zone of its own is read in it, and dates shown by the calendar use it. Readers ignore a zone they don't know. The Mac app always writes it. |
 | `undatedDateFallback` | string, optional | How a photo without a camera date is dated: `none`, `filename` (the default) or `filenameThenFileTimestamps`. Readers ignore other values. See [encodings](encodings.md#the-date-fallback). |
-| `companionFolders` | array, optional | Names of folders that hold other versions of an event's photos (`Edits`, `RAW`, `Originals`…). Each item is `{"name": string, "showInLibrary": bool, "addedManually"?: bool}`. Names compare trimmed, NFC and case-insensitive. |
+| `companionFolders` | array, optional | Names of folders that hold other versions of an event's photos (`Edits`, `RAW`, `Originals`…). Each item is `{"name": string, "showInLibrary": bool, "addedManually"?: bool, "match"?: "name" or "word", "matchCase"?: bool}`. `match` is how the name is found in a folder's name: the whole name (`name`, the default) or a whole word or phrase of it (`word`). `matchCase` true makes case count (default false). Readers skip an item with a `match` they don't know, not the list. Names compare trimmed, NFC and case-insensitive. |
 
 `favoriteThreshold` and `ignoredCategories` are retired keys. Older files may hold them; the Mac app drops them when it
 next writes the file.

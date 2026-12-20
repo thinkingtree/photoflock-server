@@ -1,0 +1,37 @@
+{
+  "person": [
+    {"name": "Ada"},
+    {"name": "Grace", "birthday": {"month": 12, "day": 9}},
+    {"name": "Old file", "birthday": {"month": 2, "day": 29, "year": 1990}, "nickname": "kept, not read"},
+    {"name": 7},
+    {"birthday": {"month": 1, "day": 1}},
+    {"name": "Bad birthday", "birthday": {"month": "May", "day": 1}}
+  ],
+  "category": [
+    {"rule": "0f8e2c3a-5b7d-4e1f-9a2b-3c4d5e6f7a8b", "destination": "Birds"},
+    {"rule": "0F8E2C3A-5B7D-4E1F-9A2B-3C4D5E6F7A8B", "destination": "Trips/Hiking", "archiveAliases": ["Hikes", "Hiking trips"], "setup": {"enabled": true}},
+    {"rule": "not a uuid", "destination": "Birds"},
+    {"destination": "No rule"}
+  ],
+  "templates": [
+    {"rules": []},
+    {"rules": [
+      {"id": "11111111-2222-4333-8444-555555555555", "kind": "Events", "pattern": "{year}/{year}_{month}_{day} - {event}", "enabled": true, "confirmed": true},
+      {"id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "kind": "Categories", "pattern": "{category}", "enabled": true, "confirmed": false, "partialDates": true, "notCategories": ["Inbox", "Edits"]},
+      {"id": "99999999-8888-4777-8666-555555555555", "kind": "Timelapses", "pattern": "{event}", "enabled": true, "confirmed": true},
+      {"id": "12345678-1234-4234-8234-123456789012", "kind": "Other", "pattern": "Misc", "enabled": false},
+      {"id": "12345678-1234-4234-8234-12345678901a", "kind": "Folders", "pattern": "{folder}", "enabled": true, "confirmed": true, "notCategories": []}
+    ], "sectionConvention": "dated"},
+    {"sectionConvention": "numbered"}
+  ],
+  "collection": [
+    {"calendarTimeZone": "Europe/Berlin"},
+    {"companionFolders": [
+      {"name": "Edits", "showInLibrary": true},
+      {"name": "RAW", "showInLibrary": false, "addedManually": true, "match": "word", "matchCase": true},
+      {"name": "Originals", "showInLibrary": true, "match": "name", "matchCase": false},
+      {"name": "Proxies", "showInLibrary": true, "match": "regex"},
+      {"name": "No flag"}
+    ]}
+  ]
+}
