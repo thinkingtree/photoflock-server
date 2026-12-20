@@ -22,7 +22,7 @@ getrandom = "0.3"
 jpeg-decoder = { version = "0.3", default-features = false }
 jpeg-encoder = "0.6"
 mdns-sd = { version = "0.13", default-features = false }
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 # The helper's one outgoing connection (Dropbox's API): rustls with ring, Mozilla's roots built in (the image has none).
