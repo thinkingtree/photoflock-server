@@ -25,16 +25,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     esac \
  && cargo zigbuild --release --locked --target "$target" -p photoflock-server \
  && cp "target/$target/release/photoflock-server" /photoflock-server \
- && mkdir -p /root-fs/data /root-fs/photos /root-fs/library/.photoflock /root-fs/tmp \
- && chmod 1777 /root-fs/tmp
+ && mkdir -p /root-fs/data /root-fs/photos /root-fs/library/.photoflock /root-fs/tmp
 
 FROM scratch
 # Links the published image to its repository on GitHub (ghcr.io), with what it is and its license.
 LABEL org.opencontainers.image.source="https://github.com/thinkingtree/photoflock-server" \
       org.opencontainers.image.description="PhotoFlock's helper, next to a photo library" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
-# /tmp for any user, as on any system: compose files run the helper as the NAS user who owns the shared folders
-# (`user:`), and SQLite puts a large temporary table there.
 COPY --from=build --chown=65532:65532 /root-fs/ /
 COPY --from=build /photoflock-server /photoflock-server
 # Not root. On a Synology, run it as the DSM user that owns the shared folders (`user:` in docker-compose.yml).
