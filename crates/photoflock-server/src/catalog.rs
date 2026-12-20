@@ -65,6 +65,7 @@ impl Catalog {
     pub fn open_reader(path: &Path) -> rusqlite::Result<Catalog> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(crate::db::TEMP_IN_MEMORY)?;
         Ok(Catalog { db })
     }
 
@@ -261,6 +262,22 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_tables_stay_in_memory() {
+        let folder = std::env::temp_dir().join(format!("flock-catalog-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("catalog.sqlite");
+        let memory = |catalog: &Catalog| catalog.db.query_row("PRAGMA temp_store", [], |r| r.get::<_, i64>(0)).unwrap() == 2;
+        let catalog = Catalog::open(&path).unwrap();
+        assert!(memory(&catalog));
+        // A large library's stamps: more than SQLite's cache, so a file-backed temporary table would spill to disk.
+        let stamps: Vec<(String, [u8; 32], i64)> = (0..50_000).map(|i| (format!("Photos/{i:06}.jpg"), [i as u8; 32], i)).collect();
+        catalog.set_cloud_stamps(&stamps, 1).unwrap();
+        assert!(memory(&Catalog::open_reader(&path).unwrap()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn a_folder_is_ready_once_a_pass_got_through_it() {
