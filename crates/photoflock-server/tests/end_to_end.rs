@@ -618,6 +618,9 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
     config.dropbox_endpoints = dropbox.endpoints.clone();
     let mut helper = Helper::open(config.clone()).unwrap();
     assert_eq!(helper.config.library_photos.as_deref(), Some(mirror.as_path()), "the folder beside the library's .photoflock");
+    // Served as the mirror holds it, with the mirror's .photoflock: a device that can't reach Dropbox reads it here.
+    assert_eq!(helper.config.served().get(flock_protocol::Folder::Library), Some(mirror.as_path()));
+    assert_eq!(helper.config.served_library_data(), Some(mirror.join(".photoflock")));
     let link = helper.link.clone().expect("the library is in Dropbox");
     let url = link.begin().unwrap();
     dropbox.allow(&url, "PASTED");
@@ -662,6 +665,18 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
     assert!(!by_path.contains_key("New/IMG_20240101_101010.jpg"), "not mirrored yet");
     assert!(!by_path.contains_key("Camera/gps.jpg"), "the mirror's copy differs: its bytes aren't used");
     assert_eq!(rows.len(), library.mirrored);
+    // What the API serves of the mirror: only what was paired with Dropbox's listing, at Dropbox's times; the photo
+    // Dropbox no longer has and the one whose mirror copy differs aren't the library's.
+    let served =
+        photoflock_server::catalog::Catalog::open_reader(&config.data.join(photoflock_server::catalog_file(flock_protocol::Folder::Library)))
+            .unwrap();
+    let listed: BTreeMap<String, i64> =
+        served.page("", 10_000, true).unwrap().into_iter().map(|(path, known)| (path, known.unwrap().modified_ns)).collect();
+    assert_eq!(listed.keys().map(String::as_str).collect::<Vec<_>>(), by_path.keys().copied().collect::<Vec<_>>());
+    assert!(listed.values().all(|&modified| modified == CLOUD_MODIFIED * 1_000_000_000));
+    assert_eq!(served.count(true).unwrap(), library.mirrored as i64);
+    assert!(served.is_paired("offset.jpg").unwrap() && !served.is_paired("Camera/gps.jpg").unwrap() && !served.is_paired("Gone/old.jpg").unwrap());
+    assert!(served.page("", 10_000, false).unwrap().iter().any(|(path, _)| path == "Gone/old.jpg"), "the mirror as it is");
     let read = by_path["offset.jpg"];
     assert!(read.sha256.is_some() && read.date.is_some());
     assert_eq!(read.modified, CLOUD_MODIFIED, "the cloud's time, which the Macs' synced copies carry");

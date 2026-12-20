@@ -40,6 +40,9 @@ pub struct Served {
     pub folder: Folder,
     pub root: PathBuf,
     pub catalog: Mutex<Catalog>,
+    /// A mirror of a cloud library: only what the last pass paired with the cloud's listing is the library's
+    /// (`Catalog::set_cloud_stamps`), and its `.photoflock` is served only while it's the library's.
+    pub paired_only: bool,
 }
 
 pub struct Api {
@@ -122,10 +125,19 @@ pub fn is_served_data(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let plain = parts.iter().all(|p| !p.is_empty() && !p.starts_with('.'));
     let connect_key = match parts.as_slice() {
-        [helpers, _, file] => helpers.eq_ignore_ascii_case(flock_protocol::HELPERS_FOLDER) && file.eq_ignore_ascii_case("connect.json"),
+        // The key, and any copy a sync client made of it (`connect (conflicted copy).json`, `connect_Conflict.json`).
+        [helpers, _, file] => helpers.eq_ignore_ascii_case(flock_protocol::HELPERS_FOLDER) && file.to_ascii_lowercase().starts_with("connect"),
         _ => false,
     };
     plain && !connect_key
+}
+
+/// Whether a cloud library's mirror holds the library the helper reads through the cloud: its `library.json` names
+/// the ID the last pass read (a mirror of another folder, or not synced yet, serves no `.photoflock`).
+fn mirrors_the_library(served: &Served, data: &Path) -> bool {
+    let Some(id) = crate::db::lock(&served.catalog).state(crate::LIBRARY_ID_STATE).ok().flatten() else { return false };
+    let Ok(bytes) = std::fs::read(data.join(flock_format::library::LIBRARY_PATH)) else { return false };
+    flock_format::envelope::Envelope::decode(&bytes).ok().is_some_and(|envelope| flock_format::library::library_id(&envelope) == Some(id.as_str()))
 }
 
 /// `path` (as `photos::path_of` gives an open file's) relative to `root`, `/`-separated; nil when it isn't inside.
@@ -241,7 +253,11 @@ impl Api {
             .iter()
             .map(|served| {
                 let catalog = crate::db::lock(&served.catalog);
-                flock_protocol::ServedFolder { folder: served.folder, files: catalog.count().unwrap_or(0), generation: catalog.generation() }
+                flock_protocol::ServedFolder {
+                    folder: served.folder,
+                    files: catalog.count(served.paired_only).unwrap_or(0),
+                    generation: catalog.generation(),
+                }
             })
             .collect();
         let info = Info {
@@ -272,7 +288,7 @@ impl Api {
         let catalog = crate::db::lock(&served.catalog);
         // The generation is read first: a pass that changes the catalog meanwhile makes it newer, never older.
         let generation = catalog.generation();
-        let files = match catalog.page(after, limit + 1) {
+        let files = match catalog.page(after, limit + 1, served.paired_only) {
             Ok(files) => files,
             Err(e) => return error(ErrorCode::Busy, &format!("catalog: {e}")),
         };
@@ -341,10 +357,20 @@ impl Api {
     fn file(&self, served: &Served, request: &Request) -> Result<(String, std::fs::File, u64, Option<String>), Response> {
         let not_found = || error(ErrorCode::NotFound, &format!("no such file in the {} folder", served.folder.as_str()));
         let Some(path) = request.query("path") else { return Err(error(ErrorCode::BadRequest, "path is required")) };
-        let known = crate::db::lock(&served.catalog).previous(path).ok().flatten().ok_or_else(not_found)?;
+        let known = {
+            let catalog = crate::db::lock(&served.catalog);
+            if served.paired_only && !catalog.is_paired(path).unwrap_or(false) {
+                return Err(not_found());
+            }
+            catalog.previous(path).ok().flatten().ok_or_else(not_found)?
+        };
         let file = photos::open_inside(&served.root, path).ok().flatten().ok_or_else(not_found)?;
         let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
         let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
+        // A mirror's file that changed since it was paired holds bytes Dropbox's listing never vouched for.
+        if served.paired_only && tag.is_none() {
+            return Err(not_found());
+        }
         Ok((path.to_string(), file, size as u64, tag))
     }
 
@@ -466,6 +492,9 @@ impl Api {
                 (FolderRoute::Listing, _) => self.listing(served, request),
                 (FolderRoute::Original, _) => self.original(served, request),
                 (FolderRoute::Preview, _) => self.preview(served, request),
+                (FolderRoute::DataListing | FolderRoute::Data, Some(root)) if served.paired_only && !mirrors_the_library(served, root) => {
+                    error(ErrorCode::NotFound, "the library's .photoflock isn't served here: the mirror doesn't hold this library")
+                }
                 (FolderRoute::DataListing, Some(root)) => self.data_listing(root, request),
                 (FolderRoute::Data, Some(root)) => self.data(root, request),
                 (FolderRoute::DataListing | FolderRoute::Data, None) => error(ErrorCode::NotFound, "the library's .photoflock isn't served here"),
@@ -538,10 +567,11 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         .map(|(folder, root)| {
             let catalog =
                 Catalog::open_reader(&config.data.join(crate::catalog_file(folder))).map_err(|e| format!("{} catalog: {e}", folder.as_str()))?;
-            Ok(Served { folder, root: root.to_path_buf(), catalog: std::sync::Mutex::new(catalog) })
+            let paired_only = folder == Folder::Library && config.uses_dropbox();
+            Ok(Served { folder, root: root.to_path_buf(), catalog: std::sync::Mutex::new(catalog), paired_only })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let library_data = roots.get(Folder::Library).map(|_| config.library.clone());
+    let library_data = config.served_library_data();
     let thumbnails = match &helper.thumbnails {
         Some(t) => t.clone(),
         None => Arc::new(crate::thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?),
@@ -686,5 +716,43 @@ mod local_peer_tests {
             assert!(!is_local(ip(remote)), "{remote}");
         }
         assert!(!is_local(Peer::Key([0; 32])), "remote access");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_enrolment_key_and_a_sync_clients_copies_of_it_are_never_served() {
+        for refused in
+            ["helpers/h/connect.json", "helpers/h/Connect.JSON", "helpers/h/connect (conflicted copy).json", "helpers/h/connect_Conflict.json"]
+        {
+            assert!(!is_served_data(refused), "{refused}");
+        }
+        assert!(is_served_data("devices/h.json") && is_served_data("settings/people.json"));
+    }
+
+    #[test]
+    fn a_mirrors_photoflock_is_served_only_while_it_holds_the_library_read_through_the_cloud() {
+        let temp = std::env::temp_dir().join(format!("photoflock-mirror-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(temp.join(".photoflock")).unwrap();
+        let path = temp.join("library.sqlite");
+        Catalog::open(&path).unwrap().set_state(crate::LIBRARY_ID_STATE, Some("9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d")).unwrap();
+        let served =
+            Served { folder: Folder::Library, root: temp.clone(), catalog: Mutex::new(Catalog::open_reader(&path).unwrap()), paired_only: true };
+        let data = temp.join(".photoflock");
+        assert!(!mirrors_the_library(&served, &data), "no library.json yet");
+        let write = |id: &str| {
+            let value = flock_format::json::Json::parse(format!(r#"{{"libraryID":"{id}"}}"#).as_bytes()).unwrap();
+            let envelope = flock_format::envelope::Envelope::new("library", "library", 1, 0, "mac", value);
+            std::fs::write(data.join("library.json"), envelope.encode()).unwrap();
+        };
+        write("0b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d");
+        assert!(!mirrors_the_library(&served, &data), "another library");
+        write("9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d");
+        assert!(mirrors_the_library(&served, &data));
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }
