@@ -5,7 +5,7 @@
 use crate::store::Store;
 use crate::{Result, StoreError};
 use flock_format::manifest::{self, Entry, Manifest, Retired};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct ManifestedFolder<'a> {
     pub store: &'a dyn Store,
@@ -32,15 +32,16 @@ pub struct Transaction<'f, 'a> {
     pub files: Vec<Entry>,
     pub attributes: Option<BTreeMap<String, String>>,
     folder: &'f ManifestedFolder<'a>,
-    /// The folder's files, listed once when first needed: a file already there under its hashed name isn't read back.
-    stored: Option<HashSet<String>>,
+    /// The folder's files with their content hashes, from one listing taken when first needed, for a store that has
+    /// them (`Store::content_hashes`): a file already there isn't downloaded to check it.
+    stored: Option<Option<HashMap<String, String>>>,
 }
 
 impl Transaction<'_, '_> {
     /// Adds `data` as `<prefix><hash>.<ext>`, named by its SHA-256 so a reader holding an older manifest never finds other
-    /// bytes under a name it lists. Bytes already there are kept as they are: a file of that name is those bytes (files
-    /// here are written whole and never rewritten), so it's found in one listing of the folder rather than read back,
-    /// which through a cloud store would download every unchanged file each time.
+    /// bytes under a name it lists. Bytes already there are kept as they are; anything else there (gone, damaged) is
+    /// written again. Through a store whose listing has content hashes that's checked from one listing of the
+    /// folder, so a cloud store doesn't download every unchanged file each time; elsewhere the file is read back.
     pub fn add_hashed(&mut self, data: &[u8], prefix: &str, extension: &str, items: Option<i64>) -> Result<Entry> {
         let mut entry = Entry::of("", data);
         entry.path = format!("{prefix}{}.{extension}", &entry.sha256[..16]);
@@ -49,12 +50,21 @@ impl Transaction<'_, '_> {
             self.files.push(entry.clone());
         }
         if self.stored.is_none() {
-            self.stored = Some(self.folder.stored_files()?.into_iter().collect());
+            self.stored = Some(self.folder.store.content_hashes(&self.folder.path)?);
         }
-        let stored = self.stored.as_mut().expect("listed");
-        if !stored.contains(&entry.path) {
-            self.folder.store.write(&self.folder.store_path(&entry.path), data)?;
-            stored.insert(entry.path.clone());
+        let path = self.folder.store_path(&entry.path);
+        let there = match self.stored.as_mut().expect("listed") {
+            Some(hashes) => {
+                let key = entry.path.to_lowercase();
+                let hash = dropbox_content_hash(data);
+                let there = hashes.get(&key) == Some(&hash);
+                hashes.insert(key, hash);
+                there
+            }
+            None => self.folder.store.data(&path)?.is_some_and(|stored| entry.verifies(&stored)),
+        };
+        if !there {
+            self.folder.store.write(&path, data)?;
         }
         Ok(entry)
     }
@@ -207,14 +217,15 @@ impl<'a> ManifestedFolder<'a> {
         retired.sort_by(|a, b| a.path.cmp(&b.path));
         let manifest = Manifest { format: manifest::FORMAT, written_at: now, files, retired, fresh: None, revision: Some(revision), attributes };
         self.write(&manifest)?;
-        let kept: HashSet<&str> = listed.iter().map(String::as_str).chain(manifest.retired.iter().map(|r| r.path.as_str())).collect();
+        // In any letter case: a cloud store lists a folder in the case it was made in, which may not be ours.
+        let kept: HashSet<String> = listed.iter().chain(manifest.retired.iter().map(|r| &r.path)).map(|p| p.to_lowercase()).collect();
         for stray in self.stored_files()? {
             // Only once it has sat here for the retiring delay: a recent unlisted file may be another writer's, on
             // another copy of a synced folder, arriving ahead of its manifest (two devices that each believed they held
             // the lease). Sweeping it would delete what that writer's manifest lists. A change time that can't be read
             // keeps the file for now.
             let path = self.store_path(&stray);
-            if !kept.contains(stray.as_str()) && self.store.changed_at(&path).ok().flatten().is_some_and(|at| now - at >= retiring) {
+            if !kept.contains(&stray.to_lowercase()) && self.store.changed_at(&path).ok().flatten().is_some_and(|at| now - at >= retiring) {
                 let _ = self.store.remove(&path);
             }
         }
@@ -236,4 +247,8 @@ impl<'a> ManifestedFolder<'a> {
 pub fn same_files(a: &[Entry], b: &[Entry]) -> bool {
     let keys = |entries: &[Entry]| entries.iter().map(|e| (e.path.clone(), e.size, e.sha256.clone())).collect::<HashSet<_>>();
     keys(a) == keys(b)
+}
+
+fn dropbox_content_hash(data: &[u8]) -> String {
+    flock_format::hashes::hex(&flock_format::hashes::ContentHasher::of(data).dropbox)
 }

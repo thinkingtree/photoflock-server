@@ -341,8 +341,17 @@ pub fn shard_body(rows: &[Row]) -> Vec<u8> {
 /// `shard_body` of rows held elsewhere: a writer grouping a whole layer's rows by month needn't copy them.
 pub fn shard_body_of(mut sorted: Vec<&Row>) -> Vec<u8> {
     sorted.sort_by(|a, b| crate::paths::path_order(&a.path, &b.path));
-    let body = ObjectBuilder::new().set("rows", Json::Array(sorted.into_iter().map(Row::to_json).collect())).build();
-    body.to_compact().into_bytes()
+    // `{"rows":[…]}` compact, written a row at a time: a month of tens of thousands (or the undated) isn't built
+    // whole as a tree first.
+    let mut body = String::from("{\"rows\":[");
+    for (index, row) in sorted.into_iter().enumerate() {
+        if index > 0 {
+            body.push(',');
+        }
+        row.to_json().write_compact(&mut body);
+    }
+    body.push_str("]}");
+    body.into_bytes()
 }
 
 pub fn encode_shard(rows: &[Row]) -> Vec<u8> {

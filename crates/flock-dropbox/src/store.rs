@@ -214,6 +214,18 @@ impl Store for DropboxStore {
         Ok(files)
     }
 
+    fn content_hashes(&self, folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
+        let Some(listing) = self.listing(folder, true)? else { return Ok(Some(Default::default())) };
+        Ok(Some(
+            listing
+                .files()?
+                .into_iter()
+                .filter(|(path, _)| !is_hidden(path))
+                .filter_map(|(path, meta)| Some((path.to_lowercase(), meta.content_hash.as_deref()?.to_lowercase())))
+                .collect(),
+        ))
+    }
+
     fn names(&self, folder: &str) -> Result<Vec<String>> {
         let Some(listing) = self.listing(folder, false)? else { return Ok(vec![]) };
         let mut names: Vec<String> = listing.entries.into_iter().map(|e| e.name).filter(|n| !n.starts_with('.')).collect();

@@ -116,7 +116,9 @@ pub type FromCloud<'a> = &'a dyn Fn(&str) -> Option<CloudRead>;
 /// through the cloud (`from_cloud`): the records and rows to publish, and what's still to download. `file_numbers`: the
 /// records of files read from the folder carry their inodes, for a reader on this machine (a Mac app beside its server).
 pub fn pair(cloud: Option<&[CloudFile]>, read: &[(Known, MediaKind)], rules: &RowRules, from_cloud: FromCloud, file_numbers: bool) -> Paired {
-    let mut paired = Paired::default();
+    // One record and at most one row a photo read: sized once, not doubled past it (a 74,000-photo Archive's rows held
+    // room for 131,072).
+    let mut paired = Paired { records: Vec::with_capacity(read.len()), rows: Vec::with_capacity(read.len()), ..Default::default() };
     let Some(cloud) = cloud else {
         for (file, kind) in read {
             paired.push(file, *kind, &file.path, file.size, file.modified_ns, file_numbers.then_some(file.inode as u64), rules, false);

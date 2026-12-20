@@ -128,14 +128,17 @@ pub fn publish_facts(
     if !shrink_accepts(catalog, &facts_watch(list_id), records.len(), listed, now) {
         return Ok(Outcome::ShrinkWaiting { now: records.len(), listed: listed.unwrap_or(0) });
     }
-    let mut shards: BTreeMap<u64, Vec<DigestRecord>> = BTreeMap::new();
+    // By reference, each shard encoded only as the folder takes it (as `publish_base`).
+    let mut shards: BTreeMap<u64, Vec<&DigestRecord>> = BTreeMap::new();
     for record in records {
-        shards.entry(digest_list::shard_of(&record.path)).or_default().push(record.clone());
+        shards.entry(digest_list::shard_of(&record.path)).or_default().push(record);
     }
     // The list an entry is in: `digests/<id>/…`.
     let list_of = |path: &str| path.strip_prefix(&format!("{DIGESTS_FOLDER}/")).and_then(|rest| rest.split_once('/')).map(|(id, _)| id.to_string());
-    let files =
-        shards.iter().map(|(shard, list)| (format!("{mine}{shard:02}-"), digest_list::EXTENSION, digest_list::encode(list), list.len() as i64));
+    let files = shards.into_iter().map(|(shard, list)| {
+        let items = list.len() as i64;
+        (format!("{mine}{shard:02}-"), digest_list::EXTENSION, digest_list::encode_of(list), items)
+    });
     let others = |entry: &Entry| list_of(&entry.path).is_some_and(|id| id != list_id && keep(&id));
     let (update, written) = folder.replace_with(now, RETIRED_DELAY, SEEN_INTERVAL, files, None, others)?;
     Ok(if update.saved { Outcome::Saved { written } } else { Outcome::Unchanged })

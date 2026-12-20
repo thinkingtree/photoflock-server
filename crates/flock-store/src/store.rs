@@ -86,6 +86,12 @@ pub trait Store: Send + Sync {
     /// with their content hashes: what a mirror of the library is checked against, and what's read of a folder with
     /// no copy on the NAS. Nil for storage that keeps no such listing (a folder on disk), and for a folder that isn't
     /// there. Read-only.
+    /// The files under `folder` (as `files`, keyed in lower case) with Dropbox's `content_hash` of each, from one
+    /// listing: a writer checks the bytes it would write are there without downloading them. Nil for storage whose
+    /// listing has no such hash (a folder on disk, which a writer reads back cheaply instead).
+    fn content_hashes(&self, _folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
+        Ok(None)
+    }
     fn cloud_files(&self, folder: CloudFolder) -> Result<Option<Vec<CloudFile>>> {
         let _ = folder;
         Ok(None)
@@ -510,6 +516,10 @@ impl Store for ScopedStore {
     fn replace_if(&self, path: &str, expected: &[u8], new: Option<&[u8]>) -> Result<bool> {
         self.check(path)?;
         self.inner.replace_if(path, expected, new)
+    }
+    fn content_hashes(&self, folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
+        self.check(folder)?;
+        self.inner.content_hashes(folder)
     }
     fn cloud_files(&self, folder: CloudFolder) -> Result<Option<Vec<CloudFile>>> {
         self.inner.cloud_files(folder)

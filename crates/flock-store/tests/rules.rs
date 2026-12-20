@@ -437,20 +437,17 @@ fn temporary_files_have_the_prefix_the_mac_prunes_and_an_extension_a_sync_filter
     assert!(hidden_files(&temp).is_empty());
 }
 
-#[cfg(unix)]
 #[test]
-fn a_file_already_there_under_its_hashed_name_isnt_read_back_and_a_missing_one_is_written_again() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_damaged_or_missing_file_is_written_again() {
     let temp = Temp::new();
     let store = store(&temp);
     let folder = ManifestedFolder::new(&store, "f", &[]);
     let (first, _) = folder.update(NOW, DAY, DAY, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();
     let stored = temp.0.join("f").join(&first.manifest.files[0].path);
-    // Unreadable: through a cloud store, reading it back would download it. Found in the folder's listing instead.
-    fs::set_permissions(&stored, fs::Permissions::from_mode(0o000)).unwrap();
-    let again = folder.update(NOW + 100, DAY, 0, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1)));
-    fs::set_permissions(&stored, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(again.unwrap().1.path, first.manifest.files[0].path);
+    // Damaged from outside: written again.
+    fs::write(&stored, b"row").unwrap();
+    folder.update(NOW + 100, DAY, 0, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();
+    assert_eq!(fs::read(&stored).unwrap(), b"rows");
     // Gone (someone removed it): written again.
     fs::remove_file(&stored).unwrap();
     folder.update(NOW + 200, DAY, 0, |t| t.add_hashed(b"rows", "rows/2024-07-", "rows", Some(1))).unwrap();

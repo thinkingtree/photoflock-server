@@ -454,3 +454,29 @@ fn the_folder_watch_reports_changes_resets_and_a_missing_folder() {
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     thread.join().unwrap();
 }
+
+#[test]
+fn an_unchanged_file_is_checked_from_the_listing_and_a_damaged_one_written_again() {
+    let mock = Mock::start();
+    let store = store(&mock);
+    // Its rows folder made by another client in other letter case, which Dropbox keeps and lists.
+    mock.state.lock().unwrap().put("/Photos/.photoflock/index/a.base/Rows/.keep", b"");
+    mock.state.lock().unwrap().clock = 2000;
+    let folder = ManifestedFolder::new(&store, "index/a.base", &[]);
+    let files = || vec![("rows/2024-07-".to_string(), "rows", b"july".to_vec(), 1i64), ("rows/2024-08-".to_string(), "rows", b"august".to_vec(), 1)];
+    folder.replace_with(2000, 3600, 86400, files(), None, |_| false).unwrap();
+    let listed = folder.manifest().unwrap().unwrap().files;
+    mock.state.lock().unwrap().calls.clear();
+    // Only the manifest downloaded and uploaded: the listing's content hashes match.
+    folder.replace_with(2100, 3600, 0, files(), None, |_| false).unwrap();
+    let calls = mock.state.lock().unwrap().calls.clone();
+    assert_eq!(calls.iter().filter(|c| c.contains("download")).count(), 1, "only the manifest: {calls:?}");
+    assert_eq!(calls.iter().filter(|c| c.contains("upload")).count(), 1, "only the manifest: {calls:?}");
+    // Damaged from outside (a sync client, a hand edit): written again. Long after, nothing listed is swept for its case.
+    let july = listed.iter().find(|e| e.path.starts_with("rows/2024-07-")).unwrap().path.clone();
+    mock.state.lock().unwrap().put(&format!("/Photos/.photoflock/index/a.base/{july}"), b"jul");
+    folder.replace_with(9000, 3600, 0, files(), None, |_| false).unwrap();
+    let state = mock.state.lock().unwrap();
+    assert_eq!(state.data(&format!("/photos/.photoflock/index/a.base/{july}")).unwrap(), b"july");
+    assert!(listed.iter().all(|e| state.data(&format!("/photos/.photoflock/index/a.base/{}", e.path)).is_some()));
+}
