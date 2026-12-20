@@ -885,3 +885,103 @@ fn thumbnails_cover_every_served_folder_once() {
     let made = helper.pass().unwrap().thumbnails.unwrap();
     assert_eq!((made.made, made.forgotten), (0, 0), "the library's stay");
 }
+
+/// The device's end in `flock-client`, against the server: what a device reading the library does from enrolment on.
+#[test]
+fn flock_client_enrols_and_reads_what_a_device_reads() {
+    use flock_client::{ClientError, PinnedHttps, Transport};
+    let temp = temp("client");
+    let photos = temp.0.join("photos");
+    std::fs::create_dir_all(photos.join("2024/Summer")).unwrap();
+    let big = jpeg(2400, 1600);
+    std::fs::write(photos.join("2024/Summer/IMG 1+2 é.jpg"), &big).unwrap();
+    let clip: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(photos.join("2024/clip.mov"), &clip).unwrap();
+    let library = temp.0.join("library");
+    let beach = jpeg(900, 600);
+    std::fs::write(library.join("beach.jpg"), &beach).unwrap();
+    std::fs::create_dir_all(library.join(".photoflock/settings")).unwrap();
+    std::fs::write(library.join(".photoflock/settings/people.json"), b"{}").unwrap();
+    let mut config = config_with(&temp.0, photoflock_server::previews::Mode::Generate { edge: 2048, limit: None });
+    config.library_photos_setting = LibraryPhotos::At(library.clone());
+    let mut helper = Helper::open(config).unwrap();
+    helper.pass().unwrap();
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let address = running.address.to_string();
+    let https = |fingerprint: &str| Box::new(PinnedHttps::new(vec![address.clone()], fingerprint, std::time::Duration::from_secs(10)));
+    let store = helper.store.clone();
+    let library_key = move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok());
+
+    // Another certificate at the address is told apart from no answer at all.
+    let impostor = flock_client::Client::new(https(&"0".repeat(64)), DEVICE, "Sam's PC", None, None);
+    assert_eq!(impostor.hello().unwrap_err(), ClientError::CertificateChanged);
+    let nowhere = PinnedHttps::new(vec!["127.0.0.1:1".into()], &running.fingerprint, std::time::Duration::from_secs(2));
+    assert!(matches!(nowhere.send(&flock_client::Request::new("GET", paths::HELLO)), Err(ClientError::Unreachable(_))));
+
+    // A key the server replaced is read again; a token it doesn't know is replaced by enrolling once more.
+    let reads = AtomicI64::new(0);
+    let key = library_key.clone();
+    let keys = move || {
+        let key = key()?;
+        Some(if reads.fetch_add(1, Ordering::SeqCst) == 0 { ConnectKey { key_id: "rotated-away".into(), ..key } } else { key })
+    };
+    let client = flock_client::Client::new(https(&running.fingerprint), DEVICE, "Sam's PC", Some("f".repeat(64)), Some(Box::new(keys)));
+    let info = client.info().unwrap();
+    assert_eq!(info.device, DEVICE);
+    assert_eq!(info.folders.iter().map(|f| (f.folder, f.files)).collect::<Vec<_>>(), vec![(Folder::Archive, 2), (Folder::Library, 1)]);
+    let token = client.token().unwrap();
+    assert_ne!(token, "f".repeat(64));
+
+    // Listings, thumbnails and previews by content, originals whole and by range.
+    let (generation, entries) = client.listing(Folder::Archive).unwrap();
+    assert_eq!(generation, info.folders[0].generation);
+    assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["2024/Summer/IMG 1+2 é.jpg", "2024/clip.mov"]);
+    let digests = vec![sha256_hex(&big), sha256_hex(&clip), "c".repeat(64)];
+    let thumbnails = client.thumbnails(&digests).unwrap();
+    assert_eq!(thumbnails.keys().collect::<Vec<_>>(), vec![&sha256_hex(&big)]);
+    let previews = client.previews(&digests).unwrap();
+    assert_eq!(previews.keys().collect::<Vec<_>>(), vec![&sha256_hex(&big)]);
+    assert_eq!(previews[&sha256_hex(&big)].0.preview.map(|p| p.width), Some(2048));
+    assert_eq!(client.original(Folder::Archive, "2024/Summer/IMG 1+2 é.jpg", None).unwrap(), (big.clone(), big.len() as u64));
+    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(10..20)).unwrap(), (clip[10..20].to_vec(), 5000));
+    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(4990..6000)).unwrap(), (clip[4990..].to_vec(), 5000));
+    assert_eq!(client.original(Folder::Archive, "2024/clip.mov", Some(0..0)).unwrap(), (vec![], 5000));
+    assert!(matches!(client.original(Folder::Archive, "missing.jpg", None), Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound));
+    assert_eq!(client.raw_preview(Folder::Archive, "2024/clip.mov").unwrap(), None);
+
+    // The library's own photos and its .photoflock.
+    let (_, entries) = client.listing(Folder::Library).unwrap();
+    assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["beach.jpg"]);
+    let data = client.data_listing().unwrap();
+    assert!(data.iter().any(|e| e.path == "settings/people.json"), "{data:?}");
+    assert!(!data.iter().any(|e| e.path == connect_path(HELPER)), "never the enrolment key");
+    assert_eq!(client.data("settings/people.json").unwrap().as_deref(), Some(&b"{}"[..]));
+    assert_eq!(client.data("settings/nobody.json").unwrap(), None);
+
+    // Away from home a device neither enrols nor asks for pairing keys, and keeps a token the server refuses.
+    struct Away(PinnedHttps);
+    impl Transport for Away {
+        fn send(&self, request: &flock_client::Request) -> flock_client::Result<flock_client::Response> {
+            self.0.send(request)
+        }
+        fn is_remote(&self) -> bool {
+            true
+        }
+    }
+    let away_https = PinnedHttps::new(vec![address.clone()], &running.fingerprint, std::time::Duration::from_secs(10));
+    let away = flock_client::Client::new(Box::new(Away(away_https)), DEVICE, "Sam's PC", Some("e".repeat(64)), Some(Box::new(library_key.clone())));
+    assert_eq!(away.info().unwrap_err(), ClientError::EnrolAtHome);
+    assert_eq!(away.token(), Some("e".repeat(64)));
+    assert_eq!(away.pairing_key().unwrap_err(), ClientError::EnrolAtHome);
+
+    // A device that can't read the library pairs with a code from one that can.
+    let key = client.pairing_key().unwrap();
+    let device_file = Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap();
+    let code = PairingCode { helper: HELPER.into(), name: "DiskStation".into(), connection: Connection::from_device(&device_file).unwrap(), key };
+    let code = PairingCode::parse(&code.to_text()).unwrap();
+    let phone = flock_client::Client::new(https(&code.connection.fingerprint), "PHONE-1", "Sam's PC", None, None);
+    assert_eq!(phone.info().unwrap_err(), ClientError::NoKey);
+    phone.pair(&code).unwrap();
+    assert_eq!(phone.info().unwrap().device, "PHONE-1");
+    assert!(matches!(phone.pair(&code), Err(ClientError::Refused(e)) if e.code == ErrorCode::StaleKey), "good once");
+}

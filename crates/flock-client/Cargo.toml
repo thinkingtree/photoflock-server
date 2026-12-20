@@ -1,0 +1,13 @@
+[package]
+name = "flock-client"
+description = "A device's end of the PhotoFlock server's API: enrolment, listings, thumbnails, previews and originals."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flock-format.workspace = true
+flock-protocol.workspace = true
+rustls.workspace = true

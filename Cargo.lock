@@ -682,6 +682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flock-client"
+version = "0.12.1"
+dependencies = [
+ "flock-format",
+ "flock-protocol",
+ "rustls",
+]
+
+[[package]]
 name = "flock-dropbox"
 version = "0.12.1"
 dependencies = [
@@ -2434,6 +2443,7 @@ dependencies = [
 name = "photoflock-server"
 version = "0.12.1"
 dependencies = [
+ "flock-client",
  "flock-dropbox",
  "flock-format",
  "flock-media",

@@ -59,6 +59,10 @@ Shared addresses (100.64.0.0/10) are also carrier-grade NAT space: on an ISP tha
 other inside it, a port forwarded on a router whose own address is in that range can be reached from a neighbour's
 100.x address, which the helper takes for home. Don't forward the API port on such a connection.
 
+A device's end of all this (enrolling, enrolling again when its token is refused at home, reading the key again when
+it's stale, and the requests below over HTTPS pinned to the certificate) is the `flock-client` crate, which a reader
+on any system can use as it is.
+
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same
 code on both sides, and the app hands `connect.json` over as it is.
