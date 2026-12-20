@@ -47,8 +47,9 @@ note the difference.
 
 ## Reference code and test files
 
-- `crates/flock-format` reads and writes the formats the helper uses, with no I/O: manifests, envelopes, leases,
-  digest lists, row shards, dates, hashes and PhotoFlock's JSON spelling.
+- `crates/flock-format` reads and writes the format's files, with no I/O: manifests, envelopes, leases,
+  digest lists, row shards, image prints, float16 and int8 vectors, dates, hashes (OneDrive's QuickXorHash included)
+  and PhotoFlock's JSON spelling.
 - `crates/flock-store` holds the writing rules (write-then-rename, manifests, leases).
 - `crates/flock-media` holds the rules for making a row from a photo's bytes.
 - `conformance/format/golden/` holds files the Mac app wrote from the values in `conformance/format/inputs/`.

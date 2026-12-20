@@ -12,6 +12,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 fancy-regex.workspace = true
 flate2.workspace = true
+half.workspace = true
 libz-sys.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
