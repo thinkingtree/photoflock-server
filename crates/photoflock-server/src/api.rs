@@ -541,7 +541,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
             Ok(Served { folder, root: root.to_path_buf(), catalog: std::sync::Mutex::new(catalog) })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let library_data = roots.get(Folder::Library).map(|_| config.library.clone());
+    let library_data = config.served_library_data();
     let thumbnails = match &helper.thumbnails {
         Some(t) => t.clone(),
         None => Arc::new(crate::thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?),

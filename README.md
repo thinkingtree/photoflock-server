@@ -376,8 +376,8 @@ port on the LAN.
 ## Connecting the apps
 
 The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), read-only: the Archive, and the
-library's own photos with its `.photoflock` when the library is a folder on this machine's disks (not in Dropbox, which
-the apps read themselves). For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
+library's own photos with its `.photoflock` when this machine has them (the library's folder, or a library in
+Dropbox's mirror), so a device that can't reach the library's storage reads it all here. For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
 are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.md) explains the design.
 
 - **Finding it.** The helper's device file records `helper.connection`: the addresses apps reach it at

@@ -447,11 +447,20 @@ impl Config {
     }
 
     /// The folders the API serves and passes make thumbnails and previews for: the Archive, and the library's own
-    /// photos when the library is a folder on disk. A library in Dropbox is read from Dropbox, so its mirror isn't
-    /// served.
+    /// photos, from the folder on disk or, for a library in Dropbox, its mirror here. A device that can't reach the
+    /// library's storage reads it all through the helper.
     pub fn served(&self) -> crate::photos::Roots {
-        let library = self.library_photos.clone().filter(|_| !self.uses_dropbox());
-        crate::photos::Roots::new([(flock_protocol::Folder::Archive, self.photos.clone()), (flock_protocol::Folder::Library, library)])
+        crate::photos::Roots::new([
+            (flock_protocol::Folder::Archive, self.photos.clone()),
+            (flock_protocol::Folder::Library, self.library_photos.clone()),
+        ])
+    }
+
+    /// The library's `.photoflock` the API serves beside its photos: the library's own, or the mirror's copy of it for
+    /// a library in Dropbox (the helper writes through Dropbox's API, so the mirror catches up with its writes too).
+    pub fn served_library_data(&self) -> Option<PathBuf> {
+        let photos = self.library_photos.as_ref()?;
+        Some(if self.uses_dropbox() { photos.join(flock_format::library::SHARED_FOLDER) } else { self.library.clone() })
     }
 
     /// Whether the library is read and written through Dropbox's API (`Auto` counts as Dropbox until resolved).

@@ -618,6 +618,9 @@ fn the_librarys_photos_are_indexed_from_a_mirror_with_the_cloud_listing_as_the_t
     config.dropbox_endpoints = dropbox.endpoints.clone();
     let mut helper = Helper::open(config.clone()).unwrap();
     assert_eq!(helper.config.library_photos.as_deref(), Some(mirror.as_path()), "the folder beside the library's .photoflock");
+    // Served as the mirror holds it, with the mirror's .photoflock: a device that can't reach Dropbox reads it here.
+    assert_eq!(helper.config.served().get(flock_protocol::Folder::Library), Some(mirror.as_path()));
+    assert_eq!(helper.config.served_library_data(), Some(mirror.join(".photoflock")));
     let link = helper.link.clone().expect("the library is in Dropbox");
     let url = link.begin().unwrap();
     dropbox.allow(&url, "PASTED");
