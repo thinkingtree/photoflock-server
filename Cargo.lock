@@ -749,7 +749,9 @@ dependencies = [
 name = "flock-reader"
 version = "0.12.1"
 dependencies = [
+ "flock-client",
  "flock-format",
+ "flock-protocol",
  "flock-store",
 ]
 
@@ -2451,6 +2453,7 @@ dependencies = [
  "flock-format",
  "flock-media",
  "flock-protocol",
+ "flock-reader",
  "flock-remote",
  "flock-store",
  "getrandom 0.3.4",

@@ -10,3 +10,9 @@ publish.workspace = true
 [dependencies]
 flock-format.workspace = true
 flock-store.workspace = true
+flock-client = { workspace = true, optional = true }
+flock-protocol = { workspace = true, optional = true }
+
+[features]
+# ServerSource: a library read through a PhotoFlock server (flock-client), as a device that can't open its folder does.
+server = ["dep:flock-client", "dep:flock-protocol"]

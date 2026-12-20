@@ -170,11 +170,7 @@ impl DropboxStore {
     }
 }
 
-/// Whether a path relative to a folder is hidden (a dot name, or inside a dot folder: a sync client's own files, the
-/// store's temporary files). Neither a listing nor a watch counts these.
-pub fn is_hidden(relative: &str) -> bool {
-    relative.split('/').any(|c| c.starts_with('.'))
-}
+pub use flock_store::paths::is_hidden;
 
 impl Store for DropboxStore {
     fn data(&self, path: &str) -> Result<Option<Vec<u8>>> {

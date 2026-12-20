@@ -4,17 +4,22 @@
 //! A [`Source`] is where the library is: its `.photoflock` folder, read through a store that refuses every change,
 //! and the photos beside it. [`Library`] reads what the devices record (the library's ID, its Archives), an
 //! [`IndexCache`] keeps a local copy of a browse index current by fetching only the months that changed, and
-//! [`matching`] pairs listed files with index rows.
+//! [`matching`] pairs listed files with index rows. With the `server` feature, `ServerSource` reads a library through a
+//! PhotoFlock server.
 
 pub mod folder;
 pub mod index_cache;
 pub mod library;
 pub mod matching;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod source;
 
 pub use folder::FolderSource;
 pub use index_cache::{IndexCache, Synced};
 pub use library::{archives, Archive, Library};
+#[cfg(feature = "server")]
+pub use server::ServerSource;
 pub use source::{ListedFile, Listing, ListingHash, Source};
 
 use flock_format::browse_index::NotAnIndex;

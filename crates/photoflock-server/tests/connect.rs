@@ -807,6 +807,77 @@ fn a_library_on_the_servers_own_disks_is_served_with_its_photoflock() {
     assert_eq!(code(&enrol(&client, &paired.connect_key(), phone)), ErrorCode::StaleKey, "used once");
 }
 
+/// `flock-reader`'s `ServerSource`: a library read through the server as a device that can't open its folder reads it,
+/// the same `.photoflock` files and photos a `FolderSource` on the folder gives, and nothing written.
+#[test]
+fn a_library_read_through_the_server_reads_as_its_folder_does() {
+    use flock_reader::{FolderSource, ListingHash, ServerSource, Source};
+    let temp = temp("server-source");
+    let library = temp.0.join("library");
+    std::fs::create_dir_all(library.join("2023/Summer")).unwrap();
+    std::fs::create_dir_all(library.join("2023s")).unwrap();
+    let (beach, pier, other) = (jpeg(900, 600), jpeg(600, 900), jpeg(640, 480));
+    std::fs::write(library.join("2023/beach.jpg"), &beach).unwrap();
+    std::fs::write(library.join("2023/Summer/pier.jpg"), &pier).unwrap();
+    std::fs::write(library.join("2023s/other.jpg"), &other).unwrap();
+    std::fs::create_dir_all(library.join(".photoflock/settings")).unwrap();
+    std::fs::write(library.join(".photoflock/settings/people.json"), b"{}").unwrap();
+    std::fs::write(library.join(".photoflock/.tmp-xyz.photoflock-tmp"), b"half written").unwrap();
+    let mut config = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    config.photos = None;
+    config.library_photos_setting = LibraryPhotos::At(library.clone());
+    let mut helper = Helper::open(config).unwrap();
+    helper.pass().unwrap();
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let https = Arc::new(flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, std::time::Duration::from_secs(10)));
+    let store = helper.store.clone();
+    let key = Arc::new(move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
+    let client = Arc::new(flock_client::Client::new(https, DEVICE, "Sam's PC", None, Some(key)));
+    let server = ServerSource::new(client);
+    let folder = FolderSource::open(&library).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+
+    // The .photoflock files: those the folder holds, but the enrolment key and hidden files.
+    let (through_server, on_disk) = (server.store(), folder.store());
+    assert_eq!(through_server.data("settings/people.json").unwrap().as_deref(), Some(&b"{}"[..]));
+    assert_eq!(through_server.data("settings/nothing.json").unwrap(), None);
+    assert_eq!(through_server.files("settings").unwrap(), on_disk.files("settings").unwrap());
+    // `helpers/` holds only the enrolment key here, so it isn't served at all.
+    assert_eq!(through_server.names("").unwrap(), on_disk.names("").unwrap().into_iter().filter(|n| n != "helpers").collect::<Vec<_>>());
+    let device = format!("devices/{HELPER}.json");
+    assert_eq!(through_server.data(&device).unwrap(), on_disk.data(&device).unwrap());
+    assert!(through_server.changed_at(&device).unwrap().is_some());
+    assert_eq!(through_server.changed_at("devices/nothing.json").unwrap(), None);
+    assert!(through_server.data(&connect_path(HELPER)).unwrap().is_none(), "the enrolment key stays on the server");
+    assert!(through_server.files("").unwrap().iter().all(|p| !p.contains(".tmp") && !p.contains("connect.json")));
+    assert!(matches!(through_server.write("settings/people.json", b"[]"), Err(flock_store::StoreError::NotWritable(_))));
+    assert!(through_server.data("../2023/beach.jpg").is_err());
+    // A file new on the server shows up once the source lists again.
+    std::fs::write(library.join(".photoflock/settings/places.json"), b"[]").unwrap();
+    assert!(!through_server.files("settings").unwrap().contains(&"places.json".to_string()));
+    server.refresh().unwrap();
+    assert!(through_server.files("settings").unwrap().contains(&"places.json".to_string()));
+
+    // The photos: the folder's, each with its content's SHA-256; a folder lists what's under it, not its namesakes.
+    let listed = server.list("", &never);
+    assert!(listed.complete && listed.problems.is_empty(), "{:?}", listed.problems);
+    let paths = |listing: &flock_reader::Listing| listing.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&listed), paths(&folder.list("", &never)));
+    assert_eq!(paths(&server.list("2023", &never)), vec!["2023/Summer/pier.jpg", "2023/beach.jpg"]);
+    assert_eq!(paths(&server.list("/2023/Summer/", &never)), vec!["2023/Summer/pier.jpg"]);
+    assert!(server.list("1999", &never).files.is_empty());
+    let beach_listed = listed.files.iter().find(|f| f.path == "2023/beach.jpg").unwrap();
+    assert_eq!(beach_listed.content_hash.as_deref(), Some(sha256_hex(&beach).as_str()));
+    assert_eq!(beach_listed.size, beach.len() as i64);
+    assert_eq!(server.listing_hash(), Some(ListingHash::Sha256));
+
+    // Reads by range, as the folder reads them; nothing for a photo that isn't there; an error for a path leaving it.
+    assert_eq!(server.read("2023/beach.jpg", 0, 64).unwrap(), folder.read("2023/beach.jpg", 0, 64).unwrap());
+    assert_eq!(server.read("2023/beach.jpg", 100, 1 << 20).unwrap().unwrap(), beach[100..]);
+    assert_eq!(server.read("2023/missing.jpg", 0, 64).unwrap(), None);
+    assert!(server.read("../outside.jpg", 0, 64).is_err());
+}
+
 /// Thumbnails for the Archive and the library together: a photo in both is made once, and a complete pass over both
 /// forgets none of either's.
 #[test]
