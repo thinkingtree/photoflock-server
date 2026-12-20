@@ -65,7 +65,8 @@ As Microsoft defines it, written in lowercase hex rather than the base64 Microso
 | `abc` | `6110c31800000000000000000300000000000000` |
 | 1,000 bytes, `i % 251` | `29ba617290a89576f5ff75a6f79d2f533797d5eb` |
 
-These were checked against the Mac app's implementation. The helper doesn't compute it.
+These were checked against the Mac app's implementation. `flock-format`'s `QuickXorHasher` computes it; the helper
+doesn't record it.
 
 ### Which cloud hash a file carries
 

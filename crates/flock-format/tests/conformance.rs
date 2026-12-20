@@ -7,10 +7,11 @@ use flock_format::browse_index::{self, Row};
 use flock_format::dates::{self, CaptureDateFields, DateFallback, Zone};
 use flock_format::digest_list::{self, DigestRecord};
 use flock_format::envelope::Envelope;
-use flock_format::hashes::{digest, hex, stable_hash, ContentHasher};
+use flock_format::hashes::{digest, hex, stable_hash, ContentHasher, QuickXorHasher};
 use flock_format::json::Json;
 use flock_format::lease::Lease;
 use flock_format::manifest::Manifest;
+use flock_format::prints::{self, Encoding};
 use flock_format::{compression, paths, time};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -143,6 +144,11 @@ fn hashes_match_swift() {
         let hashes = hasher.finalize();
         assert_eq!(hex(&hashes.sha256), item.get("sha256").unwrap().as_str().unwrap());
         assert_eq!(hex(&hashes.dropbox), item.get("dropbox").unwrap().as_str().unwrap(), "dropbox hash of {length} bytes");
+        let mut quick_xor = QuickXorHasher::new();
+        for piece in data.chunks(1_000_003) {
+            quick_xor.update(piece);
+        }
+        assert_eq!(hex(&quick_xor.finalize()), item.get("oneDrive").unwrap().as_str().unwrap(), "OneDrive hash of {length} bytes");
     }
 }
 
@@ -371,4 +377,42 @@ fn a_file_number_is_tag_two() {
     assert!(body.ends_with(&tail), "{body:?}");
     assert_eq!(body[body.len() - tail.len() - 1], tail.len() as u8, "the extension area's length");
     assert_eq!(digest_list::decode(&digest_list::encode(std::slice::from_ref(&record))).unwrap(), vec![record]);
+}
+
+/// The vectors a golden prints file decodes to, as Swift read them back.
+fn swift_decoded(encoding: Encoding) -> BTreeMap<String, Vec<f32>> {
+    let decoded = golden_json("prints/decoded.json");
+    let object = decoded.get(encoding.as_str()).unwrap().as_object().unwrap();
+    object.iter().map(|(path, values)| (path.clone(), values.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect())).collect()
+}
+
+fn input_prints() -> BTreeMap<String, Vec<f32>> {
+    let input = input("prints.json");
+    let object = input.get("prints").unwrap().as_object().unwrap();
+    object.iter().map(|(path, values)| (path.clone(), values.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect())).collect()
+}
+
+/// The large prints, from the formula the app's conformance tests use for this golden.
+fn large_prints() -> BTreeMap<String, Vec<f32>> {
+    (0..300)
+        .map(|i: i64| {
+            let path = format!("Archive/{}/IMG_{:05}.HEIC", 2000 + i % 25, i);
+            (path, (0..512).map(|j: i64| ((i * 31 + j * 17) % 255 - 127) as f32 / 128.0).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn prints_match_swift() {
+    for encoding in Encoding::ALL {
+        let name = encoding.as_str();
+        let swift = golden(&format!("prints/{name}.prints"));
+        let read = prints::decode(&swift).unwrap();
+        assert_eq!((read.encoding, read.width), (encoding, 6));
+        assert_eq!(read.prints, swift_decoded(encoding), "{name}: the vectors Swift reads back");
+        assert_eq!(prints::encode(&input_prints(), encoding).unwrap(), swift, "{name}: the bytes Swift writes");
+        let large = golden(&format!("prints/large-{name}.prints"));
+        assert_eq!(prints::encode(&large_prints(), encoding).unwrap(), large, "large {name}");
+        assert_eq!(prints::decode(&large).unwrap().prints.len(), 300);
+    }
 }

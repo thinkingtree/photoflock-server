@@ -18,7 +18,9 @@ pub mod library;
 pub mod manifest;
 pub mod media_kind;
 pub mod paths;
+pub mod prints;
 pub mod time;
+pub mod vectors;
 
 /// Bytes that aren't the format this crate reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

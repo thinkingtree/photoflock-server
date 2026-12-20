@@ -86,6 +86,64 @@ impl Default for DropboxContentHasher {
     }
 }
 
+/// OneDrive's `quickXorHash` (docs/format/encodings.md, "OneDrive's QuickXorHash"): byte `i` is XORed into a 160-bit
+/// register at bit `(11 × i) mod 160`, and the length, as 8 little-endian bytes, into its last 8 bytes.
+///
+/// A byte's bit position depends only on its position modulo 160 (11 × 160 is a whole number of turns), so bytes are
+/// XORed into 160 columns as they arrive and shifted into the register once, at the end.
+#[derive(Clone)]
+pub struct QuickXorHasher {
+    columns: [u8; Self::WIDTH],
+    length: u64,
+}
+
+impl QuickXorHasher {
+    pub const BYTE_COUNT: usize = 20;
+    const WIDTH: usize = 160;
+    const SHIFT: usize = 11;
+
+    pub fn new() -> Self {
+        Self { columns: [0; Self::WIDTH], length: 0 }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        let mut column = (self.length % Self::WIDTH as u64) as usize;
+        for byte in data {
+            self.columns[column] ^= byte;
+            column = if column + 1 == Self::WIDTH { 0 } else { column + 1 };
+        }
+        self.length += data.len() as u64;
+    }
+
+    pub fn finalize(&self) -> [u8; Self::BYTE_COUNT] {
+        let mut register = [0u8; Self::BYTE_COUNT];
+        for (column, byte) in self.columns.iter().enumerate().filter(|(_, byte)| **byte != 0) {
+            let bit = column * Self::SHIFT % Self::WIDTH;
+            let (index, offset) = (bit / 8, bit % 8);
+            register[index] ^= byte << offset;
+            if offset > 0 {
+                register[(index + 1) % Self::BYTE_COUNT] ^= byte >> (8 - offset);
+            }
+        }
+        for (i, byte) in self.length.to_le_bytes().iter().enumerate() {
+            register[Self::BYTE_COUNT - 8 + i] ^= byte;
+        }
+        register
+    }
+
+    pub fn of(data: &[u8]) -> [u8; Self::BYTE_COUNT] {
+        let mut hasher = Self::new();
+        hasher.update(data);
+        hasher.finalize()
+    }
+}
+
+impl Default for QuickXorHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// SHA-256 and Dropbox's content hash of the same bytes, in one pass.
 #[derive(Clone, Default)]
 pub struct ContentHasher {
@@ -122,6 +180,25 @@ impl ContentHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_xor_matches_the_spec_examples() {
+        let thousand: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
+        for (data, expected) in [
+            (&b""[..], "0000000000000000000000000000000000000000"),
+            (b"a", "6100000000000000000000000100000000000000"),
+            (b"abc", "6110c31800000000000000000300000000000000"),
+            (&thousand, "29ba617290a89576f5ff75a6f79d2f533797d5eb"),
+        ] {
+            assert_eq!(hex(&QuickXorHasher::of(data)), expected);
+        }
+        // Fed in pieces that straddle the 160 columns, it's the same hash.
+        let mut hasher = QuickXorHasher::new();
+        for piece in thousand.chunks(157) {
+            hasher.update(piece);
+        }
+        assert_eq!(hex(&hasher.finalize()), "29ba617290a89576f5ff75a6f79d2f533797d5eb");
+    }
 
     #[test]
     fn empty_file_hashes() {

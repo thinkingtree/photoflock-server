@@ -193,7 +193,8 @@ bytes    the vector
 ```
 
 The vector is `4 + width` bytes for int8 (a float32 scale, then one signed byte per value) and `2 × width` bytes for
-float16. Both are described in [encodings](encodings.md#vectors). Every vector in a file has the header's width. The
+float16. Both are described in [encodings](encodings.md#vectors). Every vector in a file has the header's width,
+and every value is finite. The
 Mac app writes int8, with today's model at width 512.
 
 A format byte above 1 means a newer app wrote the file: don't read it. An unknown encoding byte, or a record cut short,
