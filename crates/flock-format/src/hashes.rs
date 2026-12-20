@@ -179,6 +179,8 @@ impl ContentHasher {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn quick_xor_matches_the_spec_examples() {
         let thousand: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
@@ -197,8 +199,6 @@ mod tests {
         }
         assert_eq!(hex(&hasher.finalize()), "29ba617290a89576f5ff75a6f79d2f533797d5eb");
     }
-
-    use super::*;
 
     #[test]
     fn empty_file_hashes() {

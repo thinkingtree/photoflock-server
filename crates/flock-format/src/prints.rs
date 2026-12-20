@@ -1,7 +1,7 @@
 //! A month's image prints (`PFBP`, docs/format/browse-index.md, "Prints"): the vectors text search compares, keyed by
 //! the rows' paths.
 
-use crate::{compression, paths, vectors, FormatError};
+use crate::{compression, vectors, FormatError};
 use std::collections::BTreeMap;
 
 pub const MAGIC: &[u8; 4] = b"PFBP";
@@ -72,17 +72,21 @@ pub struct Prints {
     pub prints: BTreeMap<String, Vec<f32>>,
 }
 
-/// The file's bytes. Every vector must have the same width, at most 65,535 values, and no path may be longer than
-/// 65,535 bytes.
+/// The file's bytes. Every vector must have the same width, at most 65,535 values, all finite, and no path may be
+/// longer than 65,535 bytes. With no prints the width is 0, as the apps write it.
+///
+/// Records go in the map's order, which is `paths::path_order` (UTF-8 bytes). The apps sort in canonical order, so for
+/// decomposed names the bytes, and so a content-named file's name, may differ from theirs; readers don't depend on it.
 pub fn encode(prints: &BTreeMap<String, Vec<f32>>, encoding: Encoding) -> Result<Vec<u8>, FormatError> {
     let width = prints.values().next().map_or(0, Vec::len);
     if width > u16::MAX as usize || prints.values().any(|vector| vector.len() != width) {
         return Err(FormatError::Malformed("prints width"));
     }
-    let mut sorted: Vec<(&String, &Vec<f32>)> = prints.iter().collect();
-    sorted.sort_by(|a, b| paths::path_order(a.0, b.0));
+    if prints.values().flatten().any(|value| !value.is_finite()) {
+        return Err(FormatError::Malformed("prints value"));
+    }
     let mut body = Vec::new();
-    for (path, vector) in sorted {
+    for (path, vector) in prints {
         let length = u16::try_from(path.len()).map_err(|_| FormatError::Malformed("prints path"))?;
         body.extend(length.to_le_bytes());
         body.extend(path.as_bytes());
@@ -97,7 +101,8 @@ pub fn encode(prints: &BTreeMap<String, Vec<f32>>, encoding: Encoding) -> Result
 }
 
 /// Reads a prints file. A format above 1 is a newer app's and is not read; an unknown encoding or a record cut short
-/// makes the file malformed.
+/// makes the file malformed. Paths are read as UTF-8, an invalid sequence as U+FFFD; of two records with one path the
+/// later wins, as in the apps.
 pub fn decode(data: &[u8]) -> Result<Prints, FormatError> {
     if data.len() < HEADER || &data[..4] != MAGIC {
         return Err(FormatError::Malformed("prints header"));
@@ -112,14 +117,14 @@ pub fn decode(data: &[u8]) -> Result<Prints, FormatError> {
     let mut prints = BTreeMap::new();
     let mut offset = 0;
     while offset < body.len() {
-        let cut = FormatError::Malformed("prints record");
-        let length = u16::from_le_bytes(body.get(offset..offset + 2).ok_or(cut.clone())?.try_into().unwrap()) as usize;
+        let cut = || FormatError::Malformed("prints record");
+        let length = u16::from_le_bytes(body.get(offset..offset + 2).ok_or_else(cut)?.try_into().unwrap()) as usize;
         offset += 2;
-        let path = body.get(offset..offset + length).ok_or(cut.clone())?;
+        let path = body.get(offset..offset + length).ok_or_else(cut)?;
         offset += length;
-        let bytes = body.get(offset..offset + size).ok_or(cut.clone())?;
+        let bytes = body.get(offset..offset + size).ok_or_else(cut)?;
         offset += size;
-        let vector = encoding.decode(bytes, width).ok_or(cut)?;
+        let vector = encoding.decode(bytes, width).ok_or_else(cut)?;
         prints.insert(String::from_utf8_lossy(path).into_owned(), vector);
     }
     Ok(Prints { encoding, width, prints })
@@ -160,5 +165,38 @@ mod tests {
         assert_eq!(decode(&short), Err(FormatError::Malformed("prints record")));
         let uneven = BTreeMap::from([("a".to_string(), vec![1.0]), ("b".to_string(), vec![1.0, 2.0])]);
         assert_eq!(encode(&uneven, Encoding::Float16), Err(FormatError::Malformed("prints width")));
+        for bad in [f32::NAN, f32::INFINITY] {
+            let prints = BTreeMap::from([("a".to_string(), vec![1.0, bad])]);
+            assert_eq!(encode(&prints, Encoding::Int8), Err(FormatError::Malformed("prints value")));
+        }
+        assert_eq!(decode(b"PFBP\x01\x01\x02\x00"), Err(FormatError::Malformed("prints body")));
+    }
+
+    /// A file of float16 records with width 2, from a body written by hand.
+    fn file(body: &[u8]) -> Vec<u8> {
+        let mut data = MAGIC.to_vec();
+        data.extend([1, 2, 2, 0]);
+        data.extend(compression::deflate(body));
+        data
+    }
+
+    #[test]
+    fn reads_odd_files_as_the_apps_do() {
+        // No prints: width 0, no records.
+        let empty = encode(&BTreeMap::new(), Encoding::Int8).unwrap();
+        assert_eq!(&empty[..8], b"PFBP\x01\x01\x00\x00");
+        assert_eq!(decode(&empty).unwrap().prints.len(), 0);
+        // Width 0: records that are only paths.
+        let paths_only = BTreeMap::from([("a".to_string(), vec![]), ("b".to_string(), vec![])]);
+        assert_eq!(decode(&encode(&paths_only, Encoding::Float16).unwrap()).unwrap().prints, paths_only);
+        // A path cut short.
+        assert_eq!(decode(&file(&[5, 0, b'a', b'b'])), Err(FormatError::Malformed("prints record")));
+        // Invalid UTF-8 reads as U+FFFD; the later of two records with one path wins.
+        let one = [0x00, 0x3c, 0x00, 0x3c];
+        let two = [0x00, 0x40, 0x00, 0x40];
+        let body: Vec<u8> = [&[1, 0, 0xff][..], &one, &[1, 0, b'x'], &one, &[1, 0, b'x'], &two].concat();
+        let read = decode(&file(&body)).unwrap().prints;
+        assert_eq!(read["\u{fffd}"], [1.0, 1.0]);
+        assert_eq!(read["x"], [2.0, 2.0]);
     }
 }

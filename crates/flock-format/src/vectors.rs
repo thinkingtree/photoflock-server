@@ -51,6 +51,9 @@ mod tests {
         assert_eq!(decode_f16(&[0x00, 0x3c, 0x00, 0xbc]), Some(vec![1.0, -1.0]));
         assert_eq!(decode_f16(&[0x00]), None);
         assert_eq!(encode_f16(&[1e6]), f16::INFINITY.to_le_bytes());
+        // Narrowing rounds to nearest, ties to even: 1 + 2^-11 is halfway between 1 and the next float16, and goes to 1.
+        assert_eq!(encode_f16(&[1.0 + 2f32.powi(-11)]), [0x00, 0x3c]);
+        assert_eq!(encode_f16(&[1.0 + 3.0 * 2f32.powi(-11)]), [0x02, 0x3c]);
     }
 
     #[test]

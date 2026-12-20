@@ -392,7 +392,7 @@ fn input_prints() -> BTreeMap<String, Vec<f32>> {
     object.iter().map(|(path, values)| (path.clone(), values.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect())).collect()
 }
 
-/// The large prints Swift encodes from the same formula (`largePrints` in the app's conformance tests).
+/// The large prints, from the formula the app's conformance tests use for this golden.
 fn large_prints() -> BTreeMap<String, Vec<f32>> {
     (0..300)
         .map(|i: i64| {
