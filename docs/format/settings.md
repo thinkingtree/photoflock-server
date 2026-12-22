@@ -195,10 +195,14 @@ Kinds `photoBook` and `photoCard`.
   `photoTurn.<photo>`, `manualCrop.<photo>` and `caption.<photo>`; panels are `front`, `insideLeft`, `insideRight` and
   `back`.
 - `photoTurn.<photo>` is how far the photo is turned in that book or card alone: 1, 2 or 3 quarter turns clockwise from
-  upright, and absent when it isn't. Its `sourceCrop` is in the upright photo, before the turn; a reframe, and a
-  frame's crop in a spread, is in the photo as cropped and turned, with that turn beside it as `turns` (absent for none);
-  where it isn't the photo's turn now, readers use a crop of their own. `cover.turn.<photo>` (0 to 3) is the book
-  cover's own turn; without it the photo is turned there as on the pages.
+  upright; absent or null when it isn't turned. `cover.turn.<photo>` (0 to 3) is the book cover's own turn; absent or
+  null, the photo is turned there as on the pages.
+- A photo's `sourceCrop` is in the upright photo, before the turn. Two crops are in the photo as cropped by that and
+  then turned: a reframe (the part a person chose to show in a frame: a card's `manualCrop.<photo>`, and `reframe` in a
+  book's spreads, cover and `placement`), and the `crop` of a photo's `frame` in a spread. Each has the turn it was made
+  in beside it as `turns`, absent for none. Where that isn't the photo's turn now (on the cover, its turn there),
+  readers don't use the crop: a spread's reframe gives way to its frame's `crop`, and any other to a crop of the
+  reader's own.
 - Fields whose key starts `local.` are a Mac's own notes about the file, and do reach it. Readers should ignore
   them; a copy of a book or card leaves them behind.
 
