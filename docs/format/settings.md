@@ -189,10 +189,15 @@ Kinds `photoBook` and `photoCard`.
   `keptAfterRemoval` (bool), `placement` (object).
 - Book field keys include `title`, `layoutRequirement`, `usePhotoCaptions`, `useEventNames`, `includeEventDates`,
   `settings.<name>`, `groupTitle.<group>`, `eventOrder.<…>`, `spread.<spread id>`, `photoGroup.<group>`,
-  `sourceCrop.<photo>` and `cover.<part>`.
+  `sourceCrop.<photo>`, `photoTurn.<photo>`, `cover.<part>` and `cover.turn.<photo>`.
 - Card entries' state key: `included` (bool). Card field keys include `title`, `settings`, `panelPhotos.<panel>`,
   `panelTexts.<panel>`, `panelFrames.<panel>`, `panelTextFrames.<panel>`, `sourceCrop.<photo>`,
-  `manualCrop.<photo>` and `caption.<photo>`; panels are `front`, `insideLeft`, `insideRight` and `back`.
+  `photoTurn.<photo>`, `manualCrop.<photo>` and `caption.<photo>`; panels are `front`, `insideLeft`, `insideRight` and
+  `back`.
+- `photoTurn.<photo>` is how far the photo is turned in that book or card alone: 1, 2 or 3 quarter turns clockwise from
+  upright, and absent when it isn't. Its `sourceCrop` is in the upright photo, before the turn; a reframe is in the photo
+  as cropped and turned. `cover.turn.<photo>` (0 to 3) is the book cover's own turn; without it the photo is turned there
+  as on the pages.
 - Fields whose key starts `local.` are a Mac's own notes about the file, and do reach it. Readers should ignore
   them; a copy of a book or card leaves them behind.
 
