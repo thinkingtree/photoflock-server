@@ -35,6 +35,7 @@ inside it. Paths below are relative to `.photoflock/`.
     manifest.json
     NNNNNN.pack                     scan result packs (SQLite)
     digests/<list-id>/NN-<hash16>.digests   digest list shards
+  index/settings-lease.json         settings lease, only while a Mac saves settings   envelope, kind lease
   index/<id>/                       a Mac's browse index of a root (manifested)
     manifest.json
     lease.json
@@ -63,6 +64,7 @@ lowercase hex digits of the SHA-256 of the file's own bytes. Each is described o
 | `activity/`, `batches/`, `lease.json` | Macs | Macs |
 | `helpers/<id>/` | that helper only | Macs, phones |
 | `facts/<id>/` | that device only | Macs |
+| `index/settings-lease.json` | Macs, one at a time | Macs |
 | `index/<id>/` | one Mac at a time, under its lease | phones |
 | `index/<id>.base/`, `index/folder-*.base/` | helpers, one at a time, under the lease | phones |
 | `trash/` | Macs | Macs |
@@ -81,13 +83,14 @@ leaves `.photoflock` untouched and keeps its snapshots, print files and print or
 There are four kinds of file, each with its own rules:
 
 - **Settings files** (`*.json` at the top level or one folder down): an [envelope](envelopes.md) around a JSON value.
-  Several devices may rewrite the same file. They merge field by field.
+  Several devices may rewrite the same file. They merge field by field, and Macs take turns writing
+  most of them, under the [settings lease](writing.md#the-settings-lease).
 - **Manifested folders** (`facts/<id>/`, `index/<id>/`, `index/<id>.base/`): one writer each. A `manifest.json`
   lists every file the folder holds, with its size and SHA-256, and is saved after them. Readers read only what a
   manifest lists. See [writing](writing.md).
 - **Write-once content files** (`*.print/`, `snapshots/`, `project-covers/`): binary files named by their content
   or their subject, written once.
-- **Leases** (`lease.json`): a short-lived claim that one device is writing. See [writing](writing.md#writer-leases).
+- **Leases** (`lease.json`, `index/settings-lease.json`): a short-lived claim that one device is writing. See [writing](writing.md#writer-leases).
 
 ## Names a reader skips
 
