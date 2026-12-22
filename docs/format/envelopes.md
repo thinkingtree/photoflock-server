@@ -112,13 +112,26 @@ ways:
 - Lists that are really sets merge as sets, by a key: template `rules` by `id`, `companionFolders` by name (trimmed,
   NFC, case-insensitive), face `decisions` by photo and box, category example lists by root, path and SHA-256.
 - A field changed on both sides goes to the newer edit: the Mac's local change time against the file's `modifiedAt`.
-- An edit beats a delete.
+- An item deleted on one Mac and edited on another is kept if the edit is in the library when the deleting Mac saves. If the
+  file was already deleted, the item goes on the other Mac too, which offers the person its version back.
 
 Records in `metadata/`, `boxes/`, `books/` and `cards/` merge entry by entry instead, by each entry's `changedAt`.
 See [settings](settings.md#photo-records).
 
 A tool that only reads needs none of this. A tool that writes settings should change only the fields it means to,
 keep the rest, and bump `revision`.
+
+### Missing files
+
+A file that is missing from a listing isn't always deleted: a sync client can carry a save as a delete and an add, and a
+network folder can be listed without a file that is being replaced at that moment. For a settings file it has seen before,
+the Mac app takes the item for deleted only when
+
+- `trash/` holds its entry (below) at the revision the Mac last saw or a later one, or
+- it can't be opened by name either, and is still missing at least 20 seconds after the Mac first missed it.
+
+Until then the Mac keeps what it has. Files in `boxes/`, `searches/`, `books/` and `cards/` always wait out the 20 seconds. A
+tool should be as careful.
 
 ## Conflicted copies
 

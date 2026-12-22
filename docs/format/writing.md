@@ -130,6 +130,10 @@ device's live lease may hold.
 | `index/<id>/lease.json` | A Mac's browse index | `browseIndex` |
 | `index/<id>.base/lease.json`, `index/folder-<hash16>.base/lease.json` | A base layer | `browseIndex` |
 | `lease.json` at the top | Library-wide restructuring by a Mac | `tidy`, `renameEvents` or `archiveSweep` |
+| `index/settings-lease.json` | Macs saving the settings files listed [below](#the-settings-lease) | `settings` |
+
+The settings lease has the same fields but its own rules: see [the settings lease](#the-settings-lease). What
+follows, up to there, is about the other three.
 
 A lease is an envelope of kind `lease`, `id` and `modifiedBy` the holder's device ID, `revision` 1 when taken and one
 more at each heartbeat:
@@ -183,7 +187,7 @@ is busy with other uploads or briefly paused. Both are `SharedLease.Timing` in t
    again.
 3. Create the new lease exclusively, where no file is.
 4. Read the file again. If another device's live lease is there now, it took the lease on another copy of a synced
-   folder, and it wins.
+   folder, and it wins. The Mac app also starts again if the file is missing or holds anything but the bytes it wrote.
 
 **Renewing**: while the file still holds your `device` and `startedAt`, write a new `heartbeatAt` and one more
 `revision`, only over the bytes you just read. If it holds anything else, you lost the lease: stop writing. If it
@@ -197,4 +201,73 @@ A Mac holds a browse index lease the whole time it can publish, and gives it bac
 unused). The helper takes a base layer's lease for one write and gives it back after. On a synced folder a lease is
 best effort: two devices on two copies can both take one before either copy syncs, and step 4 settles it once it has.
 
-The rules are in `flock_store::lease` (`LeaseFile`, `LeaseHolder`) and the value in `flock_format::lease`.
+### The settings lease
+
+A Mac that saves settings rereads a file and then replaces it. `index/settings-lease.json` keeps another Mac from writing
+in between. One lease covers every file it guards:
+
+- `library.json`, `collection.json`, `templates.json`;
+- `categories/`, `places/`, `people/`, `faces/` and `devices/`, for a Mac's writes there: moving a deleted item or a
+  merged conflicted copy to `trash/` included.
+
+It doesn't cover `metadata/`, `boxes/`, `searches/`, `books/`, `cards/` or anything else. A helper doesn't take it: of the
+files above it writes only its own device file, which no other device rewrites.
+
+It is an envelope of kind `lease` with the value keys above, except that:
+
+- the envelope's `id` is a new random UUID each time the lease is taken, so no two leases have the same bytes;
+- `revision` stays 1, and `heartbeatAt` stays equal to `startedAt`: it is never renewed;
+- `staleAfter` is 120, but the dates and `staleAfter` are for people. **Nobody judges this lease by them**, so devices
+  whose clocks differ still agree. Every device measures time on its own clock, one that keeps running while it sleeps.
+
+**Taking**:
+
+1. Note the time, then create the file exclusively, where no file is.
+2. Read it back. The lease is yours only if the file holds exactly the bytes you wrote.
+   If it doesn't, look again as in step 3.
+3. If a file is there, it is held. Look again every quarter of a second or so, and give up for now after about 8 seconds.
+4. Remember the bytes you found and when you first saw them, also between tries. Once the same bytes have stayed there for
+   **120 seconds**, their holder is gone: move the file aside by renaming it, read what you moved, and put it back (create
+   exclusively) if it isn't what you watched. Otherwise go on from step 1, then wait a second before the first write,
+   in case another device was taking over at the same moment.
+
+A file that is there but can't be read is held, and is never taken over.
+
+**Writing**: a holder may write for **30 seconds** from the time noted in step 1. For each file:
+
+1. Write the new contents to a temporary file and flush it, before taking the lease where you can.
+2. Read the lease file. If it doesn't hold your bytes, you lost the lease: don't write.
+3. Read the file you are about to replace. If it isn't the version your change was merged from, don't write: merge again
+   from what is there now.
+4. If your 30 seconds are over, don't write.
+5. Rename the temporary file into place at once.
+
+A deletion makes the same checks before renaming its entry into `trash/`, and again before removing the file. If the second
+check fails and the file is still there, remove the entry you wrote: left behind, it says that the file was deleted. Longer
+work gives the lease back and takes a new one.
+
+**Releasing**: read the file. If it doesn't hold your bytes, leave it alone. Otherwise move it aside and read what you
+moved: remove it if it was yours, and put it back (create exclusively) if it wasn't.
+
+A change that couldn't be saved, because the lease was held, the time ran out or the folder couldn't be reached, stays
+pending on that device, which tries again later. Where the lease is used, a change is
+never written without it.
+
+**Readers ignore this file.** Settings can be read at any time, since each file is replaced whole.
+
+It isn't a complete guarantee:
+
+- In a folder that the Mac app recognises as synced by a cloud client, each Mac has its own copy, so a lease would exclude
+  nobody and none is taken. Each file is still reread just before it is replaced (step 3 of writing), and
+  [conflicted copies](envelopes.md#conflicted-copies) are merged.
+- Not every version of the Mac app takes it. One that doesn't rereads a file just before replacing it, so a change can
+  still be overwritten in between. The Mac that made the change merges it back at its next pass, unless the other one has
+  written the file again first.
+- A rename that a network holds up for longer than about 90 seconds can land after another device took the lease over.
+- So can a take-over that stalls for over a second between reading an abandoned lease and moving it aside, while a third
+  device takes the lease.
+
+A tool that writes any of the files it covers, other than its own device file, should take it, unless a cloud client syncs
+the folder.
+
+The rules for the other leases are in `flock_store::lease` (`LeaseFile`, `LeaseHolder`) and the value in `flock_format::lease`.
