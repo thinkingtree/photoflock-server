@@ -15,12 +15,12 @@
 | Pack parameters | `v=`, `m=`, `p=`, `f=` in `parameters` | per kind | Looks up only the parameters it wants, so others never match. |
 | Snapshot | byte 6 of `PFSNAP` | 1 | Doesn't read it. |
 | Project cover | `PFCOVER1` | 1 | Doesn't read it. |
-| Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Photo boxes version 1 is converted by the Mac app. Never locks the kinds each device writes only for itself or that are judged otherwise: `device`, `batches`, `activity`, `lease` and `helper-connect`. A `library.json` with a newer `version` makes the whole library read-only, as a newer `format` does. |
+| Every kind's value | `version` in the value (missing means 1) | 2 for photo boxes, 1 for every other kind | Reads what it can of that file and never writes, merges, moves or removes it; the rest of the library is written as usual. Never locks the kinds each device writes only for itself or that are judged otherwise: `device`, `batches`, `activity`, `lease` and `helper-connect`. A `library.json` with a newer `version` makes the whole library read-only, as a newer `format` does. |
 | Helper connection | `protocols` in the device file's `connection`, `Hello` and `Info` (the first two also write `protocol`, the oldest) | `[1]` | Talks in the highest protocol both sides speak. With none in common, says which side to update: the helper when its highest is below the reader's, the reader otherwise. Never hides the helper. |
 | Lease | `staleAfter` in the value | required | A lease is judged by the window its holder wrote, never the reader's own. One the reader can't read whole (a newer format or value) is judged by its `heartbeatAt` and `staleAfter` alone, or held for a day after `modifiedAt` without them, and never renewed, released or replaced while it holds. None of this applies to the [settings lease](writing.md#the-settings-lease): whatever it holds, it is judged only by how long its bytes stay the same. |
 
 Format history worth knowing: envelope format 2 added categories' `archiveAliases` and templates' `notCategories`, and
-dropped categories' `name` and the old `ignoredCategories` tombstones. A format 1 file is read; the Mac app writes 2.
+dropped categories' `name`. A format 1 file is read; the Mac app writes 2.
 Digest lists went to version 2 to carry an extension area per record; a version 1 list is not read, and the writer
 replaces it at its next publish.
 
@@ -61,8 +61,7 @@ New optional fields are added without changing any number. This is how rows gain
 - **Readers must ignore files and folders they don't know** in `.photoflock`, and never delete them.
 - **Readers must ignore record kinds they don't know**: an unknown `kind` in a pack, an unknown chip in a saved search
   (keep it, and don't edit the search), an unknown region kind in `subjects` (skip that record).
-- **Retired keys** (rows' `event` and `categories`, categories' `name`, collection's `favoriteThreshold` and
-  `ignoredCategories`) may still appear in older files. Ignore them.
+- **Retired keys** (rows' `event` and `categories`, categories' `name`) may still appear in older files. Ignore them.
 
 A change that would change the meaning of something already stored gets a new format number, and older apps stop
 reading (or writing) what they can't understand rather than misread it.

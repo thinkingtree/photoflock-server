@@ -51,9 +51,6 @@ An envelope of kind `collection`, with an empty `id`. Library-wide settings.
 | `undatedDateFallback` | string, optional | How a photo without a camera date is dated: `none`, `filename` (the default) or `filenameThenFileTimestamps`. Readers ignore other values. See [encodings](encodings.md#the-date-fallback). |
 | `companionFolders` | array, optional | Names of folders that hold other versions of an event's photos (`Edits`, `RAW`, `Originals`…). Each item is `{"name": string, "showInLibrary": bool, "addedManually"?: bool, "match"?: "name" or "word", "matchCase"?: bool}`. `match` is how the name is found in a folder's name: the whole name (`name`, the default) or a whole word or phrase of it (`word`). `matchCase` true makes case count (default false). Readers skip an item they can't read (a `match` they don't know, a missing key), not the list. Names compare trimmed, in NFC, and case-insensitive unless `matchCase`. When the key is missing or isn't a list, the apps use their defaults: `Edits`, `Edited`, `RAW`, `Originals`, `Exports`, `Export`, `JPG`, `JPEG`, `Selects`, each matched by its whole name and shown in the library. |
 
-`favoriteThreshold` and `ignoredCategories` are retired keys. Older files may hold them; the Mac app drops them when it
-next writes the file.
-
 ## Device files: `devices/<device-id>.json`
 
 An envelope of kind `device`, `id` and `modifiedBy` the device ID. Only that device writes it. The one exception is
