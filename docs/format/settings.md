@@ -149,7 +149,6 @@ Kind `photoMetadata`, `id` the shard name. Ratings, captions and keywords PhotoF
   records 0 to 5.
 - PhotoFlock treats the photo's own file as the truth: when a photo's file changes after the record was set and no
   longer says what `base` says, the record is overtaken and removed.
-- A `favorites/` folder from older builds is moved to the trash, unread.
 
 ### `boxes/<uuid>.json`
 
@@ -163,8 +162,6 @@ Kind `photoBox`. A box of picked photos.
 | `createdAt` | date string | The earliest wins. |
 | `createdBy` | string | Device ID. |
 | `photos` | array | Entries with state key `picked` (bool). No `base` or `keyword`. |
-
-Version 1 files (with `addedAt`, `addedBy` and a separate `removed` list) are converted and the old file trashed.
 
 ### `books/<uuid>.json` and `cards/<uuid>.json`
 
@@ -190,6 +187,7 @@ Kinds `photoBook` and `photoCard`.
 - Book field keys include `title`, `layoutRequirement`, `usePhotoCaptions`, `useEventNames`, `includeEventDates`,
   `settings.<name>`, `groupTitle.<group>`, `eventOrder.<…>`, `spread.<spread id>`, `photoGroup.<group>`,
   `sourceCrop.<photo>`, `photoTurn.<photo>`, `cover.<part>` and `cover.turn.<photo>`.
+- `layoutRequirement` names the layout a book was made with. Its value is `{"generation": 2}`.
 - Card entries' state key: `included` (bool). Card field keys include `title`, `settings`, `panelPhotos.<panel>`,
   `panelTexts.<panel>`, `panelFrames.<panel>`, `panelTextFrames.<panel>`, `sourceCrop.<photo>`,
   `photoTurn.<photo>`, `manualCrop.<photo>` and `caption.<photo>`; panels are `front`, `insideLeft`, `insideRight` and

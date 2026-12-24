@@ -151,17 +151,21 @@ Copies of `library.json` and device files are not merged. Readers should use the
 ## The trash
 
 `trash/` keeps deleted settings files, records and files, so a Mac that missed the delete doesn't bring the item
-back, and so a person can recover it by hand. Besides envelopes it holds non-envelope files and folders: snapshots,
-print folders (`*.print`), and the retired `favorites/` folder. It also holds `trash/<kind>-<UUID>.json` copies: of a book's
-file, made when the book is cleared in place, and of merged conflicted copies of record files.
+back, and so a person can recover it by hand. Besides envelopes it holds non-envelope files and folders: snapshots
+and print folders (`*.print`).
 
-- A deleted item's envelope moves to `trash/<path without .json, "/" replaced by "-">.json`, for example
-  `trash/categories-<uuid>.json`. It keeps every key and gains the top-level keys `deletedAt` (date), `deletedBy`
-  (device ID) and `originalPath`.
-- Converted files gain `convertedFrom` and `convertedFromVersion`. Merged conflicted copies gain `mergedCopyOf`.
+- A deleted settings file's envelope moves to `trash/<path without .json, "/" replaced by "-">.json`, for example
+  `trash/categories-<uuid>.json`. A deleted box, saved search, book or card goes to `trash/<kind>-<UUID>.json` instead, so
+  look for it by `originalPath`, not by name. Either way it keeps every key and gains the top-level keys `deletedAt`
+  (date), `deletedBy` (device ID) and `originalPath`.
+- Merged conflicted copies of record files are at `trash/<kind>-<UUID>.json` too. They carry `deletedAt`, `deletedBy` and
+  `mergedCopyOf`, and no `originalPath`: among envelopes, only those with `originalPath` are deleted items. Check that
+  nothing is at `originalPath` before treating the item as gone: it may have been made again. If several
+  entries name the same `originalPath`, the one with the latest `deletedAt` is the last deleted.
 - Non-JSON files are moved in with their path flattened the same way, for example
   `trash/snapshots-ab-<name>.pfsnap`. Their modification time is set to the time they were trashed.
 - Items are removed 180 days after `deletedAt` (for non-JSON files, after their modification time).
-- When an item is recreated or restored, its trash entry is removed.
+- When a deleted settings file is recreated or restored, its trash entry is removed. The entry of a box, saved search,
+  book or card stays until its 180 days are up.
 
 Readers should not read `trash/` as part of the library.

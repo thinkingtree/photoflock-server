@@ -99,8 +99,7 @@ There are four kinds of file, each with its own rules:
 - A sync client's conflicted copy (`collection (Sam's conflicted copy).json`, `collection 2.json`) is not the file.
   The Mac app merges it into the file and moves it to the trash. See [envelopes](envelopes.md#conflicted-copies).
 - Folders and files not described here: a newer version may add them. Skip them, and a tool should never delete
-  them. The one retired folder the Mac itself removes is `favorites/`, from older builds, which it moves to the trash
-  unread.
+  them.
 
 ## Settings listing
 
