@@ -63,7 +63,8 @@ other inside it, a port forwarded on a router whose own address is in that range
 A device's end of all this is the `flock-client` crate: enrolling, enrolling again when its token is refused at home,
 reading the key again when it's stale, pairing, and the requests below, over HTTPS pinned to the certificate at home
 and over remote access away from it (`HomeOrAway` tries home first), both framed by the same HTTP code
-(`flock_protocol::http1`). `flock-reader`'s `ServerSource` (its `server` feature) reads a library through it as a folder is read: the
+(`flock_protocol::http1`). An app that holds the `RemoteAccess` itself can ask it (`route`) whether it goes through a relay or
+straight to the server right now. `flock-reader`'s `ServerSource` (its `server` feature) reads a library through it as a folder is read: the
 `.photoflock` files through the data routes and the photos through the library's listing and originals. `browse_archive` reads
 the Archive the server serves beside it the same way, under the ID the server publishes that folder's digest list with.
 

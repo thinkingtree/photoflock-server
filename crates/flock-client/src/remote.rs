@@ -6,6 +6,7 @@ use crate::transport::{Exchanged, Request, Transport};
 use crate::{ClientError, Result};
 use flock_protocol::http1::ExchangeError;
 use flock_protocol::{Remote, REMOTE_STREAMS};
+use flock_remote::Route;
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use std::sync::Arc;
@@ -76,15 +77,11 @@ pub struct RemoteAccess {
     address: EndpointAddr,
     alpn: Vec<u8>,
     stall: Duration,
-    connection: Mutex<Dialled>,
+    /// The last one made. Held only to read or replace it, never while dialling, so `route` waits for nothing.
+    connection: std::sync::Mutex<Option<Connection>>,
+    /// Held while dialling: the last dial that failed, and when, for the requests that waited on it.
+    dialling: Mutex<Option<(Instant, String)>>,
     streams: Semaphore,
-}
-
-#[derive(Default)]
-struct Dialled {
-    connection: Option<Connection>,
-    /// The last dial that failed, and when, for the requests that waited on it.
-    failed: Option<(Instant, String)>,
 }
 
 impl RemoteAccess {
@@ -102,25 +99,44 @@ impl RemoteAccess {
             address,
             alpn: alpn.to_vec(),
             stall,
-            connection: Mutex::new(Dialled::default()),
+            connection: std::sync::Mutex::default(),
+            dialling: Mutex::default(),
             streams: Semaphore::new(REMOTE_STREAMS as usize),
         }
+    }
+
+    /// How the server is reached right now: through a relay, or straight to it. It can change at any time (a connection
+    /// usually starts on a relay and moves to a direct path once one is found), so ask again rather than keep the answer.
+    /// `Unknown` while nothing is connected: before the first request, while dialling, and once the connection closed; also
+    /// for a moment while a live one changes paths. One that died without a word keeps its last answer until QUIC's idle
+    /// timeout closes it. Connects nothing and waits for nothing.
+    pub fn route(&self) -> Route {
+        self.live().map_or(Route::Unknown, |connection| flock_remote::route(&connection))
+    }
+
+    /// The last connection made, unless it has closed: a closed one can still name the path it had.
+    fn live(&self) -> Option<Connection> {
+        self.last().clone().filter(|connection| connection.close_reason().is_none())
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<Connection>> {
+        self.connection.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The live connection, and whether it was made before (and may have closed unnoticed); or a new one. Requests
     /// asked for before a dial failed (`asked`, waiting on it or on a stream) share its failure rather than each
     /// dialling in turn.
     async fn connection(&self, asked: Instant) -> Result<(Connection, bool)> {
-        let mut dialled = self.connection.lock().await;
-        if let Some(connection) = dialled.connection.as_ref().filter(|c| c.close_reason().is_none()) {
-            return Ok((connection.clone(), true));
+        let mut failed = self.dialling.lock().await;
+        if let Some(connection) = self.live() {
+            return Ok((connection, true));
         }
-        if let Some((when, why)) = &dialled.failed {
+        if let Some((when, why)) = &*failed {
             if *when >= asked {
                 return Err(ClientError::Unreachable(why.clone()));
             }
         }
-        dialled.connection = None;
+        *self.last() = None;
         let endpoint = self.device.endpoint().await?;
         let result = match tokio::time::timeout(self.stall, endpoint.connect(self.address.clone(), &self.alpn)).await {
             Ok(Ok(connection)) => Ok(connection),
@@ -129,12 +145,12 @@ impl RemoteAccess {
         };
         match result {
             Ok(connection) => {
-                dialled.connection = Some(connection.clone());
-                dialled.failed = None;
+                *self.last() = Some(connection.clone());
+                *failed = None;
                 Ok((connection, false))
             }
             Err(why) => {
-                dialled.failed = Some((Instant::now(), why.clone()));
+                *failed = Some((Instant::now(), why.clone()));
                 Err(ClientError::Unreachable(why))
             }
         }
