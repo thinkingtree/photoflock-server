@@ -29,8 +29,9 @@ networking. Today the apps use the device file's addresses.
 
 **Which helper serves which Archive.** By the Archive's samples, the same rule Macs use to agree on an Archive's ID: a
 helper serves an Archive only when the folder it reads holds that Archive's samples. A description without samples,
-or of a folder on a Mac's own disk, is never matched to a helper, since a wrong match would show one Archive's files as
-another's.
+or of a folder on a Mac's own disk, is never matched to a helper on another machine, since a wrong match would show one
+Archive's files as another's. The helper finds its Archive the same way, and publishes the folder's digest list and base
+layer under that Archive's ID.
 
 ## Proving access: the connection key
 
@@ -63,7 +64,8 @@ A device's end of all this is the `flock-client` crate: enrolling, enrolling aga
 reading the key again when it's stale, pairing, and the requests below, over HTTPS pinned to the certificate at home
 and over remote access away from it (`HomeOrAway` tries home first), both framed by the same HTTP code
 (`flock_protocol::http1`). `flock-reader`'s `ServerSource` (its `server` feature) reads a library through it as a folder is read: the
-`.photoflock` files through the data routes and the photos through the library's listing and originals.
+`.photoflock` files through the data routes and the photos through the library's listing and originals. `browse_archive` reads
+the Archive the server serves beside it the same way, under the ID the server publishes that folder's digest list with.
 
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same

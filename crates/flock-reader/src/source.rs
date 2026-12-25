@@ -80,6 +80,16 @@ pub struct Listing {
     pub complete: bool,
 }
 
+/// An Archive served beside a library (`Source::archive`).
+#[derive(Clone)]
+pub struct ServedArchive {
+    /// The Archive the server last found its folder to be, by ID; None until it found one. A folder whose photos were
+    /// replaced by others keeps its ID until the server finds it to be another Archive.
+    pub id: Option<String>,
+    /// Its photos, with paths from the Archive's top. Its `store` is the library's.
+    pub source: Arc<dyn Source>,
+}
+
 /// A library to read, wherever it is: a folder (a local disk, a share, a synced cloud folder), a cloud service's API,
 /// or a server. Nothing read through it changes the library.
 pub trait Source: Send + Sync {
@@ -103,6 +113,12 @@ pub trait Source: Send + Sync {
     /// listing of `.photoflock`). Nothing for a source that keeps nothing.
     fn refresh(&self) -> Result<()> {
         Ok(())
+    }
+    /// The Archive a source (a server) serves beside the library, as of the last `refresh`; `browse_archive` reads it.
+    /// None from a source that serves none, and from a folder: an Archive elsewhere is a source of its own. An error
+    /// when which Archive it is can't be read.
+    fn archive(&self) -> Result<Option<ServedArchive>> {
+        Ok(None)
     }
     /// How much of the library the source has, as of the last `refresh`: None for one that always has all of it (a
     /// folder).

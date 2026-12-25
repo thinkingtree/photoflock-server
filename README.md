@@ -73,7 +73,7 @@ See [docs/overview.md](docs/overview.md) for why the helper exists and how its p
 | `flock-format` | The portable on-disk formats (manifests, envelopes, leases, digest lists, row shards, dates): no I/O. |
 | `flock-media` | Reads dates, camera, GPS and size from photo and video bytes; builds a file's row; cuts grid thumbnails. |
 | `flock-store` | A `Store` trait and `LocalStore`; `ScopedStore`, `ManifestedFolder`, `LeaseFile`, the device file; walking a photo folder. |
-| `flock-reader` | Reads a library without changing it: a read-only `Source` (`FolderSource` for a folder, `ServerSource` through a server with the `server` feature), its Archives, a local copy of each browse index kept current month by month, pairing listed files with index rows, and browsing: a library's photos with their rows, by month. |
+| `flock-reader` | Reads a library without changing it: a read-only `Source` (`FolderSource` for a folder, `ServerSource` through a server with the `server` feature), its Archives, a local copy of each browse index kept current month by month, pairing listed files with index rows, and browsing: a library's photos with their rows, by month, and those of the Archive a server serves beside it. |
 | `flock-dropbox` | Dropbox's API as a `Store`: the HTTP client, OAuth with PKCE, `DropboxStore`. |
 | `flock-protocol` | The app/helper protocol: `connect.json`, the device file's `connection`, enrolment (HMAC), API messages. |
 | `flock-client` | A device's end of the server's API: enrolment (the library's key or a pairing code), listings, `.photoflock`, thumbnails and previews by content, originals by range, over HTTPS pinned to the server's certificate at home and over `flock-remote` away from it. |

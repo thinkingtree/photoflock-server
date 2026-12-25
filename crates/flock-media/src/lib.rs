@@ -505,7 +505,7 @@ impl Tiff<'_, '_> {
         }
         let part = |i: usize| -> Option<f64> {
             let (n, d) = (u32_at(&data, i * 8, self.big), u32_at(&data, i * 8 + 4, self.big));
-            (d != 0).then(|| n as f64 / d as f64)
+            (d != 0).then_some(n as f64 / d as f64)
         };
         Some(part(0)? + part(1).unwrap_or(0.0) / 60.0 + part(2).unwrap_or(0.0) / 3600.0)
     }
