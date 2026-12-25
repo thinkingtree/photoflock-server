@@ -14,6 +14,8 @@ pub mod transport;
 
 pub use client::{Client, KeySource, Listing, Original, Preview};
 pub use flock_protocol::http1::{Answer, ExchangeError};
+#[cfg(feature = "remote")]
+pub use flock_remote::Route;
 pub use https::PinnedHttps;
 #[cfg(feature = "remote")]
 pub use remote::{DeviceEndpoint, RemoteAccess};

@@ -1092,7 +1092,7 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
 /// token waits for home, and a device that can't reach home goes the other way.
 #[test]
 fn flock_client_reaches_the_server_over_remote_access() {
-    use flock_client::{ClientError, DeviceEndpoint, HomeOrAway, PinnedHttps, RemoteAccess, Transport};
+    use flock_client::{ClientError, DeviceEndpoint, HomeOrAway, PinnedHttps, RemoteAccess, Route, Transport};
     use iroh::{EndpointAddr, TransportAddr};
     use photoflock_server::remote::RemoteConfig;
     let temp = temp("client-remote");
@@ -1178,8 +1178,22 @@ fn flock_client_reaches_the_server_over_remote_access() {
         remote.alpn.as_bytes(),
         std::time::Duration::from_secs(1),
     );
+    assert!(unreachable_away.send(&request).is_err());
+    assert_eq!(unreachable_away.route(), Route::Unknown, "nothing answered");
     let neither = HomeOrAway::new(impostor(), Some(unreachable_away));
     assert_eq!(neither.send(&request).unwrap_err(), ClientError::CertificateChanged);
+
+    // How it's reached: known only while connected.
+    let watched = away(1);
+    assert_eq!(watched.route(), Route::Unknown, "asking connects nothing");
+    watched.send(&request).unwrap();
+    assert_eq!(watched.route(), Route::Direct);
+    running.remote.as_ref().unwrap().close();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while watched.route() != Route::Unknown {
+        assert!(std::time::Instant::now() < deadline, "a closed connection has no route");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The Archive a server serves beside the library, read as the library is: under the ID the server found for it, its rows from its own
