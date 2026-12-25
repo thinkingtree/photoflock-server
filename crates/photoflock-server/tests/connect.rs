@@ -1181,3 +1181,93 @@ fn flock_client_reaches_the_server_over_remote_access() {
     let neither = HomeOrAway::new(impostor(), Some(unreachable_away));
     assert_eq!(neither.send(&request).unwrap_err(), ClientError::CertificateChanged);
 }
+
+/// The Archive a server serves beside the library, read as the library is: under the ID the server found for it, its rows from its own
+/// base layer, and its photos from the Archive's folder though the library has one at the same path.
+#[test]
+fn the_archive_beside_a_library_reads_through_the_server() {
+    use flock_reader::{browse, browse_archive, ServerSource, Source};
+    let temp = temp("server-source-both");
+    let library = temp.0.join("library");
+    let mut config = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    config.library_photos_setting = LibraryPhotos::At(library.clone());
+    let archive = config.photos.clone().unwrap();
+    let (filed, swept) = (jpeg(900, 600), jpeg(600, 900));
+    std::fs::create_dir_all(library.join("2023")).unwrap();
+    std::fs::create_dir_all(archive.join("2023")).unwrap();
+    std::fs::write(library.join("2023/a.jpg"), &filed).unwrap();
+    std::fs::write(archive.join("2023/a.jpg"), &swept).unwrap();
+    // The Archive's sample: any file, not only a photo.
+    std::fs::write(archive.join("2023/a.aae"), b"edits").unwrap();
+    let data = LocalStore::open(&library.join(".photoflock")).unwrap();
+    let now = flock_format::time::now();
+    let write = |path: &str, kind: &str, id: &str, value: String| {
+        let value = Json::parse(value.as_bytes()).unwrap();
+        data.write(path, &Envelope::new(kind, id, 1, now, DEVICE, value).encode()).unwrap();
+    };
+    write("library.json", "library", "library", r#"{"libraryID":"9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
+    let mut helper = Helper::open(config).unwrap();
+    let store = helper.store.clone();
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+    let key = Arc::new(move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
+    let https = Arc::new(flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, std::time::Duration::from_secs(10)));
+    let source = ServerSource::new(Arc::new(flock_client::Client::new(https, DEVICE, "Sam's PC", None, Some(key))));
+    assert!(source.archive().unwrap().is_none(), "nothing asked yet");
+    let cache = temp.0.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache = LocalStore::open(&cache).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+
+    // An Archive no Mac recorded: nothing says what it is, and nothing dates its photos.
+    helper.pass().unwrap();
+    assert_eq!(browse(&source, &cache, &never).unwrap().photos(), 1);
+    let unknown = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    assert!(unknown.unnamed && unknown.id.is_none() && unknown.photos() == 1 && unknown.indexed() == 0 && unknown.complete);
+
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    write(
+        &format!("devices/{DEVICE}.json"),
+        "device",
+        DEVICE,
+        format!(
+            r#"{{"name":"Mac","seenAt":"{}","archiveIDs":{{"archive":{{"id":"{id}","since":"2026-01-01T00:00:00Z"}}}},"folders":{{"archive":{{"kind":"network","path":"Archive","samples":[{{"path":"2023/a.aae","size":5}}]}}}}}}"#,
+            flock_format::time::iso8601(now)
+        ),
+    );
+    helper.pass().unwrap();
+    let main = browse(&source, &cache, &never).unwrap();
+    let beside = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    assert_eq!(beside.id.as_deref(), Some(id));
+    assert_eq!((main.photos(), beside.photos(), beside.indexed()), (1, 1, 1), "{:?}", beside.index_problems);
+    assert!(beside.readiness.as_ref().is_some_and(|readiness| readiness.ready));
+    let archive = source.archive().unwrap().unwrap().source;
+    assert_eq!(archive.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), swept);
+    assert_eq!(source.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), filed);
+    // The library's ID changes: its list from before isn't taken for the Archive's, though it sorts first.
+    write("library.json", "library", "library", r#"{"libraryID":"00000000-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
+    helper.pass().unwrap();
+    write("library.json", "library", "library", r#"{"libraryID":"9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
+    for _ in 0..2 {
+        assert_eq!(browse_archive(&source, &cache, &never).unwrap().unwrap().id.as_deref(), Some(id));
+        helper.pass().unwrap();
+        browse(&source, &cache, &never).unwrap();
+    }
+    // An unreadable library.json leaves both undated or dated as they can be, not gone.
+    data.write("library.json", b"{").unwrap();
+    assert!(browse(&source, &cache, &never).unwrap().unnamed);
+    assert_eq!(browse_archive(&source, &cache, &never).unwrap().unwrap().id.as_deref(), Some(id));
+    // Nor does a damaged layer of the library's, or an Archive's layer in a newer row format, hide which Archive it is.
+    let library_id = "9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d";
+    assert!(data.data(&format!("index/{library_id}.base/manifest.json")).unwrap().is_some());
+    data.write(&format!("index/{library_id}.base/manifest.json"), b"{").unwrap();
+    let layer = format!("index/{id}.base/manifest.json");
+    let newer = String::from_utf8(data.data(&layer).unwrap().unwrap()).unwrap();
+    let newer = newer.replace(r#""rowFormat" : "1""#, r#""rowFormat" : "99""#);
+    assert!(newer.contains("99"), "{newer}");
+    data.write(&layer, newer.as_bytes()).unwrap();
+    let beside = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    assert_eq!((beside.id.as_deref(), beside.index_problems.len()), (Some(id), 1));
+    // Which Archive it is can't be read: an error, not an Archive nobody knows.
+    data.write(&format!("facts/{HELPER}/manifest.json"), b"{").unwrap();
+    assert!(browse_archive(&source, &cache, &never).is_err());
+}

@@ -16,13 +16,13 @@ pub mod matching;
 pub mod server;
 pub mod source;
 
-pub use browse::{browse, Browsed, Entry};
+pub use browse::{browse, browse_archive, Browsed, Entry};
 pub use folder::FolderSource;
 pub use index_cache::{IndexCache, Synced};
 pub use library::{archives, Archive, Library};
 #[cfg(feature = "server")]
 pub use server::ServerSource;
-pub use source::{ListedFile, Listing, ListingHash, Readiness, Reading, Source};
+pub use source::{ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
 
 use flock_format::browse_index::NotAnIndex;
 use flock_store::StoreError;

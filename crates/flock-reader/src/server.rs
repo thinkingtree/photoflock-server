@@ -1,27 +1,34 @@
 //! A library read through a PhotoFlock server (`flock-client`), as a device that can't open the library's folder does:
 //! its `.photoflock` files from the server's data routes, and its photos from the server's library listing and
-//! originals (docs/connecting-apps.md). A server that doesn't serve the library answers with errors, never with an
+//! originals (docs/connecting-apps.md), and those of the library's Archive when the server serves it too
+//! (`Source::archive`). A server that doesn't serve the library answers with errors, never with an
 //! empty library.
 
-use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, Source};
+use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
 use crate::Result;
 use flock_client::{Client, ClientError};
+use flock_format::browse_index;
+use flock_format::library::{is_valid_id, DIGESTS_FOLDER, FACTS_FOLDER};
 use flock_format::media_kind::MediaKind;
 use flock_protocol::messages::{DataEntry, FileKind, Info};
 use flock_protocol::{ErrorCode, Folder};
 use flock_store::paths::is_hidden;
-use flock_store::{Download, ScopedStore, Store, StoreError};
+use flock_store::{Download, ManifestedFolder, ScopedStore, Store, StoreError};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct ServerSource {
+    /// Whose photos it lists: the library's, or for the library's `archive`, the Archive's.
+    folder: Folder,
     client: Arc<Client>,
     data: Arc<ServerData>,
     store: Arc<dyn Store>,
     photos: Mutex<Option<Arc<Photos>>>,
-    /// As the server last said.
-    readiness: Mutex<Option<Readiness>>,
+    /// What the server last said of itself, the same for the library and its Archive.
+    info: Arc<Mutex<Option<Info>>>,
+    /// The library's Archive, whether or not the server serves one; None for the Archive itself.
+    archive: Option<Arc<ServerSource>>,
 }
 
 /// The library's listing as the server last gave it, kept by its generation: listed again only once it changed.
@@ -36,36 +43,36 @@ impl ServerSource {
     /// The library `client`'s server serves. Nothing is asked until something is read.
     pub fn new(client: Arc<Client>) -> ServerSource {
         let data = Arc::new(ServerData { client: client.clone(), entries: Mutex::new(None) });
-        let store = Arc::new(ScopedStore::read_only(data.clone()));
-        ServerSource { client, data, store, photos: Mutex::new(None), readiness: Mutex::new(None) }
+        let store: Arc<dyn Store> = Arc::new(ScopedStore::read_only(data.clone()));
+        let info = Arc::new(Mutex::new(None));
+        let source = |folder, archive| ServerSource {
+            folder,
+            client: client.clone(),
+            data: data.clone(),
+            store: store.clone(),
+            photos: Mutex::new(None),
+            info: info.clone(),
+            archive,
+        };
+        source(Folder::Library, Some(Arc::new(source(Folder::Archive, None))))
     }
 
-    /// The server's `Info`, keeping what it says of the library (`readiness`).
+    /// The server's `Info`, kept for `readiness` and `archive`.
     fn info(&self) -> std::result::Result<Info, StoreError> {
         let info = self.client.info().map_err(store_error)?;
-        let readiness = info.folder(Folder::Library).map(|served| Readiness {
-            ready: served.ready,
-            problem: served.problem.clone(),
-            reading: info.reading.as_ref().map(|r| Reading {
-                library: r.folder == Folder::Library,
-                listed: r.listed.max(0) as u64,
-                to_read: r.to_read.max(0) as u64,
-                read: r.read.max(0) as u64,
-            }),
-        });
-        *self.readiness.lock().unwrap_or_else(|p| p.into_inner()) = readiness;
+        *self.info.lock().unwrap_or_else(|p| p.into_inner()) = Some(info.clone());
         Ok(info)
     }
 
-    /// The library's photos: the listing kept, unless the server's generation moved on.
+    /// The folder's photos: the listing kept, unless the server's generation moved on.
     fn photos(&self) -> std::result::Result<Arc<Photos>, StoreError> {
         let info = self.info()?;
-        let served = info.folders.iter().find(|f| f.folder == Folder::Library).ok_or_else(not_served)?;
+        let served = info.folder(self.folder).ok_or_else(|| not_served(self.folder))?;
         let kept = self.photos.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(kept) = kept.filter(|kept| kept.generation == served.generation) {
             return Ok(kept);
         }
-        let listing = self.client.listing(Folder::Library).map_err(store_error)?;
+        let listing = self.client.listing(self.folder).map_err(store_error)?;
         let mut files: Vec<ListedFile> = listing
             .entries
             .into_iter()
@@ -127,9 +134,9 @@ impl Source for ServerSource {
         let listed = self.photos.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let sha256 = listed.as_ref().and_then(|photos| photos.sha256.get(path));
         let range = offset..offset.saturating_add(length);
-        match self.client.original(Folder::Library, path, Some(range), sha256.map(String::as_str)) {
+        match self.client.original(self.folder, path, Some(range), sha256.map(String::as_str)) {
             Ok(original) => Ok(Some(original.data)),
-            // A photo that isn't there, of a library this server served when it was listed (one that stopped serving it
+            // A photo that isn't there, of a folder this server served when it was listed (one that stopped serving it
             // since says so at the next list).
             Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound && listed.is_some() => Ok(None),
             Err(ClientError::Refused(e)) if e.code == ErrorCode::NotFound => {
@@ -153,9 +160,56 @@ impl Source for ServerSource {
         self.data.refresh().map(|_| ()).map_err(Into::into)
     }
 
-    /// What the server said of the library at the last `refresh` (or listing).
+    /// The Archive, when the server said at the last `refresh` (or listing) that it serves one. Its ID is the one the
+    /// server publishes that folder's digest list (docs/format/facts.md) and base layer under: it found it by the
+    /// Archive's samples on disk, which a listing of photos couldn't tell as well (a sample may be any file).
+    fn archive(&self) -> Result<Option<ServedArchive>> {
+        let info = self.info.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let (Some(info), Some(archive)) = (info, self.archive.clone()) else { return Ok(None) };
+        if info.folder(Folder::Archive).is_none() {
+            return Ok(None);
+        }
+        let facts = ManifestedFolder::new(self.store.as_ref(), &format!("{FACTS_FOLDER}/{}", info.helper), &[]).manifest()?;
+        let lists: BTreeSet<&str> = facts
+            .iter()
+            .flat_map(|manifest| &manifest.files)
+            .filter_map(|entry| entry.path.strip_prefix(DIGESTS_FOLDER)?.strip_prefix('/')?.split('/').next())
+            .filter(|id| is_valid_id(id))
+            .collect();
+        // The library's list is among them, and one from before its ID changed can be: the base layer says which is which.
+        let mut archives = Vec::new();
+        for id in lists {
+            let layer = ManifestedFolder::new(self.store.as_ref(), &browse_index::path(&browse_index::base_layer_id(id)), &[]);
+            let manifest = match layer.manifest() {
+                Err(StoreError::Format(..)) => None,
+                read => read?,
+            };
+            // Only what says whose layer it is: rows in a format newer than this build reads don't change that.
+            let attributes = manifest.and_then(|manifest| manifest.attributes).unwrap_or_default();
+            let is = |key: &str, value: &str| attributes.get(key).is_some_and(|v| v == value);
+            if is("role", browse_index::Role::Archive.as_str()) && is("id", id) {
+                archives.push(id.to_string());
+            }
+        }
+        // More than one is a server between two answers: none is sure yet.
+        let id = if archives.len() == 1 { archives.pop() } else { None };
+        Ok(Some(ServedArchive { id, source: archive }))
+    }
+
+    /// What the server said of the folder at the last `refresh` (or listing).
     fn readiness(&self) -> Option<Readiness> {
-        self.readiness.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        let info = self.info.lock().unwrap_or_else(|p| p.into_inner());
+        let info = info.as_ref()?;
+        info.folder(self.folder).map(|served| Readiness {
+            ready: served.ready,
+            problem: served.problem.clone(),
+            reading: info.reading.as_ref().map(|r| Reading {
+                library: r.folder == Folder::Library,
+                listed: r.listed.max(0) as u64,
+                to_read: r.to_read.max(0) as u64,
+                read: r.read.max(0) as u64,
+            }),
+        })
     }
 
     /// The server lists every photo with its content's SHA-256, which index rows record too.
@@ -175,7 +229,7 @@ impl ServerData {
     fn refresh(&self) -> flock_store::Result<Arc<Vec<DataEntry>>> {
         let mut entries = self.client.data_listing().map_err(|e| match e {
             // The data listing is there for every library a server serves.
-            ClientError::Refused(e) if e.code == ErrorCode::NotFound => not_served(),
+            ClientError::Refused(e) if e.code == ErrorCode::NotFound => not_served(Folder::Library),
             other => store_error(other),
         })?;
         entries.retain(|entry| !is_hidden(&entry.path));
@@ -208,8 +262,12 @@ fn refused(path: &str) -> StoreError {
     StoreError::NotWritable(path.to_string())
 }
 
-fn not_served() -> StoreError {
-    StoreError::Refused("this server doesn't serve the library".into())
+fn not_served(folder: Folder) -> StoreError {
+    let name = match folder {
+        Folder::Library => "the library",
+        Folder::Archive => "an Archive",
+    };
+    StoreError::Refused(format!("this server doesn't serve {name}"))
 }
 
 /// What a server's answer means for the store: this device's access refused (enrol again), the server out of reach or

@@ -2,12 +2,12 @@
 //! as its grid, read through any `Source`: the library's index (a Mac's) and its base layer (a server's) kept in a
 //! local cache month by month (`IndexCache`), the library listed, and each file matched to a row (`matching`).
 //!
-//! Only the library's own folder: its Archives are other roots, read through their own sources.
+//! An Archive is another root with its own index: `browse_archive` reads the one a source serves beside the library.
 
 use crate::index_cache::IndexCache;
 use crate::library::Library;
 use crate::matching::match_rows;
-use crate::source::{ListedFile, Readiness, Source};
+use crate::source::{ListedFile, Listing, ListingHash, Readiness, Source};
 use crate::Result;
 use flock_format::browse_index::{self, Row, UNDATED};
 use flock_store::Store;
@@ -31,23 +31,26 @@ impl Entry {
     }
 }
 
-/// The library as one read found it.
+/// The library, or an Archive, as one read found it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Browsed {
+    /// Its ID, which names its index: None when `unnamed`.
+    pub id: Option<String>,
     /// By month key, each newest first (undated ones by path).
     pub months: BTreeMap<String, Vec<Entry>>,
     /// Index months fetched this time.
     pub fetched: usize,
     /// The library's `library.json` names no ID (missing, or unreadable): there's no index to read, so nothing is dated.
+    /// Or the server knows of no Archive its folder is (`ServedArchive::id`).
     pub unnamed: bool,
     /// Indexes that couldn't be synced (what was cached of them is used), and months not readable yet (still syncing,
     /// or written in a newer format): photos they'd date show as undated until they can be read.
     pub index_problems: Vec<String>,
     /// What the listing couldn't read.
     pub listing_problems: Vec<String>,
-    /// False when the listing missed part of the library.
+    /// False when the listing missed part of the library or Archive.
     pub complete: bool,
-    /// How much of the library the source has (`Source::readiness`): None for one that has all of it.
+    /// How much of it the source has (`Source::readiness`): None for one that has all of it.
     pub readiness: Option<Readiness>,
 }
 
@@ -75,17 +78,31 @@ impl Browsed {
 /// `library.json`, or the source out of reach); an index that can't be synced is a problem, not an error.
 pub fn browse(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Result<Browsed> {
     source.refresh()?;
-    let store = source.store();
-    let library = Library::read(store.as_ref())?;
-    let mut browsed = Browsed { readiness: source.readiness(), ..Browsed::default() };
-    let Some(id) = library.id else {
-        browsed.unnamed = true;
-        return finish(source, &[], &[], browsed, stop);
-    };
-    // The Mac's index, then its base layer, whose rows fill in what the Mac's lacks.
-    let mut layers = [id.clone(), browse_index::base_layer_id(&id)].map(|layer| {
+    let library = Library::read(source.store().as_ref())?;
+    Ok(browse_root(source, library.id, cache, stop))
+}
+
+/// Reads the Archive `source` serves beside the library (`Source::archive`), as `browse` reads the library and as of the
+/// last `browse`: None when it serves none.
+pub fn browse_archive(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Result<Option<Browsed>> {
+    let Some(archive) = source.archive()? else { return Ok(None) };
+    Ok(Some(browse_root(archive.source.as_ref(), archive.id, cache, stop)))
+}
+
+fn browse_root(source: &dyn Source, id: Option<String>, cache: &dyn Store, stop: &AtomicBool) -> Browsed {
+    let mut browsed = Browsed { readiness: source.readiness(), unnamed: id.is_none(), id, ..Browsed::default() };
+    let [rows, base] = index_rows(source.store().as_ref(), cache, &mut browsed);
+    pair(&mut browsed, source.list("", stop), source.listing_hash(), &rows, &base);
+    browsed
+}
+
+/// The rows of `browsed`'s index, a Mac's, then of its base layer, a server's, which fill in what the Mac's lacks: both
+/// brought up to date in `cache` first.
+fn index_rows(store: &dyn Store, cache: &dyn Store, browsed: &mut Browsed) -> [Vec<Row>; 2] {
+    let Some(id) = browsed.id.clone() else { return Default::default() };
+    [id.clone(), browse_index::base_layer_id(&id)].map(|layer| {
         let index = IndexCache { cache, id: layer.clone() };
-        match index.sync(store.as_ref(), false) {
+        match index.sync(store, false) {
             Ok(synced) => {
                 browsed.fetched += synced.fetched.len();
                 if !synced.unavailable.is_empty() {
@@ -94,15 +111,13 @@ pub fn browse(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Resu
             }
             Err(e) => browsed.index_problems.push(format!("index {layer}: {e}")),
         }
-        index.cached().1.into_values().flatten().collect::<Vec<Row>>()
-    });
-    let base = std::mem::take(&mut layers[1]);
-    finish(source, &layers[0], &base, browsed, stop)
+        index.cached().1.into_values().flatten().collect()
+    })
 }
 
-fn finish(source: &dyn Source, rows: &[Row], base: &[Row], mut browsed: Browsed, stop: &AtomicBool) -> Result<Browsed> {
-    let listing = source.list("", stop);
-    let matches = match_rows(&listing.files, rows, base, source.listing_hash());
+/// Pairs the listed files with their rows, as `browsed`'s months.
+fn pair(browsed: &mut Browsed, listing: Listing, hash: Option<ListingHash>, rows: &[Row], base: &[Row]) {
+    let matches = match_rows(&listing.files, rows, base, hash);
     for (file, found) in listing.files.iter().zip(matches) {
         let entry = Entry { file: file.clone(), row: found.map(|m| m.row.clone()), moved: found.is_some_and(|m| m.moved) };
         browsed.months.entry(entry.month()).or_default().push(entry);
@@ -113,7 +128,6 @@ fn finish(source: &dyn Source, rows: &[Row], base: &[Row], mut browsed: Browsed,
     }
     browsed.listing_problems = listing.problems;
     browsed.complete = listing.complete;
-    Ok(browsed)
 }
 
 /// Orders optional dates with None last-equal (within a month they're all dated, or all undated).
