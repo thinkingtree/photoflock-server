@@ -316,7 +316,7 @@ impl Status {
         self.with(|s| {
             let progress = s.progress.as_ref().map(|p| {
                 let seconds = p.reading_since.map(|since| since.elapsed().as_secs_f64()).unwrap_or(0.0);
-                let rate = (seconds >= 1.0).then(|| p.read_bytes as f64 / seconds);
+                let rate = (seconds >= 1.0).then_some(p.read_bytes as f64 / seconds);
                 let left = p.to_read_bytes.saturating_sub(p.read_bytes) as f64;
                 let eta = rate.filter(|r| *r > 0.0).map(|r| (left / r).round() as i64);
                 ObjectBuilder::new()
