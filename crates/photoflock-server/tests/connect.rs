@@ -1221,7 +1221,7 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     // An Archive no Mac recorded: nothing says what it is, and nothing dates its photos.
     helper.pass().unwrap();
     assert_eq!(browse(&source, &cache, &never).unwrap().photos(), 1);
-    let unknown = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    let unknown = browse_archive(&source.archive().unwrap().unwrap(), &cache, &never);
     assert!(unknown.unnamed && unknown.id.is_none() && unknown.photos() == 1 && unknown.indexed() == 0 && unknown.complete);
 
     let id = "01234567-89ab-cdef-0123-456789abcdef";
@@ -1236,7 +1236,7 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     );
     helper.pass().unwrap();
     let main = browse(&source, &cache, &never).unwrap();
-    let beside = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    let beside = browse_archive(&source.archive().unwrap().unwrap(), &cache, &never);
     assert_eq!(beside.id.as_deref(), Some(id));
     assert_eq!((main.photos(), beside.photos(), beside.indexed()), (1, 1, 1), "{:?}", beside.index_problems);
     assert!(beside.readiness.as_ref().is_some_and(|readiness| readiness.ready));
@@ -1248,14 +1248,14 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     helper.pass().unwrap();
     write("library.json", "library", "library", r#"{"libraryID":"9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
     for _ in 0..2 {
-        assert_eq!(browse_archive(&source, &cache, &never).unwrap().unwrap().id.as_deref(), Some(id));
+        assert_eq!(browse_archive(&source.archive().unwrap().unwrap(), &cache, &never).id.as_deref(), Some(id));
         helper.pass().unwrap();
         browse(&source, &cache, &never).unwrap();
     }
     // An unreadable library.json leaves both undated or dated as they can be, not gone.
     data.write("library.json", b"{").unwrap();
     assert!(browse(&source, &cache, &never).unwrap().unnamed);
-    assert_eq!(browse_archive(&source, &cache, &never).unwrap().unwrap().id.as_deref(), Some(id));
+    assert_eq!(browse_archive(&source.archive().unwrap().unwrap(), &cache, &never).id.as_deref(), Some(id));
     // Nor does a damaged layer of the library's, or an Archive's layer in a newer row format, hide which Archive it is.
     let library_id = "9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d";
     assert!(data.data(&format!("index/{library_id}.base/manifest.json")).unwrap().is_some());
@@ -1265,9 +1265,9 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     let newer = newer.replace(r#""rowFormat" : "1""#, r#""rowFormat" : "99""#);
     assert!(newer.contains("99"), "{newer}");
     data.write(&layer, newer.as_bytes()).unwrap();
-    let beside = browse_archive(&source, &cache, &never).unwrap().unwrap();
+    let beside = browse_archive(&source.archive().unwrap().unwrap(), &cache, &never);
     assert_eq!((beside.id.as_deref(), beside.index_problems.len()), (Some(id), 1));
     // Which Archive it is can't be read: an error, not an Archive nobody knows.
     data.write(&format!("facts/{HELPER}/manifest.json"), b"{").unwrap();
-    assert!(browse_archive(&source, &cache, &never).is_err());
+    assert!(source.archive().is_err());
 }
