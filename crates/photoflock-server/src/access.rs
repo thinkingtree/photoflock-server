@@ -10,7 +10,8 @@
 //!
 //! A **removed** device reads nothing, at home either. Its token is kept (in `asking`) only to refuse it by: when it's
 //! used again, the device is shown as one that wants to connect again (`Bearer::Removed`), and once allowed goes on with that
-//! same token. Its ID is refused to anyone else who enrols with it, unless another has it.
+//! same token. Its ID is refused to anyone else who enrols with it, unless an allowed device has it; one that already waits
+//! under it goes on by its own token.
 
 use crate::http::Peer;
 use flock_format::hashes::sha256_hex;
