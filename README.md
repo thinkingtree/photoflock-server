@@ -467,7 +467,7 @@ the library it started with).
 The helper's Dropbox app has Full Dropbox access, because the library sits in your own folders; what it may change is
 limited in the helper, beneath every writer, to its own files listed above. How writes map onto Dropbox:
 
-- A lease is created in **add** mode, so it never replaces one that's there; everything else (hash-named shards,
+- A lease is created in **add** mode, so it never replaces one that's there, and stays, marked as ended, when given back; everything else (hash-named shards,
   manifests, the device file) is uploaded in **overwrite** mode. Each upload's content hash is checked against what
   Dropbox stored.
 - A lease's heartbeat, its release, and taking over a stale one all act only at the revision just read, so another

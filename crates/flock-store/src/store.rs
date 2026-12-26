@@ -82,6 +82,13 @@ pub trait Store: Send + Sync {
         }
         Ok(true)
     }
+    /// Whether a lease's file stays here when it's given back, marked as ended, and is taken again by replacing it: for
+    /// storage that tells people about every file deleted (Dropbox, which has no way to mute that). Only for storage
+    /// whose `replace_if` is one step, so two devices replacing an ended lease can't both succeed. Elsewhere the file is
+    /// removed, and taking a lease creates it.
+    fn keeps_lease_files(&self) -> bool {
+        false
+    }
     /// The files under `folder` (as `files`, keyed in lower case) with Dropbox's `content_hash` of each, from one
     /// listing: a writer checks the bytes it would write are there without downloading them. Nil for storage whose
     /// listing has no such hash (a folder on disk, which a writer reads back cheaply instead).
@@ -523,6 +530,9 @@ impl Store for ScopedStore {
     }
     fn cloud_files(&self, folder: CloudFolder) -> Result<Option<Vec<CloudFile>>> {
         self.inner.cloud_files(folder)
+    }
+    fn keeps_lease_files(&self) -> bool {
+        self.inner.keeps_lease_files()
     }
     fn keeps_cloud_listing(&self) -> bool {
         self.inner.keeps_cloud_listing()

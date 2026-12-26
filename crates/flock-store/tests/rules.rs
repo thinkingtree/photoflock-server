@@ -340,9 +340,9 @@ fn heartbeats_and_release_touch_only_the_devices_own_lease() {
     // Taken over while the helper was away.
     store.write("lease.json", &lease("mac", NOW + 400).envelope(1, NOW + 400).encode()).unwrap();
     assert!(matches!(file.renew("nas", NOW, NOW + 400), flock_store::Renewal::Lost(Some(_))));
-    file.release("nas", NOW);
+    file.release("nas", NOW, NOW + 400);
     assert_eq!(file.current(NOW + 400).unwrap().device, "mac");
-    file.release("mac", NOW + 400);
+    file.release("mac", NOW + 400, NOW + 400);
     assert!(store.data("lease.json").unwrap().is_none());
 }
 

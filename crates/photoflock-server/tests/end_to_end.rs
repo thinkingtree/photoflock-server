@@ -501,7 +501,7 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
     assert!(!helper.library_changed());
     assert!(report.complete, "{:?}", report.problems);
     assert!(matches!(report.base, Some(Outcome::Saved { .. })), "{report:?}");
-    let made: BTreeMap<String, Vec<u8>> = dropbox
+    let mut made: BTreeMap<String, Vec<u8>> = dropbox
         .state
         .lock()
         .unwrap()
@@ -511,6 +511,11 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
         .collect();
     assert_format_paths(dropbox.state.lock().unwrap().files.values().map(|f| &f.display));
     let stored = tree(&conformance().join("rust-output/.photoflock"));
+    // In Dropbox the lease's file stays, ended; nothing was deleted.
+    let lease = made.remove(&format!("index/{ARCHIVE}.base/lease.json")).expect("left in place");
+    let lease = flock_format::lease::Lease::from_envelope(&flock_format::envelope::Envelope::decode(&lease).unwrap()).unwrap();
+    assert!(lease.device == HELPER && lease.is_ended() && !lease.is_live(now()));
+    assert!(!dropbox.calls().iter().any(|c| c == "2/files/delete_v2"));
     assert_eq!(made.keys().collect::<Vec<_>>(), stored.keys().collect::<Vec<_>>());
     for (path, data) in &made {
         assert!(stored.get(path) == Some(data), "{path} differs from rust-output");

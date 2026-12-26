@@ -91,7 +91,7 @@ The Mac app is the reference. Where the helper's Rust behaves differently, this 
 | Rows' rich fields | `people`, `places`, `area`, `aesthetics`, `caption`, `description`, `text`, `rating`, `favorite`, `keywords` | Never. Manifest `people` is `0`. |
 | `layer` attribute | Not written or read | Written as `base` on base layers. |
 | Prints, packs | Written | Neither written nor read (`flock-format` has no codec for them). |
-| Browse index lease | Held continuously, heartbeat every 5 minutes | Taken for one write, then released. |
+| Browse index lease | Held continuously, heartbeat every 5 minutes | Taken for one write, then released: ended in place through Dropbox's API, removed elsewhere. |
 | Inflate limit | None | 512 MiB (digest lists), 1 GiB (rows). |
 | Device IDs | Mac: 32 hex | Helper: lowercase UUID. Rust also refuses device IDs containing NUL. |
 | QuickXorHash | Computed | Not computed. |
