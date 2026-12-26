@@ -1270,7 +1270,8 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
     let key = Arc::new(move || store.data(&connect_path(HELPER)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
     let https = Arc::new(flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, std::time::Duration::from_secs(10)));
-    let source = ServerSource::new(Arc::new(flock_client::Client::new(https, DEVICE, "Sam's PC", None, Some(key))));
+    let client = Arc::new(flock_client::Client::new(https, DEVICE, "Sam's PC", None, Some(key)));
+    let source = ServerSource::new(client.clone());
     assert!(source.archive().unwrap().is_none(), "nothing asked yet");
     let cache = temp.0.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
@@ -1301,6 +1302,12 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     assert!(beside.readiness.as_ref().is_some_and(|readiness| readiness.ready));
     let archive = source.archive().unwrap().unwrap().source;
     assert_eq!(archive.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), swept);
+    // Its own comes first: another server isn't asked.
+    let nowhere = flock_client::PinnedHttps::new(vec!["127.0.0.1:1".into()], &running.fingerprint, std::time::Duration::from_secs(10));
+    let nowhere = Arc::new(flock_client::Client::new(Arc::new(nowhere), DEVICE, "Sam's PC", None, None));
+    let both = ServerSource::with_archive_on(client.clone(), nowhere);
+    both.refresh().unwrap();
+    assert_eq!(both.archive().unwrap().unwrap().id.as_deref(), Some(id));
     assert_eq!(source.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), filed);
     // The library's ID changes: its list from before isn't taken for the Archive's, though it sorts first.
     write("library.json", "library", "library", r#"{"libraryID":"00000000-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
@@ -1339,7 +1346,7 @@ fn an_archive_on_another_server_reads_beside_the_library() {
     let temp = temp("server-source-elsewhere");
     let library = temp.0.join("library");
     // The Archive's server has the library's data, and no photos of the library's.
-    let mut with_archive = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    let with_archive = config_with(&temp.0, photoflock_server::previews::Mode::Off);
     let archive = with_archive.photos.clone().unwrap();
     let other_temp = self::temp("server-source-elsewhere-library");
     let mut with_library = config_with(&other_temp.0, photoflock_server::previews::Mode::Off);
@@ -1377,7 +1384,7 @@ fn an_archive_on_another_server_reads_beside_the_library() {
         (helper, running)
     };
     let (library_helper, library_running) = start(with_library);
-    let (_archive_helper, archive_running) = start(with_archive);
+    let (mut archive_helper, archive_running) = start(with_archive);
     // Each is enrolled with by its own key.
     let client = |helper: String, address: String, fingerprint: &str| {
         let store = library_helper.store.clone();
@@ -1404,6 +1411,14 @@ fn an_archive_on_another_server_reads_beside_the_library() {
     let source = both.archive().unwrap().unwrap().source;
     assert_eq!(source.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), swept);
     assert_eq!(both.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), filed);
+
+    // One held while the library is read again is as ready as its server last said.
+    browse(&both, &cache, &never).unwrap();
+    assert!(source.readiness().is_some_and(|readiness| readiness.ready));
+    // Its server is asked anew after that, for what changed there since.
+    std::fs::write(archive.join("2023/b.jpg"), jpeg(640, 480)).unwrap();
+    archive_helper.pass().unwrap();
+    assert_eq!(browse_archive(&both.archive().unwrap().unwrap(), &cache, &never).photos(), 2);
 
     // Out of reach, the Archive is an error and the library still reads.
     let nowhere = client(HELPER.into(), "127.0.0.1:1".into(), &archive_running.fingerprint);

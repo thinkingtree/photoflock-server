@@ -116,7 +116,8 @@ pub trait Source: Send + Sync {
     }
     /// The Archive a source (a server) serves beside the library, as of the last `refresh`; `browse_archive` reads it.
     /// None from a source that serves none, and from a folder: an Archive elsewhere is a source of its own. An error
-    /// when which Archive it is can't be read.
+    /// when which Archive it is can't be read, or when it's on a server of its own that doesn't answer: only then does
+    /// this ask, and wait for, a server.
     fn archive(&self) -> Result<Option<ServedArchive>> {
         Ok(None)
     }

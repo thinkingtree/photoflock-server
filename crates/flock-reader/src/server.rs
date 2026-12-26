@@ -1,8 +1,8 @@
 //! A library read through a PhotoFlock server (`flock-client`), as a device that can't open the library's folder does:
 //! its `.photoflock` files from the server's data routes, and its photos from the server's library listing and
 //! originals (docs/connecting-apps.md), and those of the library's Archive when the server serves it too
-//! (`Source::archive`), or when another does (`ServerSource::with_archive_on`). A server that doesn't serve the library answers with errors, never with an
-//! empty library.
+//! (`Source::archive`), or when another server does (`ServerSource::with_archive_on`). A server that doesn't serve the
+//! library answers with errors, never with an empty library.
 
 use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
 use crate::Result;
@@ -30,7 +30,26 @@ pub struct ServerSource {
     /// The library's Archive, whether or not the server serves one; None for the Archive itself.
     archive: Option<Arc<ServerSource>>,
     /// The Archive on another server, for when this one serves none.
-    elsewhere: Option<Arc<ServerSource>>,
+    elsewhere: Option<Elsewhere>,
+}
+
+/// An Archive on another server than the library.
+struct Elsewhere {
+    source: Arc<ServerSource>,
+    /// Its server has said what it serves since the last `refresh` of the library. What it said before stays until it
+    /// does again: an Archive someone still holds is as ready as it was.
+    asked: AtomicBool,
+}
+
+impl Elsewhere {
+    fn info(&self) -> std::result::Result<Info, StoreError> {
+        if let Some(info) = self.source.last_info().filter(|_| self.asked.load(Ordering::Relaxed)) {
+            return Ok(info);
+        }
+        let info = self.source.info()?;
+        self.asked.store(true, Ordering::Relaxed);
+        Ok(info)
+    }
 }
 
 /// The library's listing as the server last gave it, kept by its generation: listed again only once it changed.
@@ -68,7 +87,10 @@ impl ServerSource {
         };
         let info = Arc::default();
         let archive = Arc::new(source(Folder::Archive, &client, &info, None, None));
-        let elsewhere = elsewhere.map(|client| Arc::new(source(Folder::Archive, &client, &Arc::default(), None, None)));
+        let elsewhere = elsewhere.map(|client| Elsewhere {
+            source: Arc::new(source(Folder::Archive, &client, &Arc::default(), None, None)),
+            asked: AtomicBool::new(false),
+        });
         source(Folder::Library, &client, &info, Some(archive), elsewhere)
     }
 
@@ -179,7 +201,7 @@ impl Source for ServerSource {
         self.info()?;
         // Asked when the Archive is: a server that doesn't answer mustn't keep the library waiting.
         if let Some(elsewhere) = &self.elsewhere {
-            elsewhere.info.lock().unwrap_or_else(|p| p.into_inner()).take();
+            elsewhere.asked.store(false, Ordering::Relaxed);
         }
         self.data.refresh().map(|_| ()).map_err(Into::into)
     }
@@ -187,17 +209,19 @@ impl Source for ServerSource {
     /// The Archive, when the server said at the last `refresh` (or listing) that it serves one. Its ID is the one the
     /// server publishes that folder's digest list (docs/format/facts.md) and base layer under: it found it by the
     /// Archive's samples on disk, which a listing of photos couldn't tell as well (a sample may be any file). When it's
-    /// another server's, that server is asked for the first time since the last `refresh` here, and an error is its.
+    /// another server's, that server is asked here, and again by each call until it has answered since the last `refresh`:
+    /// one that was asleep is found once it's up. An error is that server's, or the library's when what says which
+    /// Archive it is can't be read.
     fn archive(&self) -> Result<Option<ServedArchive>> {
         let serves = |info: &Info| info.folder(Folder::Archive).is_some();
         let (Some(mut info), Some(mut archive)) = (self.last_info(), self.archive.clone()) else { return Ok(None) };
         if !serves(&info) {
             let Some(elsewhere) = &self.elsewhere else { return Ok(None) };
-            info = elsewhere.last_info().map_or_else(|| elsewhere.info(), Ok)?;
+            info = elsewhere.info()?;
             if !serves(&info) {
                 return Ok(None);
             }
-            archive = elsewhere.clone();
+            archive = elsewhere.source.clone();
         }
         let facts = ManifestedFolder::new(self.store.as_ref(), &format!("{FACTS_FOLDER}/{}", info.helper), &[]).manifest()?;
         let lists: BTreeSet<&str> = facts
