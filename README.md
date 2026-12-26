@@ -7,7 +7,7 @@ PhotoFlock apps, on the LAN and, optionally, away from home. No face detection, 
 Today it runs in a container on a NAS, and a Synology (Container Manager) is the documented target. The daemon itself
 isn't tied to a NAS: the same binary is meant to run natively on a Mac or Windows PC later.
 
-Version 0.9.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
+Version 0.17.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
 are in [`docs/`](docs/README.md).
 
 The `.photoflock` library format is documented in full in [`docs/format/`](docs/format/README.md): every file the
@@ -89,8 +89,8 @@ The PhotoFlock apps use `flock-protocol` and `flock-remote` through their own bi
 cargo test --workspace                      # includes the conformance and protocol goldens
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-docker buildx build --platform linux/amd64 -t photoflock-server:0.9.0 --load .         # an Intel NAS
-docker buildx build --platform linux/arm64 -t photoflock-server:0.9.0-arm64 --load .
+docker buildx build --platform linux/amd64 -t photoflock-server:0.17.0 --load .         # an Intel NAS
+docker buildx build --platform linux/arm64 -t photoflock-server:0.17.0-arm64 --load .
 ```
 
 Windows is checked from a Mac or Linux by cross-compiling (`rustup target add x86_64-pc-windows-gnu`, and MinGW-w64:
@@ -111,7 +111,8 @@ line endings, which Git for Windows would otherwise turn into CRLF (a clone made
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
-file system. Prebuilt images are published as `ghcr.io/thinkingtree/photoflock-server`, tagged by version.
+file system. Prebuilt images, for Intel and AMD (`linux/amd64`) only, are published as `ghcr.io/thinkingtree/photoflock-server`,
+tagged by version.
 
 ## Conformance fixtures
 
@@ -137,9 +138,11 @@ release.
 
 ## On a Synology (Container Manager)
 
-1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.9.0`, or build it (above) and copy it over:
-   `docker save photoflock-server:0.9.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
-   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.9.0`.
+1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above) and copy it over:
+   `docker save photoflock-server:0.17.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
+   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.17.0`.
+   The prebuilt image is for Intel and AMD only: for an ARM NAS, build the `linux/arm64` one and use its tag,
+   `photoflock-server:0.17.0-arm64`, in both places.
 2. Make a folder for its data, e.g. `/volume1/docker/photoflock-server`, owned by the user that will run it.
 3. Find that user's IDs: Control Panel → User; or `id <user>` over SSH (the first user DSM made is usually 1026, group
    `users` is 100). Put them in `user:` in `docker-compose.yml`.
@@ -148,7 +151,11 @@ release.
 5. Container Manager → Project → Create → choose the folder holding `docker-compose.yml` → Done. The log shows one
    line per pass, e.g. `pass: 52113 files (12 read, 52101 unchanged), 41.0 MB hashed in 9.3s; archive …`.
 
-Then open `http://<nas-address>:8787/` for the status page.
+Then open `http://<nas-address>:8787/` for the status page, and sign in with the code in the container's log
+("Status page", below). For a library in Dropbox, connect it there ("With Dropbox", below): no app can connect before.
+
+The first device to connect is allowed. Each one after it reads at home only, until you allow it on a device that already
+is or on the status page ("Allowing a device", under "Connecting the apps"). Check there that the first was yours.
 
 Until a Mac with this folder as its Archive has opened the library (so its device file records the folder's samples),
 the helper only records itself and logs that it's waiting.
