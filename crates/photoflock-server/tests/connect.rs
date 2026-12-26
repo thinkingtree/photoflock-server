@@ -1905,6 +1905,35 @@ fn a_removed_devices_changes_are_withdrawn_and_its_list_deleted_later() {
     assert_eq!(list(MAC), Some((1, 1)));
 }
 
+/// Away from home a connection has five seconds to show it's a device's: the head of a list does, however long the list
+/// then takes to arrive.
+#[test]
+fn a_long_list_may_take_its_time_as_a_connections_first_request() {
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
+    let (_temp, helper, running, _, key) = approving("edits-slow");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let started = running.remote.as_ref().unwrap();
+    let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
+    let address = EndpointAddr::from_parts(started.id.parse().unwrap(), [TransportAddr::Ip(std::net::SocketAddr::from(([127, 0, 0, 1], port)))]);
+    let body = edits(0, (0..MOST).map(|n| rating(n, 3)).collect()).to_json().to_compact();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let answer = runtime.block_on(async {
+        let device = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let connection = device.connect(address, REMOTE_ALPN.as_bytes()).await.unwrap();
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        let head = format!("POST {} HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", paths::EDITS, mac.token, body.len());
+        send.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5_500)).await;
+        send.write_all(body.as_bytes()).await.unwrap();
+        send.finish().unwrap();
+        String::from_utf8(recv.read_to_end(1 << 16).await.unwrap()).unwrap()
+    });
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(r#""filed":true"#), "{answer}");
+}
+
 /// A removed device reads nothing, at home either, until someone allows it again: whatever it asks for, and however it
 /// comes back. A code from an allowed device lets it in as it does a new one.
 #[test]

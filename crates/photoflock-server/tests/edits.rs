@@ -9,7 +9,7 @@ use photoflock_server::access::{Access, Bearer, Known, Source};
 use photoflock_server::edits::Edits;
 use photoflock_server::library::Library;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Barrier};
 
 #[allow(dead_code)]
@@ -32,6 +32,7 @@ struct Setup {
     access: Arc<Access>,
     library: Arc<Library>,
     edits: Edits,
+    time: Arc<AtomicI64>,
 }
 
 fn library_file() -> Vec<u8> {
@@ -46,11 +47,13 @@ fn setup(name: &str, wrap: impl Fn(LocalStore) -> Arc<dyn Store>) -> Setup {
     std::fs::create_dir_all(temp.0.join(".photoflock/edits")).unwrap();
     std::fs::write(temp.0.join(".photoflock/library.json"), library_file()).unwrap();
     let store = wrap(LocalStore::open(&temp.0.join(".photoflock")).unwrap());
-    let clock: Clock = Arc::new(|| NOW);
+    let time = Arc::new(AtomicI64::new(NOW));
+    let ticking = time.clone();
+    let clock: Clock = Arc::new(move || ticking.load(Ordering::SeqCst));
     let access = Arc::new(Access::open(&temp.0.join("access.sqlite"), clock.clone()).unwrap());
     let library = Arc::new(Library::at(HELPER, store));
     let edits = Edits::new(HELPER, library.clone(), access.clone(), clock);
-    Setup { temp, access, library, edits }
+    Setup { temp, access, library, edits, time }
 }
 
 impl Setup {
@@ -166,6 +169,8 @@ fn a_list_that_cant_be_read_keeps_no_other_from_being_withdrawn() {
     let failed = s.edits.retire().unwrap_err();
     assert!(failed.contains("A.json"), "{failed}");
     assert_eq!(s.list("B"), Some((2, 0)));
+    assert_eq!(s.edits.retire(), Ok(0), "not every minute");
+    s.time.fetch_add(10 * 60, Ordering::SeqCst);
     assert!(s.edits.retire().is_err(), "tried again");
 }
 

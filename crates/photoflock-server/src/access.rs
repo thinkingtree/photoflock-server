@@ -172,7 +172,6 @@ fn kind_of(request: &EnrolRequest) -> Option<&'static str> {
     DEVICE_KINDS.into_iter().find(|kind| request.kind.as_deref() == Some(*kind))
 }
 
-/// Device IDs are what the apps make: UUIDs, or hex.
 impl Access {
     /// Opens the list. One from before devices were allowed one by one keeps every device it has as allowed
     /// (`AllowedHow::Before`). `devices` holds the allowed and the IDs refused (`revoked_at`), as that version knew it;

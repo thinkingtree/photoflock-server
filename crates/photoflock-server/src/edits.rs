@@ -18,6 +18,8 @@ const LIBRARY_VERSION: i64 = 1;
 const EMPTIED_KEPT: i64 = 30 * 24 * 60 * 60;
 /// How often the lists are looked over for ones to delete, with no device removed meanwhile.
 const LOOKED_OVER: i64 = 24 * 60 * 60;
+/// How soon they are again when one of them, or the library, couldn't be read or written.
+const FAILED_AGAIN: i64 = 10 * 60;
 
 pub struct Edits {
     helper: String,
@@ -31,7 +33,7 @@ pub struct Edits {
     filing: Mutex<HashSet<String>>,
     /// Held while a list is parsed, which takes many times its length: one at a time.
     parsing: Mutex<()>,
-    /// What `retire` last went through: the devices removed, and the library, then; and when.
+    /// What `retire` last went through: the devices removed, and the library, then; and when to go through it all again.
     retired: Mutex<Option<(u64, u64, i64)>>,
 }
 
@@ -159,18 +161,20 @@ impl Edits {
 
     /// Withdraws what removed devices still ask for: their lists are emptied, and deleted a month later. Only lists this
     /// server wrote, of devices someone removed on it. Does nothing when no device was removed since the last time, but
-    /// for once a day; one that fails keeps no other from it, and is tried again at the next call. So is all of it while a
-    /// list is being filed, which this doesn't wait for. Returns how many lists it changed.
+    /// for once a day; one that fails keeps no other from it, and is tried again in a while. While a list is being
+    /// filed this leaves it all for the next call. Returns how many lists it changed.
     pub fn retire(&self) -> Result<usize, String> {
         let now = (self.clock)();
         let (removals, library) = (self.access.removals(), self.library.generation());
-        let done = crate::db::lock(&self.retired).is_some_and(|(r, l, at)| (r, l) == (removals, library) && now - at < LOOKED_OVER);
+        let done = crate::db::lock(&self.retired).is_some_and(|(r, l, again)| (r, l) == (removals, library) && now < again);
         let Some(store) = self.library.pinned().filter(|_| !done) else { return Ok(0) };
         let _withdrawing = match self.withdrawing.try_write() {
             Ok(held) => held,
             Err(TryLockError::Poisoned(held)) => held.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(0),
         };
+        let done = |after: i64| *crate::db::lock(&self.retired) = Some((removals, library, now + after));
+        done(FAILED_AGAIN);
         let (mut changed, mut failed) = (0, None);
         for name in store.names(EDITS_FOLDER).map_err(|e| e.to_string())? {
             match name.strip_suffix(".json").filter(|id| phone_edits::is_edits_device(id)).map(|device| self.withdraw(store.as_ref(), device, now)) {
@@ -182,7 +186,7 @@ impl Edits {
         if let Some(failed) = failed {
             return Err(failed);
         }
-        *crate::db::lock(&self.retired) = Some((removals, library, now));
+        done(LOOKED_OVER);
         Ok(changed)
     }
 

@@ -564,6 +564,19 @@ impl Api {
         Ok(known)
     }
 
+    /// `Handler::body_limit`; `device` is called as `answer` does, before a body that may take long to arrive.
+    /// Only a list of changes is longer than the rest, and only from a device that may send one: checked before any of it
+    /// is read, so no one else can have the server hold it in memory.
+    pub fn longest_body(&self, request: &Request, most: usize, device: &dyn Fn()) -> Result<usize, Response> {
+        if (request.method.as_str(), request.path.as_str()) != ("POST", paths::EDITS) {
+            return Ok(most);
+        }
+        let known = self.caller(request)?;
+        device();
+        self.edits.permits(&known).map_err(api_error)?;
+        Ok(EditsRequest::LONGEST)
+    }
+
     /// Answers a request, calling `device` as soon as it has shown it came from an enrolled device: a token the helper
     /// knows (before the work it asked for, however long that takes), or an enrolment that just made one. Remote access
     /// (`remote.rs`) tells strangers from devices by it, so it's decided by the same token check that guards the
@@ -644,14 +657,8 @@ impl Handler for Api {
         self.answer(request, &|| {})
     }
 
-    /// Only a list of changes is longer than the rest, and only from a device that may send one: checked before any of it
-    /// is read, so no one else can have the server hold it in memory.
     fn body_limit(&self, request: &Request, most: usize) -> Result<usize, Response> {
-        if (request.method.as_str(), request.path.as_str()) != ("POST", paths::EDITS) {
-            return Ok(most);
-        }
-        self.edits.permits(&self.caller(request)?).map_err(api_error)?;
-        Ok(EditsRequest::LONGEST)
+        self.longest_body(request, most, &|| {})
     }
 
     fn common_headers(&self) -> &'static str {
@@ -801,8 +808,6 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let recorded = std::sync::atomic::AtomicU64::new(0);
     // `first`: the tick made as the helper starts, before the status page is up, which asks nothing of Dropbox (the
     // pass that follows, and the next tick, find the library).
-    // What last kept removed devices' changes from being withdrawn: said once, not every minute.
-    let kept = Mutex::new(None);
     let tick = move |first: bool| {
         if let (Some(link), false) = (&link, first) {
             link.retry();
@@ -825,14 +830,10 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
             Err(e) => problem(format!("connection key: {e}")),
         }
         if !first {
-            let retired = edits.retire();
-            if retired.as_ref().is_ok_and(|changed| *changed > 0) {
-                log("withdrew what removed devices still asked for");
-            }
-            let failed = retired.err();
-            let before = std::mem::replace(&mut *crate::db::lock(&kept), failed.clone());
-            if let Some(e) = failed.as_ref().filter(|_| failed != before) {
-                problem(format!("removed devices' changes: {e}"));
+            match edits.retire() {
+                Ok(0) => {}
+                Ok(_) => log("withdrew what removed devices still asked for"),
+                Err(e) => problem(format!("removed devices' changes: {e}")),
             }
         }
     };
