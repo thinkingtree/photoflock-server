@@ -70,7 +70,9 @@ and over remote access away from it (`HomeOrAway` tries home first), both framed
 (`flock_protocol::http1`). An app that holds the `RemoteAccess` itself can ask it (`route`) whether it goes through a relay or
 straight to the server right now. `flock-reader`'s `ServerSource` (its `server` feature) reads a library through it as a folder is read: the
 `.photoflock` files through the data routes and the photos through the library's listing and originals. `browse_archive` reads
-the Archive the server serves beside it the same way, under the ID the server publishes that folder's digest list with.
+the Archive the server serves beside it the same way, under the ID the server publishes that folder's digest list with. For
+a library and an Archive on different servers, `ServerSource::with_archive_on` takes a client for each: both servers write
+to the one `.photoflock`, which is read from the library's. An Archive the library's own server serves comes first.
 
 The message types, the enrolment proof and their golden files exist once, in `flock-protocol` and
 `conformance/protocol/`. The apps call the Rust code through their own bindings, so the HMAC is computed by the same
