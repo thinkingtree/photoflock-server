@@ -1,7 +1,7 @@
 //! A library read through a PhotoFlock server (`flock-client`), as a device that can't open the library's folder does:
 //! its `.photoflock` files from the server's data routes, and its photos from the server's library listing and
 //! originals (docs/connecting-apps.md), and those of the library's Archive when the server serves it too
-//! (`Source::archive`). A server that doesn't serve the library answers with errors, never with an
+//! (`Source::archive`), or when another does (`ServerSource::with_archive_on`). A server that doesn't serve the library answers with errors, never with an
 //! empty library.
 
 use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
@@ -29,6 +29,8 @@ pub struct ServerSource {
     info: Arc<Mutex<Option<Info>>>,
     /// The library's Archive, whether or not the server serves one; None for the Archive itself.
     archive: Option<Arc<ServerSource>>,
+    /// The Archive on another server, for when this one serves none.
+    elsewhere: Option<Arc<ServerSource>>,
 }
 
 /// The library's listing as the server last gave it, kept by its generation: listed again only once it changed.
@@ -42,10 +44,19 @@ struct Photos {
 impl ServerSource {
     /// The library `client`'s server serves. Nothing is asked until something is read.
     pub fn new(client: Arc<Client>) -> ServerSource {
+        ServerSource::with(client, None)
+    }
+
+    /// The library `client`'s server serves, and beside it, when that server serves no Archive, the one `archive`'s
+    /// server does. What says which Archive it is, and dates its photos, is read from the library.
+    pub fn with_archive_on(client: Arc<Client>, archive: Arc<Client>) -> ServerSource {
+        ServerSource::with(client, Some(archive))
+    }
+
+    fn with(client: Arc<Client>, elsewhere: Option<Arc<Client>>) -> ServerSource {
         let data = Arc::new(ServerData { client: client.clone(), entries: Mutex::new(None) });
         let store: Arc<dyn Store> = Arc::new(ScopedStore::read_only(data.clone()));
-        let info = Arc::new(Mutex::new(None));
-        let source = |folder, archive| ServerSource {
+        let source = |folder, client: &Arc<Client>, info: &Arc<Mutex<Option<Info>>>, archive, elsewhere| ServerSource {
             folder,
             client: client.clone(),
             data: data.clone(),
@@ -53,8 +64,12 @@ impl ServerSource {
             photos: Mutex::new(None),
             info: info.clone(),
             archive,
+            elsewhere,
         };
-        source(Folder::Library, Some(Arc::new(source(Folder::Archive, None))))
+        let info = Arc::default();
+        let archive = Arc::new(source(Folder::Archive, &client, &info, None, None));
+        let elsewhere = elsewhere.map(|client| Arc::new(source(Folder::Archive, &client, &Arc::default(), None, None)));
+        source(Folder::Library, &client, &info, Some(archive), elsewhere)
     }
 
     /// The server's `Info`, kept for `readiness` and `archive`.
@@ -62,6 +77,11 @@ impl ServerSource {
         let info = self.client.info().map_err(store_error)?;
         *self.info.lock().unwrap_or_else(|p| p.into_inner()) = Some(info.clone());
         Ok(info)
+    }
+
+    /// What the server said of itself last. Asks nothing.
+    fn last_info(&self) -> Option<Info> {
+        self.info.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The folder's photos: the listing kept, unless the server's generation moved on.
@@ -157,17 +177,27 @@ impl Source for ServerSource {
     /// library anew (before `Library::read` and `IndexCache::sync`): a device file new since then isn't seen until then.
     fn refresh(&self) -> Result<()> {
         self.info()?;
+        // Asked when the Archive is: a server that doesn't answer mustn't keep the library waiting.
+        if let Some(elsewhere) = &self.elsewhere {
+            elsewhere.info.lock().unwrap_or_else(|p| p.into_inner()).take();
+        }
         self.data.refresh().map(|_| ()).map_err(Into::into)
     }
 
     /// The Archive, when the server said at the last `refresh` (or listing) that it serves one. Its ID is the one the
     /// server publishes that folder's digest list (docs/format/facts.md) and base layer under: it found it by the
-    /// Archive's samples on disk, which a listing of photos couldn't tell as well (a sample may be any file).
+    /// Archive's samples on disk, which a listing of photos couldn't tell as well (a sample may be any file). When it's
+    /// another server's, that server is asked for the first time since the last `refresh` here, and an error is its.
     fn archive(&self) -> Result<Option<ServedArchive>> {
-        let info = self.info.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let (Some(info), Some(archive)) = (info, self.archive.clone()) else { return Ok(None) };
-        if info.folder(Folder::Archive).is_none() {
-            return Ok(None);
+        let serves = |info: &Info| info.folder(Folder::Archive).is_some();
+        let (Some(mut info), Some(mut archive)) = (self.last_info(), self.archive.clone()) else { return Ok(None) };
+        if !serves(&info) {
+            let Some(elsewhere) = &self.elsewhere else { return Ok(None) };
+            info = elsewhere.last_info().map_or_else(|| elsewhere.info(), Ok)?;
+            if !serves(&info) {
+                return Ok(None);
+            }
+            archive = elsewhere.clone();
         }
         let facts = ManifestedFolder::new(self.store.as_ref(), &format!("{FACTS_FOLDER}/{}", info.helper), &[]).manifest()?;
         let lists: BTreeSet<&str> = facts
@@ -198,8 +228,7 @@ impl Source for ServerSource {
 
     /// What the server said of the folder at the last `refresh` (or listing).
     fn readiness(&self) -> Option<Readiness> {
-        let info = self.info.lock().unwrap_or_else(|p| p.into_inner());
-        let info = info.as_ref()?;
+        let info = self.last_info()?;
         info.folder(self.folder).map(|served| Readiness {
             ready: served.ready,
             problem: served.problem.clone(),

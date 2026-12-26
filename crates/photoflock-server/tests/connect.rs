@@ -1331,6 +1331,87 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     assert!(source.archive().is_err());
 }
 
+/// The library on one server and its Archive on another, as for a library on a Mac's disk and an Archive on a NAS: both
+/// write to the one `.photoflock`, which the library's server serves.
+#[test]
+fn an_archive_on_another_server_reads_beside_the_library() {
+    use flock_reader::{browse, browse_archive, ServerSource, Source};
+    let temp = temp("server-source-elsewhere");
+    let library = temp.0.join("library");
+    // The Archive's server has the library's data, and no photos of the library's.
+    let mut with_archive = config_with(&temp.0, photoflock_server::previews::Mode::Off);
+    let archive = with_archive.photos.clone().unwrap();
+    let other_temp = self::temp("server-source-elsewhere-library");
+    let mut with_library = config_with(&other_temp.0, photoflock_server::previews::Mode::Off);
+    with_library.photos = None;
+    with_library.library_photos_setting = LibraryPhotos::At(library.clone());
+    with_library.library = with_archive.library.clone();
+    with_library.device_id = Some("9A8B7C6D-1111-4222-8333-444455556666".into());
+    let (filed, swept) = (jpeg(900, 600), jpeg(600, 900));
+    for (folder, photo) in [(&library, &filed), (&archive, &swept)] {
+        std::fs::create_dir_all(folder.join("2023")).unwrap();
+        std::fs::write(folder.join("2023/a.jpg"), photo).unwrap();
+    }
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let now = flock_format::time::now();
+    let data = LocalStore::open(&library.join(".photoflock")).unwrap();
+    let write = |path: &str, kind: &str, id: &str, value: String| {
+        let value = Json::parse(value.as_bytes()).unwrap();
+        data.write(path, &Envelope::new(kind, id, 1, now, DEVICE, value).encode()).unwrap();
+    };
+    write("library.json", "library", "library", r#"{"libraryID":"9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d"}"#.into());
+    write(
+        &format!("devices/{DEVICE}.json"),
+        "device",
+        DEVICE,
+        format!(
+            r#"{{"name":"Mac","seenAt":"{}","archiveIDs":{{"archive":{{"id":"{id}","since":"2026-01-01T00:00:00Z"}}}},"folders":{{"archive":{{"kind":"network","path":"Archive","samples":[{{"path":"2023/a.jpg","size":{}}}]}}}}}}"#,
+            flock_format::time::iso8601(now),
+            swept.len()
+        ),
+    );
+    let start = |config| {
+        let mut helper = Helper::open(config).unwrap();
+        let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
+        helper.pass().unwrap();
+        (helper, running)
+    };
+    let (library_helper, library_running) = start(with_library);
+    let (_archive_helper, archive_running) = start(with_archive);
+    // Each is enrolled with by its own key.
+    let client = |helper: String, address: String, fingerprint: &str| {
+        let store = library_helper.store.clone();
+        let key = Arc::new(move || store.data(&connect_path(&helper)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
+        let https = Arc::new(flock_client::PinnedHttps::new(vec![address], fingerprint, std::time::Duration::from_secs(10)));
+        Arc::new(flock_client::Client::new(https, DEVICE, "Sam's phone", None, Some(key)))
+    };
+    let of_library = client("9A8B7C6D-1111-4222-8333-444455556666".into(), library_running.address.to_string(), &library_running.fingerprint);
+    let of_archive = client(HELPER.into(), archive_running.address.to_string(), &archive_running.fingerprint);
+    let cache = temp.0.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let cache = LocalStore::open(&cache).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+
+    let alone = ServerSource::new(of_library.clone());
+    assert_eq!(browse(&alone, &cache, &never).unwrap().photos(), 1);
+    assert!(alone.archive().unwrap().is_none(), "the library's server serves none");
+
+    let both = ServerSource::with_archive_on(of_library.clone(), of_archive.clone());
+    assert_eq!(browse(&both, &cache, &never).unwrap().photos(), 1);
+    let beside = browse_archive(&both.archive().unwrap().unwrap(), &cache, &never);
+    assert_eq!((beside.id.as_deref(), beside.photos(), beside.indexed()), (Some(id), 1, 1), "{:?}", beside.index_problems);
+    assert!(beside.readiness.as_ref().is_some_and(|readiness| readiness.ready), "as its own server says");
+    let source = both.archive().unwrap().unwrap().source;
+    assert_eq!(source.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), swept);
+    assert_eq!(both.read("2023/a.jpg", 0, 1 << 20).unwrap().unwrap(), filed);
+
+    // Out of reach, the Archive is an error and the library still reads.
+    let nowhere = client(HELPER.into(), "127.0.0.1:1".into(), &archive_running.fingerprint);
+    let away = ServerSource::with_archive_on(of_library, nowhere);
+    assert_eq!(browse(&away, &cache, &never).unwrap().photos(), 1);
+    assert!(away.archive().is_err());
+}
+
 /// Enrols, carrying `token` as the apps do when they hold one.
 fn enrol_as(client: &Client, key: &ConnectKey, device: &str, name: &str, token: Option<&str>) -> Enrolled {
     let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
