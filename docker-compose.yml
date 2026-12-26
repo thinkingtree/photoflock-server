@@ -1,8 +1,9 @@
 # PhotoFlock's NAS helper on a Synology (Container Manager → Project → Create → upload this file).
-# Fill in the paths and the user below; see README.md for how to find them.
+# Fill in the paths, the user and the NAS's LAN address (192.168.1.10, three times) below; see README.md for how to find
+# them.
 services:
   photoflock-server:
-    # Intel and AMD only; for an ARM NAS, build it (README.md: "On a Synology").
+    # Intel and AMD only; for a 64-bit ARM NAS, build it (README.md: "On a Synology").
     image: ghcr.io/thinkingtree/photoflock-server:0.17.0
     container_name: photoflock-server
     restart: unless-stopped
@@ -25,8 +26,8 @@ services:
       # from the helper's device file in the library (README.md: "Connecting the apps").
       PHOTOFLOCK_ADDRESSES: "192.168.1.10:8788"
       # Apps that can open the library connect with the key the helper keeps in it, replaced daily. "off" refuses new
-      # apps (those already connected keep working until removed on the status page). A new one reads at home only, until
-      # it's allowed (README.md: "Allowing a device").
+      # apps (those already connected keep working until removed on the status page). After the first, a new one
+      # reads at home only until it's allowed (README.md: "Allowing a device").
       # PHOTOFLOCK_AUTO_CONNECT: "off"
       # Bonjour reaches the LAN only with host networking (see below); on this bridge network it's pointless.
       PHOTOFLOCK_BONJOUR: "off"
@@ -45,7 +46,7 @@ services:
       # PHOTOFLOCK_PREVIEW_LIMIT_GB: "40"
       # The library in Dropbox, read and written through Dropbox's API: connect it on the status page, signed in as
       # its owner. With no library mounted below, that's the default; with a mirror of the library mounted
-      # (below), set it.
+      # (below), set it. For a library that lives on the NAS, set it to "folder".
       # PHOTOFLOCK_LIBRARY: "dropbox"
       # PHOTOFLOCK_DROPBOX_LIBRARY: "/Photos"
       # Remote access (docs/remote-access.md): the API over iroh for apps away from
@@ -58,7 +59,9 @@ services:
       # A Cloud Sync mirror of the library, read-only, with PHOTOFLOCK_LIBRARY "dropbox" above (README.md: "With a
       # Cloud Sync mirror"): the helper indexes the library's photos from it, with Dropbox's listing as the truth.
       # - /volume1/CloudSync/Dropbox/Photos:/library:ro
-      # Or, for a library that lives on the NAS (no cloud): its .photoflock folder, read-write.
+      # Or, for a library that lives on the NAS (no cloud), with PHOTOFLOCK_LIBRARY "folder" above: its photos,
+      # read-only, and its .photoflock folder, read-write.
+      # - /volume1/PhotoFlock:/library:ro
       # - /volume1/PhotoFlock/.photoflock:/library/.photoflock
       # The helper's own identity, catalog, thumbnails, previews, certificate, key and access list. Keep it: a new one
       # rereads and rehashes every photo, and every app has to connect again.

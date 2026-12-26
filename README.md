@@ -138,16 +138,19 @@ release.
 
 ## On a Synology (Container Manager)
 
-1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above) and copy it over:
+1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above, after
+   `git checkout v0.17.0`: `main` can be ahead of the version it names) and copy it over:
    `docker save photoflock-server:0.17.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
    from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.17.0`.
-   The prebuilt image is for Intel and AMD only: for an ARM NAS, build the `linux/arm64` one and use its tag,
-   `photoflock-server:0.17.0-arm64`, in both places.
+   The prebuilt image is for Intel and AMD only: for a 64-bit ARM NAS, build the `linux/arm64` one and use its tag,
+   `photoflock-server:0.17.0-arm64`, in `docker save` and in `image:`.
 2. Make a folder for its data, e.g. `/volume1/docker/photoflock-server`, owned by the user that will run it.
 3. Find that user's IDs: Control Panel → User; or `id <user>` over SSH (the first user DSM made is usually 1026, group
    `users` is 100). Put them in `user:` in `docker-compose.yml`.
-4. Set the paths in `docker-compose.yml`: the photo shared folder (mounted read-only), the library (a mirror of it, its
-   `.photoflock` folder, or nothing for a library in Dropbox), and the data folder.
+4. Set the paths in `docker-compose.yml`: the photo shared folder (mounted read-only), the library (nothing for one in
+   Dropbox; for a mirror of it or a library on the NAS, the lines given there, with `PHOTOFLOCK_LIBRARY`), and the data
+   folder. Replace `192.168.1.10` with the NAS's own LAN address in all three places (`PHOTOFLOCK_ADDRESSES` and both
+   `ports:`), and give the NAS a fixed address, or the container stops starting when it changes.
 5. Container Manager → Project → Create → choose the folder holding `docker-compose.yml` → Done. The log shows one
    line per pass, e.g. `pass: 52113 files (12 read, 52101 unchanged), 41.0 MB hashed in 9.3s; archive …`.
 
@@ -155,7 +158,8 @@ Then open `http://<nas-address>:8787/` for the status page, and sign in with the
 ("Status page", below). For a library in Dropbox, connect it there ("With Dropbox", below): no app can connect before.
 
 The first device to connect is allowed. Each one after it reads at home only, until you allow it on a device that already
-is or on the status page ("Allowing a device", under "Connecting the apps"). Check there that the first was yours.
+is or on the status page, unless it's paired with an allowed device's code ("Allowing a device", under "Connecting the
+apps"). Check there that the first was yours.
 
 Until a Mac with this folder as its Archive has opened the library (so its device file records the folder's samples),
 the helper only records itself and logs that it's waiting.

@@ -12,9 +12,13 @@ fn versions<'a>(text: &'a str, marker: &str) -> Vec<&'a str> {
 fn the_setup_instructions_name_this_version() {
     let readme = include_str!("../../../README.md");
     let compose = include_str!("../../../docker-compose.yml");
-    for (file, text, marker) in
-        [("README.md", readme, "\nVersion "), ("README.md", readme, "photoflock-server:"), ("docker-compose.yml", compose, "photoflock-server:")]
-    {
+    let named = [
+        ("README.md", readme, "\nVersion "),
+        ("README.md", readme, "photoflock-server:"),
+        ("README.md", readme, "git checkout v"),
+        ("docker-compose.yml", compose, "photoflock-server:"),
+    ];
+    for (file, text, marker) in named {
         // `photoflock-server:` is also the compose file's service, which names no version.
         let named: Vec<_> = versions(text, marker).into_iter().filter(|v| !v.is_empty()).collect();
         assert!(!named.is_empty(), "{file} names no version after {marker:?}");
