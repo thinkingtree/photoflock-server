@@ -52,7 +52,7 @@ Every settings file, device file, lease and activity record is an envelope: a JS
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | integer | The envelope format. Currently **2**. |
-| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoBook`, `photoCard`, `printOrder`, `lease`, `activity`, `batches`, `helper-connect`. |
+| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoBook`, `photoCard`, `printOrder`, `photoEdits`, `photoEditOutcomes`, `lease`, `activity`, `batches`, `helper-connect`. |
 | `id` | string | The item's ID: usually the file name without `.json`. Empty for `collection.json`. |
 | `revision` | integer | Counts the file's versions. A writer writes one more than the highest it has seen. |
 | `modifiedAt` | date string | When it was last written. |

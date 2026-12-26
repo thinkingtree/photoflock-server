@@ -180,6 +180,7 @@ fn devices() {
         replaces: false,
         again: false,
         contested: false,
+        edits: None,
     };
     let list = DeviceList {
         devices: vec![
@@ -215,6 +216,34 @@ fn devices() {
     assert_eq!(DeviceAction::decode(&bytes).unwrap(), action);
 }
 
+/// The messages a device sends its changes with. The apps' own files for them come with the next set.
+#[test]
+fn edits() {
+    let changes = r#"[{"changedAt":"2026-12-26T21:39:12Z","id":"0b0f6f0e-6f0a-4a53-9a55-0f8c8f3f2b11","path":"a.jpg","rating":4,"root":"library"}]"#;
+    let changes = flock_format::json::Json::parse(changes.as_bytes()).unwrap();
+    let request = EditsRequest { base: 3, changes: changes.clone(), library: "9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d".into() };
+    let text = request.to_json().to_compact();
+    assert!(
+        text.starts_with(r#"{"base":3,"changes":[{"#) && text.ends_with(r#""library":"9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d","version":1}"#),
+        "{text}"
+    );
+    assert_eq!(EditsRequest::decode(text.as_bytes()).unwrap(), request);
+    assert!(EditsRequest::decode(text.replace(r#""version":1"#, r#""version":2"#).as_bytes()).is_err());
+
+    let written = changes.to_compact().replace("21:39:12", "21:30:00");
+    let written = flock_format::json::Json::parse(written.as_bytes()).unwrap();
+    let filed = EditsFiled::new(true, 4, &changes, written.as_array().unwrap());
+    let text = filed.to_json().to_compact();
+    assert_eq!(text, r#"{"dates":{"0b0f6f0e-6f0a-4a53-9a55-0f8c8f3f2b11":"2026-12-26T21:30:00Z"},"filed":true,"revision":4}"#);
+    assert_eq!(EditsFiled::decode(text.as_bytes()).unwrap(), filed);
+    assert_eq!(EditsFiled::new(false, 4, &changes, &[]).to_json().to_compact(), r#"{"filed":false,"revision":4}"#);
+
+    let switch = DeviceEdits { id: DEVICE.into(), edits: false };
+    assert_eq!(DeviceEdits::decode(switch.to_json().to_compact().as_bytes()).unwrap(), switch);
+    let off = ApiError::new(ErrorCode::EditsOff, "off");
+    assert_eq!(ApiError::decode(off.to_json().to_compact().as_bytes()).unwrap(), off);
+}
+
 #[test]
 fn info() {
     let info = Info {
@@ -232,6 +261,7 @@ fn info() {
         approved: None,
         waiting: 0,
         review: false,
+        edits: None,
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);

@@ -12,6 +12,7 @@
 
 use flock_format::browse_index;
 use flock_format::library::{DEVICES_FOLDER, FACTS_FOLDER, LIBRARY_PATH};
+use flock_format::phone_edits::edits_device;
 use flock_protocol::HELPERS_FOLDER;
 use flock_store::{Result, ScopedStore, Store, StoreError};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,13 +20,13 @@ use std::sync::{Arc, RwLock};
 
 /// What the helper may change in the library: its own device file, its own folders (`facts/<id>/`, `helpers/<id>/`),
 /// and browse indexes' base layers (`index/<id>.base/`: an Archive's, the library's or another folder's). Never a Mac's files, another device's, or the library's
-/// settings. A folder allowed is allowed with everything in it.
+/// settings. Also a phone's list of changes (`edits/<device-id>.json`), which it files for that phone (`edits.rs`). A folder allowed is allowed with everything in it.
 pub fn writable(helper: &str) -> flock_store::store::Writable {
     let device = format!("{DEVICES_FOLDER}/{helper}.json");
     let folders = [format!("{FACTS_FOLDER}/{helper}"), format!("{HELPERS_FOLDER}/{helper}")];
     Arc::new(move |path: &str| {
         let inside = |folder: &str| path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
-        if path == device || folders.iter().any(|f| inside(f)) {
+        if path == device || edits_device(path).is_some() || folders.iter().any(|f| inside(f)) {
             return true;
         }
         // `index/<id>.base` and what's in it; never `index/<id>/` (a Mac's) or `index` itself.
@@ -175,6 +176,7 @@ mod tests {
             "index/ARCHIVE.base",
             "index/ARCHIVE.base/lease.json",
             "index/ARCHIVE.base/rows-1.bin",
+            "edits/A1B2.json",
         ] {
             assert!(may(ok), "{ok}");
         }
@@ -190,6 +192,10 @@ mod tests {
             "index/ARCHIVE/manifest.json",
             "index/ARCHIVE.based/x",
             "index/.base",
+            "edits",
+            "edits/a/b.json",
+            "edits/a.json.bak",
+            "edit-outcomes/abc.json",
             "index/..base/x",
             "library.json",
             "collection.json",

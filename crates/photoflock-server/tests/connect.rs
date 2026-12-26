@@ -1661,7 +1661,8 @@ fn away_from_home_only_an_allowed_device_is_answered() {
     use common::remote_client::exchange;
     use iroh::endpoint::presets;
     use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
-    let (_temp, _helper, running, _, key) = approving("away");
+    let (_temp, helper, running, _, key) = approving("away");
+    a_library(&helper);
     let client = Client::new(running.address, &running.fingerprint);
     let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
     let visitor = enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
@@ -1692,6 +1693,7 @@ fn away_from_home_only_an_allowed_device_is_answered() {
             ("POST", paths::THUMBNAILS.to_string(), thumbnails),
             ("POST", paths::PREVIEWS.to_string(), previews),
             ("POST", paths::REMOTE_PROOF.to_string(), proof),
+            ("POST", paths::EDITS.to_string(), edits(0, vec![]).to_json()),
         ]
     };
     for (method, target, body) in reads() {
@@ -1707,6 +1709,12 @@ fn away_from_home_only_an_allowed_device_is_answered() {
     assert_eq!(devices(&client, &mac.token).devices[0].state, DeviceState::Waiting);
     // Allowed at home, the same token works away; removed, it stops.
     client.post(paths::DEVICES_ALLOW, Some(&mac.token), &action);
+    // A list of changes too, however long.
+    let long = edits(0, (0..MOST).map(|n| rating(n, 3)).collect());
+    let answer = ask(&visitor.token, "POST", paths::EDITS.into(), long.to_json());
+    assert!(EditsFiled::decode(&answer.body).unwrap().filed);
+    let changes = helper.store.data(&format!("edits/{VISITOR}.json")).unwrap().unwrap();
+    assert_eq!(Envelope::decode(&changes).unwrap().value.get("changes").unwrap().as_array().unwrap().len(), MOST as usize);
     assert_eq!(ask(&visitor.token, "GET", paths::INFO.into(), empty()).code, 200);
     client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json());
     // And what it asks for from away shows it as one that wants to connect again.
@@ -1715,6 +1723,215 @@ fn away_from_home_only_an_allowed_device_is_answered() {
         assert_eq!((answer.code, code(&answer)), (403, ErrorCode::Revoked), "{target}");
     }
     assert!(devices(&client, &mac.token).devices[0].again);
+}
+
+// ---- Changes made on a phone ----
+
+const LIBRARY: &str = "9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d";
+const MOST: i64 = flock_format::phone_edits::MOST_CHANGES as i64;
+
+/// Makes the helper's folder a library (`library.json`).
+fn a_library(helper: &Helper) {
+    let value = Json::parse(format!(r#"{{"libraryID":"{LIBRARY}"}}"#).as_bytes()).unwrap();
+    let path = helper.config.library.join("library.json");
+    std::fs::write(path, Envelope::new("library", "library", 1, NOW, "mac", value).encode()).unwrap();
+}
+
+fn rating(n: i64, stars: i64) -> Json {
+    let text = format!(
+        r#"{{"id":"00000000-0000-4000-8000-{n:012x}","root":"library","path":"2026/Lake Days/IMG_{n}.jpg","rating":{stars},"changedAt":"2026-01-02T03:04:05Z"}}"#
+    );
+    Json::parse(text.as_bytes()).unwrap()
+}
+
+fn edits(base: i64, changes: Vec<Json>) -> EditsRequest {
+    EditsRequest { base, library: LIBRARY.into(), changes: Json::Array(changes) }
+}
+
+#[test]
+fn a_devices_changes_are_filed_under_its_own_id_and_nowhere_else() {
+    let (temp, helper, running, _, key) = approving("edits");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    let send = |token: &str, request: &EditsRequest| client.post(paths::EDITS, Some(token), &request.to_json());
+    let filed = |answer: Answer| EditsFiled::decode(&answer.body).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&answer.body)));
+    let list = || helper.store.data(&format!("edits/{DEVICE}.json")).unwrap().map(|d| Envelope::decode(&d).unwrap());
+    let info = |token: &str| Info::decode(&client.get(paths::INFO, Some(token)).body).unwrap().edits;
+
+    // Not without a token, nor while it waits to be allowed.
+    let one = edits(0, vec![rating(1, 4)]);
+    assert_eq!(client.post(paths::EDITS, None, &one.to_json()).code, 401);
+    assert_eq!(code(&send(&phone.token, &one)), ErrorCode::NotApproved);
+    assert_eq!((info(&phone.token), info(&mac.token)), (Some(false), Some(true)));
+    assert!(list().is_none() && !temp.0.join("library/.photoflock/edits").exists());
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+
+    let before = walk(&temp.0.join("library"));
+    assert_eq!(filed(send(&phone.token, &one)), EditsFiled { filed: true, revision: 1, dates: Default::default() });
+    let written: Vec<String> = walk(&temp.0.join("library")).into_iter().filter(|p| !before.contains(p)).collect();
+    assert_eq!(written.len(), 1, "one file, its own: {written:?}");
+    let first = list().unwrap();
+    assert_eq!((first.kind.as_str(), first.id.as_str(), first.revision, first.modified_by.as_str()), ("photoEdits", DEVICE, 1, HELPER));
+    assert_eq!(first.value.get("name").and_then(Json::as_str), Some("Sam's iPhone"), "as the server knows it");
+    assert_eq!(first.value.get("changes"), Some(&one.changes));
+
+    // The same list sent again (its answer was lost) is the one there is; another made from an older one isn't filed.
+    assert_eq!(filed(send(&phone.token, &one)).revision, 1);
+    assert_eq!(filed(send(&phone.token, &edits(1, vec![rating(2, 5)]))).revision, 2);
+    let late = filed(send(&phone.token, &one));
+    assert_eq!((late.filed, late.revision), (false, 2), "delayed on its way: what was withdrawn stays so");
+    assert_eq!(list().unwrap().value.get("changes"), Some(&Json::Array(vec![rating(2, 5)])));
+
+    // What isn't a list, or is for another library, changes nothing.
+    let elsewhere = EditsRequest { library: "0b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d".into(), ..edits(2, vec![]) };
+    assert_eq!(code(&send(&phone.token, &elsewhere)), ErrorCode::NotFound);
+    let outside = Json::parse(rating(3, 1).to_compact().replace("2026/Lake Days", "../..").as_bytes()).unwrap();
+    assert_eq!(code(&send(&phone.token, &edits(2, vec![outside]))), ErrorCode::BadRequest);
+    assert_eq!(code(&send(&phone.token, &edits(2, (0..=MOST).map(|n| rating(n, 1)).collect()))), ErrorCode::BadRequest);
+    assert_eq!(client.get(paths::EDITS, Some(&phone.token)).code, 404, "only sent");
+    assert_eq!(list().unwrap().revision, 2);
+
+    // One a newer server wrote isn't written over; a damaged one is.
+    let path = temp.0.join(format!("library/.photoflock/edits/{DEVICE}.json"));
+    let mut newer = list().unwrap();
+    newer.format = 3;
+    std::fs::write(&path, newer.encode()).unwrap();
+    assert_eq!(code(&send(&phone.token, &edits(2, vec![]))), ErrorCode::BadRequest);
+    std::fs::write(&path, b"{\"half\":").unwrap();
+    assert_eq!(filed(send(&phone.token, &edits(2, vec![]))).revision, 0);
+    assert_eq!(filed(send(&phone.token, &edits(0, vec![]))).revision, 1);
+}
+
+#[test]
+fn only_a_device_that_may_send_changes_has_a_long_body_read() {
+    let (_temp, helper, running, _, key) = approving("edits-long");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    let long = edits(0, (0..MOST).map(|n| rating(n, 3)).collect()).to_json();
+    assert!(long.to_compact().len() > 512 * 1024);
+    assert_eq!(client.post(paths::EDITS, Some(&mac.token), &long).code, 200);
+    // Refused by its head, with the reason a short one gets.
+    assert_eq!(code(&client.post(paths::EDITS, None, &long)), ErrorCode::Token);
+    assert_eq!(code(&client.post(paths::EDITS, Some(&phone.token), &long)), ErrorCode::NotApproved);
+    client.post(paths::DEVICES_EDITS, Some(&mac.token), &DeviceEdits { id: MAC.into(), edits: false }.to_json());
+    assert_eq!(code(&client.post(paths::EDITS, Some(&mac.token), &long)), ErrorCode::EditsOff);
+    // No other request has a long one. The connection may close on what's still being sent.
+    let sent = client.send("POST", paths::THUMBNAILS, Some(&mac.token), &[], long.to_compact().as_bytes());
+    assert!(sent.as_ref().map_or(true, |answer| answer.code == 413), "{:?}", sent.map(|a| a.code));
+    assert!(helper.store.data(&format!("edits/{DEVICE}.json")).unwrap().is_none());
+}
+
+#[test]
+fn changes_are_switched_off_for_one_device_and_stay_off() {
+    let (_temp, helper, running, _, key) = approving("edits-off");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    let switch = |token: &str, edits: bool| client.post(paths::DEVICES_EDITS, Some(token), &DeviceEdits { id: DEVICE.into(), edits }.to_json());
+    let allow = || {
+        let id = devices(&client, &mac.token).devices.into_iter().find(|d| d.state == DeviceState::Waiting).unwrap().id;
+        client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+    };
+    let shown = || devices(&client, &mac.token).devices.into_iter().find(|d| d.id == DEVICE).unwrap().edits;
+    let send = |base: i64, n: i64| client.post(paths::EDITS, Some(&phone.token), &edits(base, vec![rating(n, 4)]).to_json());
+    assert_eq!(code(&switch(&phone.token, true)), ErrorCode::NotApproved);
+    assert_eq!(code(&switch(&mac.token, false)), ErrorCode::NotFound, "only an allowed one has a switch");
+    allow();
+    assert_eq!(shown(), Some(true));
+    assert_eq!(send(0, 1).code, 200);
+    let list = DeviceList::decode(&switch(&mac.token, false).body).unwrap();
+    assert_eq!(list.devices.iter().find(|d| d.id == DEVICE).unwrap().edits, Some(false));
+    assert_eq!(code(&send(1, 2)), ErrorCode::EditsOff);
+    let info = Info::decode(&client.get(paths::INFO, Some(&phone.token)).body).unwrap();
+    assert_eq!((info.approved, info.edits), (Some(true), Some(false)), "it still reads");
+    let kept = Envelope::decode(&helper.store.data(&format!("edits/{DEVICE}.json")).unwrap().unwrap()).unwrap();
+    assert_eq!(kept.revision, 1, "what it sent stays");
+    // Neither removing it and allowing it again, nor a pairing code, switches them on.
+    client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: DEVICE.into() }.to_json());
+    client.get(paths::INFO, Some(&phone.token));
+    allow();
+    assert_eq!(shown(), Some(false));
+    let pairing = PairingKey::decode(&client.post(paths::PAIRING, Some(&mac.token), &empty()).body).unwrap();
+    let handed_on = ConnectKey { helper: HELPER.into(), key_id: pairing.key_id, secret: pairing.secret, created_at: 0 };
+    enrol_as(&client, &handed_on, DEVICE, "Sam's iPhone", None);
+    assert_eq!(shown(), Some(false));
+    switch(&mac.token, true);
+    assert_eq!(shown(), Some(true));
+}
+
+#[test]
+fn a_removed_devices_changes_are_withdrawn_and_its_list_deleted_later() {
+    let (temp, helper, running, _, key) = approving("edits-removed");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+    for token in [&mac.token, &phone.token] {
+        assert_eq!(client.post(paths::EDITS, Some(token), &edits(0, vec![rating(1, 4)]).to_json()).code, 200);
+    }
+    // A list of a device this server never knew is another server's business.
+    let folder = temp.0.join("library/.photoflock/edits");
+    std::fs::copy(folder.join(format!("{DEVICE}.json")), folder.join("UNKNOWN.json")).unwrap();
+    let time = Arc::new(AtomicI64::new(flock_format::time::now()));
+    let ticking = time.clone();
+    let edits_of = photoflock_server::edits::Edits::new(
+        HELPER,
+        helper.library.clone(),
+        running.access.clone(),
+        Arc::new(move || ticking.load(Ordering::SeqCst)),
+    );
+    let list = |device: &str| {
+        let data = helper.store.data(&format!("edits/{device}.json")).unwrap()?;
+        let list = Envelope::decode(&data).unwrap();
+        Some((list.revision, list.value.get("changes").unwrap().as_array().unwrap().len()))
+    };
+    assert_eq!(edits_of.retire(), Ok(0));
+    client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: DEVICE.into() }.to_json());
+    assert_eq!(edits_of.retire(), Ok(1));
+    assert_eq!((list(DEVICE), list(MAC), list("UNKNOWN")), (Some((2, 0)), Some((1, 1)), Some((1, 1))));
+    assert_eq!(edits_of.retire(), Ok(0));
+    time.fetch_add(29 * DAY, Ordering::SeqCst);
+    assert_eq!((edits_of.retire(), list(DEVICE)), (Ok(0), Some((2, 0))));
+    time.fetch_add(DAY, Ordering::SeqCst);
+    assert_eq!((edits_of.retire(), list(DEVICE)), (Ok(1), None));
+    assert_eq!(list(MAC), Some((1, 1)));
+}
+
+/// Away from home a connection has five seconds to show it's a device's: the head of a list does, however long the list
+/// then takes to arrive.
+#[test]
+fn a_long_list_may_take_its_time_as_a_connections_first_request() {
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
+    let (_temp, helper, running, _, key) = approving("edits-slow");
+    a_library(&helper);
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let started = running.remote.as_ref().unwrap();
+    let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
+    let address = EndpointAddr::from_parts(started.id.parse().unwrap(), [TransportAddr::Ip(std::net::SocketAddr::from(([127, 0, 0, 1], port)))]);
+    let body = edits(0, (0..MOST).map(|n| rating(n, 3)).collect()).to_json().to_compact();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let answer = runtime.block_on(async {
+        let device = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let connection = device.connect(address, REMOTE_ALPN.as_bytes()).await.unwrap();
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        let head = format!("POST {} HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", paths::EDITS, mac.token, body.len());
+        send.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5_500)).await;
+        send.write_all(body.as_bytes()).await.unwrap();
+        send.finish().unwrap();
+        String::from_utf8(recv.read_to_end(1 << 16).await.unwrap()).unwrap()
+    });
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(r#""filed":true"#), "{answer}");
 }
 
 /// A removed device reads nothing, at home either, until someone allows it again: whatever it asks for, and however it

@@ -15,13 +15,14 @@
 
 use crate::http::Peer;
 use flock_format::hashes::sha256_hex;
+use flock_format::phone_edits::is_edits_device;
 use flock_protocol::hmac::{bound_enrol_proof, enrol_proof, same};
 use flock_protocol::{AllowedHow, ApiError, DeviceEntry, DeviceList, DeviceState, EnrolRequest, ErrorCode, DEVICE_KINDS};
 use flock_store::Clock;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// How long a nonce may be used for.
@@ -132,6 +133,8 @@ pub struct Access {
     allow_folder: PathBuf,
     /// An allowed device's token was used (the fact `used`): see `enrol`'s first device.
     used: AtomicBool,
+    /// Counts the devices removed while this runs (`removals`).
+    removals: AtomicU64,
 }
 
 /// Characters that show nothing or reorder what's around them: two names that look the same could differ by them.
@@ -167,11 +170,6 @@ fn same_name(name: &str) -> String {
 
 fn kind_of(request: &EnrolRequest) -> Option<&'static str> {
     DEVICE_KINDS.into_iter().find(|kind| request.kind.as_deref() == Some(*kind))
-}
-
-/// Device IDs are what the apps make: UUIDs, or hex.
-fn valid_device(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl Access {
@@ -219,7 +217,14 @@ impl Access {
         let used = change.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE name='used')", [], |r| r.get(0))?;
         change.commit()?;
         let allow_folder = path.parent().unwrap_or(Path::new("")).join(ALLOW_FOLDER);
-        Ok(Access { db: Mutex::new(db), nonces: Mutex::new((0, HashMap::new())), clock, allow_folder, used: AtomicBool::new(used) })
+        Ok(Access {
+            db: Mutex::new(db),
+            nonces: Mutex::new((0, HashMap::new())),
+            clock,
+            allow_folder,
+            used: AtomicBool::new(used),
+            removals: AtomicU64::new(0),
+        })
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -276,7 +281,7 @@ impl Access {
         current: Option<&str>,
         secret: impl Fn(&str) -> Option<([u8; 32], Source)>,
     ) -> Result<Admitted, ApiError> {
-        if !valid_device(&request.device) {
+        if !is_edits_device(&request.device) {
             return Err(ApiError::new(ErrorCode::BadRequest, "not a device ID"));
         }
         // The nonce is used up whatever follows, so a proof can't be tried twice against it.
@@ -475,6 +480,42 @@ impl Access {
         Ok(Bearer::Known(known))
     }
 
+    /// Whether changes made on an allowed device are taken (`edits.rs`): yes, unless someone switched them off for it.
+    pub fn may_edit(&self, device: &str) -> bool {
+        let allowed =
+            "SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM facts WHERE name='edits-off:' || ?1)";
+        self.db().query_row(allowed, params![device], |_| Ok(())).is_ok()
+    }
+
+    /// Switches changes from an allowed device on or off; false when there's none with that ID. Off is kept apart from its row,
+    /// so it stays off when the device enrols again, or is removed and allowed again, by an older server too.
+    pub fn set_edits(&self, device: &str, edits: bool) -> rusqlite::Result<bool> {
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let allowed =
+            change.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL)", params![device], |r| r.get(0))?;
+        if allowed {
+            let set = if edits {
+                "DELETE FROM facts WHERE name='edits-off:' || ?1"
+            } else {
+                "INSERT OR IGNORE INTO facts(name) VALUES('edits-off:' || ?1)"
+            };
+            change.execute(set, params![device])?;
+        }
+        change.commit()?;
+        Ok(allowed)
+    }
+
+    /// Whether someone removed the device with this ID, and it hasn't been allowed since. Not one this server never knew.
+    pub fn is_removed(&self, device: &str) -> rusqlite::Result<bool> {
+        self.db().query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NOT NULL)", params![device], |r| r.get(0))
+    }
+
+    /// Changes whenever a device is removed.
+    pub fn removals(&self) -> u64 {
+        self.removals.load(Ordering::SeqCst)
+    }
+
     /// Whether an allowing (`Known.grant`) still stands.
     pub fn holds(&self, grant: &str) -> bool {
         self.db().query_row("SELECT 1 FROM devices WHERE grant_id=?1 AND revoked_at IS NULL", params![grant], |_| Ok(())).is_ok()
@@ -529,6 +570,7 @@ impl Access {
         }
         keep_removed(&change)?;
         change.commit()?;
+        self.removals.fetch_add(1, Ordering::SeqCst);
         Ok(removed > 0)
     }
 
@@ -559,10 +601,10 @@ impl Access {
                  SELECT id, name, kind, since, seen_at, 'waiting', NULL, NULL,
                         EXISTS(SELECT 1 FROM devices d WHERE d.device=pending.device AND d.revoked_at IS NULL)
                             OR EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), again,
-                        EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), 0 AS place
+                        EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), NULL, 0 AS place
                  FROM pending
                  UNION ALL
-                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, 1 FROM devices WHERE revoked_at IS NULL
+                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, NOT EXISTS(SELECT 1 FROM facts WHERE facts.name='edits-off:' || device), 1 FROM devices WHERE revoked_at IS NULL
                  ORDER BY place, 4 DESC, 1"
             ))?;
             let rows = statement.query_map([], |r| {
@@ -579,6 +621,7 @@ impl Access {
                     replaces: r.get(8)?,
                     again: r.get(9)?,
                     contested: r.get(10)?,
+                    edits: r.get(11)?,
                 })
             })?;
             rows.collect()

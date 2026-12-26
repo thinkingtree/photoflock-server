@@ -199,9 +199,18 @@ struct Vouching {
     vouched: Arc<std::sync::atomic::AtomicBool>,
 }
 
+impl Vouching {
+    fn vouch(&self) {
+        self.vouched.store(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 impl Handler for Vouching {
     fn handle(&self, request: &http::Request) -> http::Response {
-        self.api.answer(request, &|| self.vouched.store(true, std::sync::atomic::Ordering::SeqCst))
+        self.api.answer(request, &|| self.vouch())
+    }
+    fn body_limit(&self, request: &http::Request, most: usize) -> Result<usize, http::Response> {
+        self.api.longest_body(request, most, &|| self.vouch())
     }
     fn common_headers(&self) -> &'static str {
         self.api.common_headers()
