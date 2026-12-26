@@ -1385,12 +1385,26 @@ fn an_archive_on_another_server_reads_beside_the_library() {
     };
     let (library_helper, library_running) = start(with_library);
     let (mut archive_helper, archive_running) = start(with_archive);
+    /// Counts what's asked of a server.
+    struct Counting(flock_client::PinnedHttps, Arc<std::sync::atomic::AtomicUsize>);
+    impl flock_client::Transport for Counting {
+        fn send(&self, request: &flock_client::Request) -> flock_client::Result<flock_client::Exchanged> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0.send(request)
+        }
+        fn certificate(&self) -> Option<&str> {
+            self.0.certificate()
+        }
+    }
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // Each is enrolled with by its own key.
     let client = |helper: String, address: String, fingerprint: &str| {
         let store = library_helper.store.clone();
+        let helper_is_archives = helper == HELPER;
         let key = Arc::new(move || store.data(&connect_path(&helper)).ok().flatten().and_then(|d| ConnectKey::decode(&d).ok()));
-        let https = Arc::new(flock_client::PinnedHttps::new(vec![address], fingerprint, std::time::Duration::from_secs(10)));
-        Arc::new(flock_client::Client::new(https, DEVICE, "Sam's phone", None, Some(key)))
+        let count = if helper_is_archives { asked.clone() } else { Arc::default() };
+        let https = flock_client::PinnedHttps::new(vec![address], fingerprint, std::time::Duration::from_secs(10));
+        Arc::new(flock_client::Client::new(Arc::new(Counting(https, count)), DEVICE, "Sam's phone", None, Some(key)))
     };
     let of_library = client("9A8B7C6D-1111-4222-8333-444455556666".into(), library_running.address.to_string(), &library_running.fingerprint);
     let of_archive = client(HELPER.into(), archive_running.address.to_string(), &archive_running.fingerprint);
@@ -1415,7 +1429,13 @@ fn an_archive_on_another_server_reads_beside_the_library() {
     // One held while the library is read again is as ready as its server last said.
     browse(&both, &cache, &never).unwrap();
     assert!(source.readiness().is_some_and(|readiness| readiness.ready));
-    // Its server is asked anew after that, for what changed there since.
+    // Its server is asked anew after that, once.
+    let asks = || {
+        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        both.archive().unwrap().unwrap();
+        asked.load(std::sync::atomic::Ordering::SeqCst) - before
+    };
+    assert_eq!((asks(), asks()), (1, 0));
     std::fs::write(archive.join("2023/b.jpg"), jpeg(640, 480)).unwrap();
     archive_helper.pass().unwrap();
     assert_eq!(browse_archive(&both.archive().unwrap().unwrap(), &cache, &never).photos(), 2);
