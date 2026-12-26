@@ -153,8 +153,7 @@ timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` run
 
 `PHOTOFLOCK_LIBRARY=dropbox|folder`. Unset, it's decided once at start: the mounted folder when something is mounted
 at the library path or it holds a `library.json`, otherwise Dropbox. So a compose file with a library mount keeps
-working, one without uses Dropbox, and a mount that's briefly empty stays the folder rather than quietly switching.
-Set `folder` for a library that lives on this machine.
+working, and one without uses Dropbox. Set `folder` for a library kept on this machine, not in Dropbox.
 
 ## Testing
 

@@ -275,7 +275,7 @@ how many. A drive's
 | `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
 | `--photos DIR` / `--no-photos` | `PHOTOFLOCK_PHOTOS` (a folder, or `off` for no Archive) | `/photos` (on Windows none) |
 | `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` (on Windows none: Dropbox unless one is named) |
-| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox. Set `folder` for a library on this machine |
+| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox. Set `folder` for a library kept on this machine, not in Dropbox |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox (none for a library in a folder on disk) |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
@@ -467,11 +467,11 @@ your relay admits is up to its own configuration.
 
 When the library lives in Dropbox, the helper reads and writes its `.photoflock` through Dropbox's API: no sync client
 and no synced copy needed. That's the default when nothing is mounted at `/library/.photoflock`. With a folder mounted
-(a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, something mounted is taken as the library's
-folder, not swapped for Dropbox (but set `folder` for a library on this machine: see [Settings](#settings)). With
-Dropbox chosen, the helper never reads or writes the mounted `.photoflock` itself: the photos beside it are read,
-read-only, as the library's ("With a Cloud Sync mirror"), and the API serves the
-mirror's `.photoflock` to devices only while it names the library the helper reads through Dropbox.
+(a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, a mounted library is taken as the library's
+folder (set `folder` for one kept on this machine, not in Dropbox: see [Settings](#settings)). With Dropbox chosen, the
+helper never reads or writes the mounted `.photoflock` itself: the photos beside it are read, read-only, as the
+library's ("With a Cloud Sync mirror"), and the API serves the mirror's `.photoflock` to devices only while it names the
+library the helper reads through Dropbox.
 
 1. Open the status page, signed in (above), and, under **Library in Dropbox**, choose **Open Dropbox to allow the
    helper**. Dropbox asks you to sign in and allow "PhotoFlock NAS Helper", then shows a code.
