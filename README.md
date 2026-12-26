@@ -470,8 +470,9 @@ limited in the helper, beneath every writer, to its own files listed above. How 
 - A lease is created in **add** mode, so it never replaces one that's there; everything else (hash-named shards,
   manifests, the device file) is uploaded in **overwrite** mode. Each upload's content hash is checked against what
   Dropbox stored.
-- A lease's heartbeat, its release, and taking over a stale one all act only at the revision just read, so another
-  device's lease written meanwhile is left alone.
+- A lease given back stays in its file, marked as ended, because Dropbox notifies you of deleted files.
+- A lease's heartbeat, its release, and taking over an ended or stale one all act only at the revision just read, so
+  another device's lease written meanwhile is left alone.
 - Only Dropbox's `conflict` reads as "someone else's file is there" and only `not_found` as "nothing there". Anything
   else (a full Dropbox, a name it won't take) is an error for the pass, and too many writes at once is waited out.
 - Listings follow Dropbox's cursor; calls Dropbox asks to slow down (429) or that fail on its side are retried after

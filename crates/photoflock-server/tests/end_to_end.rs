@@ -501,7 +501,7 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
     assert!(!helper.library_changed());
     assert!(report.complete, "{:?}", report.problems);
     assert!(matches!(report.base, Some(Outcome::Saved { .. })), "{report:?}");
-    let made: BTreeMap<String, Vec<u8>> = dropbox
+    let mut made: BTreeMap<String, Vec<u8>> = dropbox
         .state
         .lock()
         .unwrap()
@@ -511,15 +511,31 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
         .collect();
     assert_format_paths(dropbox.state.lock().unwrap().files.values().map(|f| &f.display));
     let stored = tree(&conformance().join("rust-output/.photoflock"));
+    // In Dropbox the lease's file stays, ended; nothing was deleted.
+    let lease = made.remove(&format!("index/{ARCHIVE}.base/lease.json")).expect("left in place");
+    let lease = flock_format::lease::Lease::from_envelope(&flock_format::envelope::Envelope::decode(&lease).unwrap()).unwrap();
+    assert!(lease.device == HELPER && lease.is_ended() && !lease.is_live(now()));
+    assert!(!dropbox.calls().iter().any(|c| c == "2/files/delete_v2"));
     assert_eq!(made.keys().collect::<Vec<_>>(), stored.keys().collect::<Vec<_>>());
     for (path, data) in &made {
         assert!(stored.get(path) == Some(data), "{path} differs from rust-output");
     }
-    // A second pass changes nothing.
-    let files = dropbox.state.lock().unwrap().files.clone();
+    // A second pass changes nothing: no upload, and no delete, which Dropbox would tell the person about (a lease
+    // taken and given back for nothing is both).
+    let changes = dropbox.state.lock().unwrap().changes.clone();
     let report = helper.pass().unwrap();
     assert_eq!(report.base, Some(Outcome::Unchanged));
-    assert_eq!(dropbox.state.lock().unwrap().files.values().map(|f| f.rev).collect::<Vec<_>>(), files.values().map(|f| f.rev).collect::<Vec<_>>());
+    assert_eq!(dropbox.state.lock().unwrap().changes, changes);
+    // A file gone from the layer is written again, though the manifest lists it.
+    let rows = format!("/photos/.photoflock/index/{}.base/rows/", ARCHIVE.to_lowercase());
+    let (gone, file) = {
+        let mut state = dropbox.state.lock().unwrap();
+        let gone = state.files.keys().find(|p| p.starts_with(&rows)).cloned().expect("a row shard");
+        let file = state.files.remove(&gone).unwrap();
+        (gone, file)
+    };
+    helper.pass().unwrap();
+    assert_eq!(dropbox.state.lock().unwrap().files.get(&gone).map(|f| f.data.clone()), Some(file.data));
 
     // Opened again with Dropbox down: it starts at once, asks nothing of Dropbox, and has no library until Dropbox
     // answers; then the next retry (each minute, and before each pass) puts it back.
@@ -859,4 +875,37 @@ fn photos_no_nas_folder_holds_are_read_through_dropbox_once() {
     let downloaded = camera.downloaded.unwrap();
     assert_eq!((downloaded.read, downloaded.left), (1, 2), "one larger than the budget, then no more");
     assert_eq!((camera.listed, camera.indexed), (6, 4), "the first and its copy");
+}
+
+/// A layer left alone this pass, for whatever reason, changes nothing in Dropbox: not even a lease made and deleted.
+#[test]
+fn a_layer_with_nothing_to_write_never_touches_its_lease() {
+    use flock_format::browse_index::{Kind, Role, Row};
+    use photoflock_server::catalog::Catalog;
+    use photoflock_server::publish::{publish_base, Writers, SHRINK_SETTLES};
+    use std::sync::Arc;
+
+    let dropbox = mock::Mock::start();
+    let store: Arc<dyn flock_store::Store> = Arc::new(flock_dropbox::DropboxStore::new(dropbox.client(), "/Photos/.photoflock").unwrap());
+    let sample = sample();
+    let catalog = Catalog::open(&sample.data.join("layer.sqlite")).unwrap();
+    let rows: Vec<Row> = (0..10).map(|i| Row::new(&format!("{i}.jpg"), 1, now(), Kind::Photo)).collect();
+    let publish = |device: &str, count: usize, at: i64| {
+        let before = dropbox.state.lock().unwrap().changes.len();
+        let writers = Writers { active: &|_| true };
+        let clock: flock_store::Clock = Arc::new(move || at);
+        let outcome =
+            publish_base(store.clone(), &catalog, clock, &writers, device, "NAS", Role::Archive, ARCHIVE, None, "UTC", &rows[..count]).unwrap();
+        (outcome, dropbox.state.lock().unwrap().changes.len() - before)
+    };
+    let t = now();
+    assert!(matches!(publish("nas", 10, t), (Outcome::Saved { .. }, 1..)));
+    assert_eq!(publish("nas", 10, t + 60), (Outcome::Unchanged, 0));
+    assert_eq!(publish("other", 9, t + 60), (Outcome::FullerElsewhere { writer: "nas".into(), listed: 10, now: 9 }, 0));
+    // A drop waits its hour, watched afresh when the rows came back meanwhile.
+    let waiting = (Outcome::ShrinkWaiting { now: 2, listed: 10 }, 0);
+    assert_eq!(publish("nas", 2, t + 120), waiting);
+    assert_eq!(publish("nas", 10, t + 180), (Outcome::Unchanged, 0));
+    assert_eq!(publish("nas", 2, t + 120 + SHRINK_SETTLES), waiting);
+    assert!(matches!(publish("nas", 2, t + 120 + 2 * SHRINK_SETTLES), (Outcome::Saved { .. }, 1..)));
 }

@@ -141,6 +141,9 @@ impl Store for Library {
     fn replace_if(&self, path: &str, expected: &[u8], new: Option<&[u8]>) -> Result<bool> {
         self.store()?.replace_if(path, expected, new)
     }
+    fn keeps_lease_files(&self) -> bool {
+        self.pinned().is_some_and(|store| store.keeps_lease_files())
+    }
     fn content_hashes(&self, folder: &str) -> Result<Option<std::collections::HashMap<String, String>>> {
         self.store()?.content_hashes(folder)
     }

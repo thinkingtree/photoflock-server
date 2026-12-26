@@ -51,7 +51,11 @@ check just before replacing a lease. Each operation of the `Store` trait maps on
 - **`create_exclusively`** uploads in add mode: a conflict means someone else's file is there. Leases are created this
   way, so one never replaces another's.
 - **`replace_if`** changes a file only while it still holds what was read, at Dropbox's revision. A lease's heartbeat
-  and release use it, so a lease another device took meanwhile is left alone.
+  and release use it, so a lease another device took meanwhile is left alone. Its uploads set `strict_conflict`:
+  without it, Dropbox may accept an update of a file that has since been deleted.
+- A lease's file stays when it's given back, marked as ended, and the next lease replaces it at its revision
+  ([Releasing](format/writing.md#writer-leases)). Dropbox notifies people of every file deleted, and only uploads can be
+  muted, so a lease made and deleted for each write would keep telling them about a file they've never heard of.
 - **`retire`** downloads and deletes at the revision read, for the same reason.
 - Every upload's `content_hash` is checked against the bytes sent.
 - No temporary files and no renames: Dropbox makes an upload visible whole. The format's ordering rule still holds:

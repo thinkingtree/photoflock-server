@@ -7,7 +7,7 @@ use flock_dropbox::client::{exchange_code, WriteMode};
 use flock_dropbox::{DropboxStore, Error, Pkce};
 use flock_format::lease::Lease;
 use flock_store::folder::ManifestedFolder;
-use flock_store::lease::{LeaseFile, Taking};
+use flock_store::lease::{LeaseFile, Renewal, Taking};
 use flock_store::{CloudFolder, Download, ScopedStore, Store, StoreError};
 use mock::Mock;
 use std::sync::atomic::AtomicBool;
@@ -269,6 +269,76 @@ fn a_lease_is_given_back_or_renewed_only_while_it_is_still_ours() {
     assert!(store.replace_if("index/a.base/lease.json", b"theirs", Some(b"next")).unwrap());
     assert!(store.replace_if("index/a.base/lease.json", b"next", None).unwrap());
     assert_eq!(store.data("index/a.base/lease.json").unwrap(), None);
+}
+
+/// A lease's file is never deleted here (Dropbox tells people of each deletion): given back it stays, ended, which every
+/// reader takes as abandoned, and the next lease replaces it at its revision.
+#[test]
+fn a_lease_given_back_stays_ended_and_is_taken_again_in_place() {
+    let mock = Mock::start();
+    let store = store(&mock);
+    let path = "index/a.base/lease.json";
+    let file = LeaseFile::new(&store, path);
+    let lease = |device: &str, at: i64| Lease {
+        device: device.into(),
+        device_name: device.into(),
+        operation: "browseIndex".into(),
+        started_at: at,
+        heartbeat_at: at,
+        stale_after: 2700,
+    };
+    assert_eq!(file.take(&lease("one", 10_000_000), || {}).unwrap(), Taking::Taken);
+    file.release("two", 10_000_000, 10_000_005);
+    assert!(file.current(10_000_005).is_some(), "another device's lease isn't given back");
+    file.release("one", 10_000_000, 10_000_010);
+    // Free at once, to a device whose clock is behind as well.
+    assert!(store.data(path).unwrap().is_some());
+    assert_eq!(file.current(10_000_010), None);
+    assert_eq!(file.current(9_000_000), None);
+    assert!(matches!(file.renew("one", 10_000_000, 10_000_020), Renewal::Lost(_)), "a late heartbeat never revives it");
+
+    // Two devices after the same ended lease: the one that replaces it first has it.
+    let taking = file.take(&lease("two", 10_000_030), || {
+        let other = LeaseFile::new(&store, path);
+        if other.current(10_000_030).is_none() {
+            assert_eq!(other.take(&lease("three", 10_000_030), || {}).unwrap(), Taking::Taken);
+        }
+    });
+    assert!(matches!(taking.unwrap(), Taking::Held(Some(held)) if held.device == "three"));
+    // An abandoned one is replaced too.
+    assert_eq!(file.take(&lease("two", 10_000_030 + 2700), || {}).unwrap(), Taking::Taken);
+    assert_eq!(file.current(10_000_030 + 2700).unwrap().device, "two");
+    assert!(!mock.calls().iter().any(|c| c == "2/files/delete_v2"));
+    // Removed by an older helper: made again.
+    store.remove(path).unwrap();
+    assert_eq!(file.take(&lease("one", 10_010_000), || {}).unwrap(), Taking::Taken);
+    file.release("one", 10_010_000, 10_010_010);
+
+    // An older helper takes the ended lease by deleting and creating, between this one's read and its replace: the
+    // older helper has it, whether or not its new file is there yet.
+    let older = lease("older", 10_010_020).envelope(1, 10_010_020).encode();
+    let taking = file.take(&lease("one", 10_010_020), || {
+        if other_holder(&store, path).as_deref() != Some("older") {
+            store.retire(path).unwrap();
+            assert!(store.create_exclusively(path, &older).unwrap());
+        }
+    });
+    assert!(matches!(taking.unwrap(), Taking::Held(Some(held)) if held.device == "older"));
+    // The replace landed but its answer was lost, so the retry met a conflict: its own lease, taken again.
+    let mine = lease("one", 10_020_000);
+    let mut landed = false;
+    let taking = file.take(&mine, || {
+        if !std::mem::replace(&mut landed, true) {
+            store.write(path, &mine.envelope(1, 10_020_000).encode()).unwrap();
+        }
+    });
+    assert_eq!(taking.unwrap(), Taking::Taken);
+}
+
+/// The device named in the lease file, live or not.
+fn other_holder(store: &DropboxStore, path: &str) -> Option<String> {
+    let envelope = flock_format::envelope::Envelope::decode(&store.data(path).unwrap()?).ok()?;
+    Lease::from_envelope(&envelope).map(|l| l.device)
 }
 
 #[test]

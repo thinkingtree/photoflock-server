@@ -320,6 +320,11 @@ impl Store for DropboxStore {
         Ok(Some(files))
     }
 
+    /// Dropbox notifies people of each file deleted, and only uploads can be muted. `replace_if` acts at a revision.
+    fn keeps_lease_files(&self) -> bool {
+        true
+    }
+
     fn keeps_cloud_listing(&self) -> bool {
         true
     }

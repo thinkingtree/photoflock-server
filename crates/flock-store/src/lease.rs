@@ -1,5 +1,6 @@
 //! A writer lease: a file only one device's live lease may hold, taken by creating it where no file
-//! is, kept by a heartbeat, given back by removing it.
+//! is, kept by a heartbeat, given back by removing it. Storage that keeps lease files (`Store::keeps_lease_files`) has an
+//! abandoned or ended lease replaced in one step instead, and a lease given back by marking it ended.
 
 use crate::store::{keyed_lock, Store};
 use crate::Result;
@@ -70,6 +71,10 @@ impl<'a> LeaseFile<'a> {
             }
             before_create();
             taken = self.locked(|| -> Result<bool> {
+                if let Some((data, _)) = existing.as_ref().filter(|_| self.store.keeps_lease_files()) {
+                    // Only over the bytes just read: false when another device replaced or removed them meanwhile.
+                    return self.store.replace_if(&self.path, data, Some(&envelope));
+                }
                 if let Some((data, _)) = &existing {
                     if let Some(retired) = self.store.retire(&self.path)? {
                         if &retired != data {
@@ -100,7 +105,7 @@ impl<'a> LeaseFile<'a> {
             // A file that's there but doesn't decode may be mid-sync: unknown, not lost, as the Mac treats it.
             let Some(envelope) = envelope else { return Renewal::Unknown };
             let current = Self::lease(Some(&envelope));
-            let Some(mut lease) = current.clone().filter(|l| l.device == device && l.started_at == started_at) else {
+            let Some(mut lease) = current.clone().filter(|l| l.device == device && l.started_at == started_at && !l.is_ended()) else {
                 return Renewal::Lost(current);
             };
             lease.heartbeat_at = now;
@@ -114,14 +119,18 @@ impl<'a> LeaseFile<'a> {
         })
     }
 
-    /// Removes the file if it's still the lease `device` took at `started_at`.
-    pub fn release(&self, device: &str, started_at: i64) {
+    /// Removes the file, or marks the lease ended where lease files stay, if it's still the lease `device` took at
+    /// `started_at`.
+    pub fn release(&self, device: &str, started_at: i64, now: i64) {
         self.locked(|| {
             let Ok(Some((data, envelope))) = self.read() else { return };
-            if Self::lease(envelope.as_ref()).is_some_and(|l| l.device == device && l.started_at == started_at) {
-                // Only the lease just read: one another device took meanwhile stays.
-                let _ = self.store.replace_if(&self.path, &data, None);
-            }
+            let Some(envelope) = envelope else { return };
+            let Some(lease) = Self::lease(Some(&envelope)).filter(|l| l.device == device && l.started_at == started_at && !l.is_ended()) else {
+                return;
+            };
+            let ended = self.store.keeps_lease_files().then(|| lease.ended().envelope(envelope.revision + 1, now).encode());
+            // Only the lease just read: one another device took meanwhile stays.
+            let _ = self.store.replace_if(&self.path, &data, ended.as_deref());
         })
     }
 
@@ -225,6 +234,6 @@ impl Drop for LeaseHolder {
         if let Some(heartbeat) = self.heartbeat.take() {
             let _ = heartbeat.join();
         }
-        LeaseFile::new(self.store.as_ref(), &self.path).release(&self.lease.device, self.lease.started_at);
+        LeaseFile::new(self.store.as_ref(), &self.path).release(&self.lease.device, self.lease.started_at, (self.clock)());
     }
 }

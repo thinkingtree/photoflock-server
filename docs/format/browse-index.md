@@ -205,9 +205,9 @@ makes the file malformed.
 - Mac indexes: the Mac holds the index's lease while it can publish, and writes about every 15 minutes once its scans
   have settled. A month's shard is rewritten only when its bytes change, which, because the bytes are deterministic and
   the name is their hash, keeps unchanged months' names and revisions.
-- Base layers: the helper takes the lease for one write. It leaves a base layer alone when another writer's layer lists
-  more rows, that writer's device is active, and its manifest was saved in the last 48 hours: a helper that has read
-  less never replaces one that has read more.
+- Base layers: the helper takes the lease for one write, and only when it has something to write. It leaves a base
+  layer alone when another writer's layer lists more rows, that writer's device is active, and its manifest was saved
+  in the last 48 hours: a helper that has read less never replaces one that has read more.
 - Both wait an hour before publishing a drop to under half the listed rows.
 
 ## Reading an index
