@@ -199,29 +199,34 @@ pub fn publish_base(
             .collect(),
     }
     .attributes();
-    // Another writer's layer to leave alone: one in a newer row format, or a fuller one still being written.
-    let anothers = |manifest: &Option<Manifest>| {
-        newer_format(manifest).or_else(|| {
-            let listed = listed(manifest, browse_index::ROWS_FOLDER)?;
-            let writer = manifest.as_ref()?.attributes.as_ref()?.get("writer")?;
+    let listed = |manifest: &Option<Manifest>| listed(manifest, browse_index::ROWS_FOLDER);
+    // Why a layer isn't this pass's to write: a newer app writes it in a newer row format, another writer that is still
+    // writing has a fuller one, or a sharp drop is still waiting.
+    let left_alone = |manifest: &Option<Manifest>| {
+        if let Some(outcome) = newer_format(manifest) {
+            return Some(outcome);
+        }
+        let listed = listed(manifest);
+        let writer = manifest.as_ref().and_then(|m| m.attributes.as_ref()?.get("writer"));
+        if let (Some(writer), Some(listed)) = (writer, listed) {
             // Still writing: its device is active and it saved the layer recently (a live writer refreshes it daily).
             let fresh = manifest.as_ref().is_some_and(|m| clock() - m.written_at < 2 * INDEX_REFRESH);
-            (writer != device && listed > rows.len() && fresh && (writers.active)(writer)).then(|| Outcome::FullerElsewhere {
-                writer: writer.clone(),
-                listed,
-                now: rows.len(),
-            })
-        })
+            if writer != device && listed > rows.len() && fresh && (writers.active)(writer) {
+                return Some(Outcome::FullerElsewhere { writer: writer.clone(), listed, now: rows.len() });
+            }
+        }
+        (!shrink_accepts(catalog, &path, rows.len(), listed, clock()))
+            .then(|| Outcome::ShrinkWaiting { now: rows.len(), listed: listed.unwrap_or(0) })
     };
     // Before taking the lease, so it's taken only for a write: this helper never holds a lease another writer waits on
     // for nothing, and the lease's file doesn't come and go with every pass (Dropbox tells people about each file
     // deleted). Checked again under the lease.
-    if let Some(outcome) = anothers(&folder.manifest()?) {
+    let manifest = folder.manifest()?;
+    if let Some(outcome) = left_alone(&manifest) {
         return Ok(outcome);
     }
-    if folder.is_already(clock(), INDEX_REFRESH, files(), &attributes)? {
-        // As many rows as are listed: a drop being watched has ended.
-        let _ = catalog.set_state(&shrink_key(&path), None);
+    // The count first: it tells most changed layers without encoding them.
+    if listed(&manifest) == Some(rows.len()) && folder.is_already(clock(), INDEX_REFRESH, files(), &attributes)? {
         return Ok(Outcome::Unchanged);
     }
     let holder = match LeaseHolder::hold(
@@ -236,19 +241,14 @@ pub fn publish_base(
         Holding::Taken(holder) => holder,
         Holding::Held(other) => return Ok(Outcome::Held(other.map(|l| l.device_name).unwrap_or_else(|| "another device".into()))),
     };
-    let manifest = folder.manifest()?;
-    if let Some(outcome) = anothers(&manifest) {
+    if let Some(outcome) = left_alone(&folder.manifest()?) {
         return Ok(outcome);
-    }
-    let listed = listed(&manifest, browse_index::ROWS_FOLDER);
-    if !shrink_accepts(catalog, &path, rows.len(), listed, clock()) {
-        return Ok(Outcome::ShrinkWaiting { now: rows.len(), listed: listed.unwrap_or(0) });
     }
     // Just before writing: a lease another device took over meanwhile never lets two write.
     if !holder.confirm() {
         return Ok(Outcome::Held("another device, or a lease that couldn't be confirmed just now".into()));
     }
-    let (update, written) = folder.replace_with(clock(), INDEX_REFRESH, INDEX_REFRESH, files(), Some(attributes.clone()), |_| false)?;
+    let (update, written) = folder.replace_with(clock(), INDEX_REFRESH, INDEX_REFRESH, files(), Some(attributes), |_| false)?;
     Ok(if update.saved { Outcome::Saved { written } } else { Outcome::Unchanged })
 }
 

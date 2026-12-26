@@ -199,7 +199,7 @@ fn the_helper_writes_what_the_mac_reads_and_nothing_else() {
     assert_eq!((report.read, report.reused), (0, 13));
     assert_eq!(report.facts, Some(Outcome::Unchanged));
     assert_eq!(report.base, Some(Outcome::Unchanged));
-    // Nothing is written again (below: not even the lease), and the one taken for the first write was given back.
+    // Nothing is written again, and the lease taken for the first write was given back after it.
     assert_eq!(tree(&sample.library), after);
     assert!(!sample.library.join(format!("index/{ARCHIVE}.base/lease.json")).exists());
 
@@ -870,4 +870,37 @@ fn photos_no_nas_folder_holds_are_read_through_dropbox_once() {
     let downloaded = camera.downloaded.unwrap();
     assert_eq!((downloaded.read, downloaded.left), (1, 2), "one larger than the budget, then no more");
     assert_eq!((camera.listed, camera.indexed), (6, 4), "the first and its copy");
+}
+
+/// A layer left alone this pass, for whatever reason, changes nothing in Dropbox: not even a lease made and deleted.
+#[test]
+fn a_layer_with_nothing_to_write_never_touches_its_lease() {
+    use flock_format::browse_index::{Kind, Role, Row};
+    use photoflock_server::catalog::Catalog;
+    use photoflock_server::publish::{publish_base, Writers, SHRINK_SETTLES};
+    use std::sync::Arc;
+
+    let dropbox = mock::Mock::start();
+    let store: Arc<dyn flock_store::Store> = Arc::new(flock_dropbox::DropboxStore::new(dropbox.client(), "/Photos/.photoflock").unwrap());
+    let sample = sample();
+    let catalog = Catalog::open(&sample.data.join("layer.sqlite")).unwrap();
+    let rows: Vec<Row> = (0..10).map(|i| Row::new(&format!("{i}.jpg"), 1, now(), Kind::Photo)).collect();
+    let publish = |device: &str, count: usize, at: i64| {
+        let before = dropbox.state.lock().unwrap().changes.len();
+        let writers = Writers { active: &|_| true };
+        let clock: flock_store::Clock = Arc::new(move || at);
+        let outcome =
+            publish_base(store.clone(), &catalog, clock, &writers, device, "NAS", Role::Archive, ARCHIVE, None, "UTC", &rows[..count]).unwrap();
+        (outcome, dropbox.state.lock().unwrap().changes.len() - before)
+    };
+    let t = now();
+    assert!(matches!(publish("nas", 10, t), (Outcome::Saved { .. }, 1..)));
+    assert_eq!(publish("nas", 10, t + 60), (Outcome::Unchanged, 0));
+    assert_eq!(publish("other", 9, t + 60), (Outcome::FullerElsewhere { writer: "nas".into(), listed: 10, now: 9 }, 0));
+    // A drop waits its hour, watched afresh when the rows came back meanwhile.
+    let waiting = (Outcome::ShrinkWaiting { now: 2, listed: 10 }, 0);
+    assert_eq!(publish("nas", 2, t + 120), waiting);
+    assert_eq!(publish("nas", 10, t + 180), (Outcome::Unchanged, 0));
+    assert_eq!(publish("nas", 2, t + 120 + SHRINK_SETTLES), waiting);
+    assert!(matches!(publish("nas", 2, t + 120 + 2 * SHRINK_SETTLES), (Outcome::Saved { .. }, 1..)));
 }
