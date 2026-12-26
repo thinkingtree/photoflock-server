@@ -1,5 +1,5 @@
 // The helper's status page: polls /api/status and shows it. Its only actions manage the apps connected to the helper
-// (revoke, allow again, replace the connection key) and, with the library in Dropbox, the connection to it; all need a
+// (allow, remove, let one connect again, replace the connection key) and, with the library in Dropbox, the connection to it; all need a
 // browser the owner signed in. Its session is kept in this page's own storage, which (unlike a cookie) no other service
 // on the NAS's address can read, and sent as a bearer token.
 "use strict";
@@ -72,6 +72,8 @@ function inboxLine(s) {
 function render(s, sent) {
   $("name").textContent = s.name;
   $("identity").textContent = `Device ${s.device} · version ${s.version} · up ${duration(s.now - s.startedAt)}`;
+  $("security-code").hidden = !s.securityCode;
+  $("security-code").textContent = `Security code ${s.securityCode} (the PhotoFlock app may ask for it if this helper was reset)`;
   $("phase").textContent = s.phase;
   $("phase").className = `phase ${s.phase}`;
 
@@ -193,7 +195,7 @@ function renderConnect(s) {
   if (!c.autoConnect) {
     parts.push("Automatic connection is off: apps can't connect with the library's key.");
   } else {
-    parts.push("Apps that can open this library connect automatically, with a key the helper keeps in it and replaces daily.");
+    parts.push("Apps that can open this library connect automatically at home, with a key the helper keeps in it and replaces daily. A new one waits here to be allowed before it works away from home or can change these settings.");
     if (c.keyCreatedAt) parts.push(`Key made ${ago(c.keyCreatedAt, s.now)}, next replaced ${ago(c.nextRotationAt, s.now)}.`);
     if (c.previousAcceptedUntil) parts.push(`The key before is still accepted until ${when(c.previousAcceptedUntil)}.`);
     if (!c.published) parts.push("The key isn't in the library yet: see Problems.");
@@ -202,32 +204,58 @@ function renderConnect(s) {
   $("connect-line").textContent = parts.join(" ");
   $("rotate").hidden = !(c.canManage && c.autoConnect);
 
-  const paired = s.paired || [];
-  $("paired").replaceChildren(...(paired.length ? paired : [null]).map((d) => {
+  const { devices = [], review = false } = s.paired || {};
+  $("review").hidden = !(review && c.canManage);
+  $("paired").replaceChildren(...(devices.length ? devices : [null]).map((d) => {
     const tr = document.createElement("tr");
     if (!d) {
-      const td = document.createElement("td"); td.colSpan = 4; td.textContent = "No apps have connected yet."; tr.append(td);
+      const td = document.createElement("td"); td.colSpan = 5; td.textContent = "No apps have connected yet."; tr.append(td);
       return tr;
     }
-    [d.name, ago(d.enrolledAt, s.now), d.revoked ? "access removed" : ago(d.seenAt, s.now)].forEach((text) => {
+    [KINDS[d.kind] ? `${d.name} (${KINDS[d.kind]})` : d.name, when(d.joinedAt), d.state === "removed" ? "—" : ago(d.seenAt, s.now), standing(d)].forEach((text) => {
       const td = document.createElement("td"); td.textContent = text; tr.append(td);
     });
+    if (d.state === "waiting") tr.children[3].className = "wait";
     const td = document.createElement("td");
-    if (c.canManage) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = d.revoked ? "Allow again" : "Remove access";
-      button.addEventListener("click", () => {
-        const question = d.revoked
-          ? `Let ${d.name} connect again?`
-          : `Remove ${d.name}'s access? It can't connect again until you allow it. Anyone who can open the library can still connect as a new app: replace the key and turn automatic connection off to stop that.`;
-        if (confirm(question)) act(d.revoked ? "/api/devices/allow" : "/api/devices/revoke", { device: d.device });
-      });
-      td.append(button);
+    if (c.canManage && d.id) {
+      const button = (title, question, path) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = title;
+        button.setAttribute("aria-label", `${title}: ${d.name}`);
+        button.addEventListener("click", () => { if (confirm(question)) act(path, { device: d.id }); });
+        td.append(button, " ");
+      };
+      if (d.state === "waiting") {
+        button("Allow", `Allow ${d.name}? It will be able to see your photos away from home, change this server's settings and allow other devices.${warning(d)}`, "/api/devices/allow");
+      }
+      if (d.state === "removed") {
+        button("Let it connect again", `Let ${d.name} connect again? It will work at home, and wait to be allowed for the rest.`, "/api/devices/forget");
+      } else {
+        button("Remove", `Remove ${d.name}? It can't connect again until you let it. Anyone the library is still shared with can connect another device at home, which then waits here to be allowed.`, "/api/devices/remove");
+      }
     }
     tr.append(td);
     return tr;
   }));
+}
+
+const KINDS = { mac: "Mac", iphone: "iPhone", ipad: "iPad", windows: "Windows PC", android: "Android" };
+
+// Where a device stands. Its name and kind are its own words, so another with the same name is said.
+function standing(d) {
+  if (d.state === "removed") return "access removed";
+  if (d.state === "waiting") return `works at home only: not allowed yet.${warning(d)}`;
+  const how = {
+    first: "the first device to connect", before: "connected before this server asked", paired: d.by ? `paired by ${d.by}` : "paired",
+    device: d.by ? `allowed by ${d.by}` : "allowed on another device", page: "allowed on this page", machine: "allowed on this machine",
+  }[d.how];
+  return `allowed${how ? ` (${how})` : ""}`;
+}
+function warning(d) {
+  if (d.replaces) return ` It says it's the same device as another in this list, but didn't show it has that one's access. Allow it only if you just set that device up again. If two wait, allow neither: pair a phone with a new code, which clears them. For a computer, remove both, choose Let it connect again, connect it, and allow it once only one waits.`;
+  if (d.sameName) return " Another device has the same name.";
+  return "";
 }
 
 function renderOwner(s, sent) {
@@ -325,6 +353,7 @@ $("dropbox-disconnect").addEventListener("click", () => {
   }
 });
 
+$("reviewed").addEventListener("click", () => act("/api/devices/reviewed", {}));
 $("rotate").addEventListener("click", () => {
   if (confirm("Replace the connection key now? Apps already connected keep working. The old key stops working at once, so an app that hasn't synced the library since can't connect until it has.")) {
     act("/api/key/rotate", {});

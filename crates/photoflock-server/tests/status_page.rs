@@ -231,9 +231,24 @@ fn only_its_own_few_paths_are_served_and_nothing_is_written() {
     assert!(!page.contains("http://") && !page.contains("https://"));
 }
 
+/// An access list with one allowed device: where it is, the device's token, and the list.
+fn allowing_one() -> ((std::path::PathBuf, String), Arc<photoflock_server::access::Access>) {
+    use photoflock_server::access::{Access, Source};
+    let path = std::env::temp_dir().join(format!("photoflock-server-status-access-{}.sqlite", std::process::id()));
+    photoflock_server::db::remove(&path);
+    let access = Arc::new(Access::open(&path, Arc::new(|| NOW)).unwrap());
+    let key = flock_protocol::ConnectKey { helper: "helper".into(), key_id: "k".into(), secret: [7; 32], created_at: 0 };
+    let request = flock_protocol::EnrolRequest::new(&key, &access.nonce(None).unwrap(), "mac-1", "Sam's Mac");
+    let token = access.enrol("helper", "certificate", &request, None, |_| Some(([7; 32], Source::Library))).unwrap().token;
+    ((path, token), access)
+}
+
 #[test]
 fn a_browser_signs_in_with_the_log_code_then_others_with_a_pairing_code() {
-    let (server, _) = server();
+    let (mut server, _) = server();
+    let (path, access) = allowing_one();
+    let grant = access.device(&path.1).unwrap().unwrap().grant.unwrap();
+    server.access = Some(access);
     let status = |authorization: Option<&str>| json(respond(&server, "GET", "/api/status", Some("192.168.1.10:8787"), authorization).bytes());
     let signed_in = |json: &Json| json.get("owner").and_then(|o| o.get("signedIn")).and_then(Json::as_bool);
     assert_eq!(signed_in(&status(None)), Some(false));
@@ -259,7 +274,7 @@ fn a_browser_signs_in_with_the_log_code_then_others_with_a_pairing_code() {
     assert_eq!(post(&server, "/api/owner/code", &[HOST, JSON_TYPE], &body).code, 403, "used once");
 
     // An app's ticket, once.
-    let ticket = format!(r#"{{"ticket":"{}"}}"#, server.owner.new_ticket().unwrap());
+    let ticket = format!(r#"{{"ticket":"{}"}}"#, server.owner.new_ticket(&grant).unwrap());
     let third = session_from(&post(&server, "/api/owner/ticket", &[HOST, JSON_TYPE], &ticket));
     assert_eq!(post(&server, "/api/owner/ticket", &[HOST, JSON_TYPE], &ticket).code, 403);
     assert_eq!(post(&server, "/api/owner/ticket", &[HOST, JSON_TYPE], r#"{"ticket":"made-up"}"#).code, 403);
@@ -336,7 +351,8 @@ fn devices_are_managed_only_from_a_signed_in_browser_on_the_page() {
     let key = flock_protocol::ConnectKey::decode(&store.data(&flock_protocol::connect_path("helper")).unwrap().unwrap()).unwrap();
     let nonce = access.nonce(None).unwrap();
     let request = flock_protocol::EnrolRequest::new(&key, &nonce, "phone-1", "Sam's iPhone");
-    access.enrol("helper", &request, |id| keys.secret(id)).unwrap();
+    let library = |id: &str| Some((keys.secret(id)?, photoflock_server::access::Source::Library));
+    access.enrol("helper", "certificate", &request, None, library).unwrap();
 
     let (mut managed, _) = server();
     managed.access = Some(access.clone());
@@ -351,20 +367,36 @@ fn devices_are_managed_only_from_a_signed_in_browser_on_the_page() {
     let text = String::from_utf8(status.bytes().to_vec()).unwrap();
     assert!(!text.contains(&flock_format::hashes::hex(&key.secret)) && !text.contains(&key.key_id));
     let json = json(status.bytes());
-    assert_eq!(json.get("paired").unwrap().as_array().unwrap()[0].get("name").and_then(Json::as_str), Some("Sam's iPhone"));
+    assert_eq!(json.get("paired").unwrap().get("devices").unwrap().as_array().unwrap()[0].get("name").and_then(Json::as_str), Some("Sam's iPhone"));
     assert_eq!(json.get("connect").unwrap().get("nextRotationAt").and_then(Json::as_i64), Some(NOW + 86_400));
 
-    assert_eq!(post(&managed, "/api/devices/revoke", &[host, json_type], body).code, 401, "not signed in");
-    assert_eq!(post(&managed, "/api/devices/revoke", &[host, auth], body).code, 403, "not JSON: a form elsewhere could send that");
-    assert_eq!(post(&managed, "/api/devices/revoke", &[host, auth, json_type, ("Origin", "http://evil.example")], body).code, 403);
-    assert_eq!(post(&managed, "/api/devices/revoke", &[("Host", "evil.example"), auth, json_type], body).code, 421);
-    assert_eq!(post(&managed, "/api/devices/revoke", &[host, auth, json_type], r#"{"device":"nobody"}"#).code, 404);
-    assert!(access.list()[0].revoked.eq(&false));
-    let done = post(&managed, "/api/devices/revoke", &[host, auth, json_type, ("Origin", "http://192.168.1.10:8787")], body);
+    assert_eq!(post(&managed, "/api/devices/remove", &[host, json_type], body).code, 401, "not signed in");
+    assert_eq!(post(&managed, "/api/devices/remove", &[host, auth], body).code, 403, "not JSON: a form elsewhere could send that");
+    assert_eq!(post(&managed, "/api/devices/remove", &[host, auth, json_type, ("Origin", "http://evil.example")], body).code, 403);
+    assert_eq!(post(&managed, "/api/devices/remove", &[("Host", "evil.example"), auth, json_type], body).code, 421);
+    assert_eq!(post(&managed, "/api/devices/remove", &[host, auth, json_type], r#"{"device":"nobody"}"#).code, 404);
+    assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Allowed);
+    let done = post(&managed, "/api/devices/remove", &[host, auth, json_type, ("Origin", "http://192.168.1.10:8787")], body);
     assert_eq!(done.code, 200);
-    assert!(access.list()[0].revoked);
-    assert_eq!(post(&managed, "/api/devices/allow", &[host, auth, json_type], body).code, 200);
-    assert!(access.list().is_empty());
+    assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Removed);
+    assert_eq!(post(&managed, "/api/devices/allow", &[host, auth, json_type], body).code, 404, "a removed device is not allowed in one step");
+    assert_eq!(post(&managed, "/api/devices/forget", &[host, auth, json_type], body).code, 200);
+    assert!(access.list(None).devices.is_empty());
+
+    // It enrols again and waits, though the list was empty; the page allows it, by the entry it showed.
+    let nonce = access.nonce(None).unwrap();
+    let request = flock_protocol::EnrolRequest::new(&key, &nonce, "phone-1", "Sam's iPhone");
+    assert!(!access.enrol("helper", "certificate", &request, None, library).unwrap().approved);
+    let shown = |session: Option<&str>| {
+        let status = respond(&managed, "GET", "/api/status", Some("192.168.1.10:8787"), session);
+        let list = crate::json(status.bytes()).get("paired").unwrap().get("devices").unwrap().as_array().unwrap()[0].clone();
+        list.get("id").and_then(Json::as_str).map(String::from)
+    };
+    assert_eq!(shown(None), None, "what names a device isn't for everyone on the LAN");
+    let id = shown(Some(&session)).unwrap();
+    assert_eq!(post(&managed, "/api/devices/allow", &[host, json_type], &format!(r#"{{"device":"{id}"}}"#)).code, 401);
+    assert_eq!(post(&managed, "/api/devices/allow", &[host, auth, json_type], &format!(r#"{{"device":"{id}"}}"#)).code, 200);
+    assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Allowed);
     assert_eq!(post(&managed, "/api/key/rotate", &[host, auth, json_type], "{}").code, 200);
     assert!(keys.secret(&key.key_id).is_none(), "rotated now: the old key isn't accepted");
 

@@ -349,21 +349,21 @@ seen, how many digests each lists, which Mac records this Archive), recent probl
 previews ("Previews", above).
 
 `GET /` is the page, `GET /api/status` the same as JSON, `GET /healthz` the health check. Those, and the page's own
-script and style, are all it serves: no request names a file, so none can read one. Its only actions manage the apps
-connected to the helper (below): remove an app's access, allow it again, and replace the connection key now; and,
+script and style, are all it serves: no request names a file, so none can read one. Its only actions manage the devices
+connected to the helper (below): allow a new one, remove one's access, let it connect again, and replace the connection key now; and,
 with the library in Dropbox, the connection to Dropbox (connect, choose the library's folder, disconnect). Anyone who
 can reach the page sees the status (paths, counts and device names, never a photo, and not whose Dropbox it is); the
 actions need a browser the owner signed in, and are refused from any other page.
 
 **Signing in** (nothing to set up; [docs/status-page-sign-in.md](docs/status-page-sign-in.md)). Being on the LAN
-isn't enough: a browser signs in with proof of reading the library or the helper's log.
+isn't enough: a browser signs in from an allowed device, or with proof of reading the helper's log.
 - **The first time:** the helper's log (on a Synology: Container Manager › the container › Log) carries a sign-in
   code, written at each start and again each time it's used. Enter it on the page. A Dropbox library needs this:
   until Dropbox is connected on the page, no app can connect.
 - **From the apps:** Settings › NAS Helper › **Open Helper Settings** (the Mac: Settings › Storage) opens the page
-  signed in. The app has a token, so it has already proved it can read the library; it asks the API for a one-time
-  link (`POST /v1/console`, good for two minutes) and opens it. So anyone whose app can read the library can manage
-  the helper, as the library's key already lets them read the Archive through it.
+  signed in, on a device that's allowed ("Allowing a device", below). The app asks the API for a one-time link
+  (`POST /v1/console`, good for two minutes) and opens it. Being able to read the library isn't enough, and the browser is
+  signed out when that device's access is removed.
 - **Another browser:** a signed-in browser's **Sign in another browser** shows a six-digit code, good once for five
   minutes.
 - Wrong codes are counted for each address: five wrong log codes rest log-code sign-in for a minute for that
@@ -373,7 +373,8 @@ isn't enough: a browser signs in with proof of reading the library or the helper
   app's link still sign in.
 - A browser stays signed in until it signs out or **Sign out every browser**. Its session lives in the page's own
   storage and goes as a bearer token, not as a cookie, which the browser would also send to every other service on
-  the machine's address. The helper keeps only its hash, in `/data/owner.sqlite`.
+  the machine's address. The helper keeps only its hash, in `/data/owner.sqlite`. Updating to 0.16 signs every browser out
+  once.
 - The apps open the page at the address they reach the API at, on the status page's own port: publish 8787 on the
   same port (`docker-compose.yml`), and when `PHOTOFLOCK_ADDRESSES` names the machine by a name rather than an
   address, list that name in `PHOTOFLOCK_STATUS_HOSTS` too.
@@ -402,24 +403,28 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   token, not its ability to read the library: an app that can still read the library can read the key there and
   connect again under another device ID. To shut a device out, take away its access to the library first, then
   remove it here and replace the connection key.
+- **Allowing a device.** A device that connects with the library's key reads at home only. To be used away from home, to
+  open the status page signed in, to make pairing codes or to manage devices, it's allowed first: on a device that
+  already is, or on the status page. The first device a new helper meets is allowed, and so is one paired with an allowed
+  device's code; those connected before 0.16 stay allowed, and the list asks to be looked over. Whoever can write the
+  helper's own files can allow a device through `/data/allow-devices/`. The log's sign-in code always opens the status
+  page, so the owner can't be shut out.
 - **The key is replaced daily** (`PHOTOFLOCK_KEY_ROTATION`). Apps already connected keep their tokens, so a
   replacement only matters for an app connecting for the first time. Its copy of `connect.json` can lag the helper's
   by however long sync takes, so the key before stays accepted for an hour (`PHOTOFLOCK_KEY_GRACE`), and an app whose
   key is no longer accepted is told so (`stale-key`), reads `connect.json` again and retries. The hour counts from when
   the new key reaches the library: while publishing fails, the old key stays accepted. "Replace the connection key
   now" on the status page accepts the old one no longer.
-- **The trade-off.** Anyone who can open the library folder can view the Archive through the helper, from the LAN, a
-  VPN or, with remote access on, from anywhere. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses
+- **The trade-off.** Anyone who can open the library folder can view the Archive through the helper from the LAN or a
+  VPN; over remote access, only once their device is allowed. `PHOTOFLOCK_AUTO_CONNECT=off` removes `connect.json` and refuses
   apps enrolling with it. The key is never logged, shown on the status page, or sent by the API. Anyone holding the key
-  can also enrol under another app's device ID and replace its token (that app then enrols again): accepted, since the
-  key already grants the same access.
-- **Device pairing codes.** Any app the helper has let in can, on the home network, ask for a one-time key to show as
+  can also enrol under another device's ID, which takes nothing from that device: the newcomer waits beside it, marked.
+- **Device pairing codes.** An allowed device can, on the home network, ask for a one-time key to show as
   a pairing code (`POST /v1/pairing`), and the device that reads it is let in, from anywhere, even with
-  `PHOTOFLOCK_AUTO_CONNECT=off`: an app the helper trusts vouches for it. A key is good once, for 15 minutes, and a
-  restart forgets every one; one asked for by an app whose access is then removed stays good until it's used or
-  expires. Like the library key, a pairing key can enrol under another app's device ID and replace its token. There's no
-  switch that turns pairing off: any app still let in can vouch for another, so remove on the status page the apps you
-  don't trust.
+  `PHOTOFLOCK_AUTO_CONNECT=off`: a device the helper trusts vouches for it. A key is good once, for 15 minutes, and a
+  restart forgets every one; one asked for by a device whose access is then removed stops working. Unlike the
+  library key, a pairing key can enrol under another device's ID and replace its token. There's no switch that turns
+  pairing off: any allowed device can vouch for another, so remove the devices you don't trust.
 - **Ports and Bonjour on a Synology.** On Docker's bridge network, publish 8788 on the NAS's LAN address and set
   `PHOTOFLOCK_ADDRESSES` to that address and port (`docker-compose.yml`). For Bonjour, use `network_mode: host`
   instead of `ports:` (then the helper binds the NAS's own ports and finds its own addresses); DSM's own Bonjour

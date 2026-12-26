@@ -32,6 +32,17 @@ pub fn enrol_proof(secret: &[u8], helper: &str, key_id: &str, nonce: &str, devic
     hex(&hmac_sha256(secret, &enrol_message(helper, key_id, nonce, device)))
 }
 
+/// `enrol_message` naming the certificate the device is connected to (`Connection.fingerprint`, lowercase), so a proof
+/// made for one server is refused by another it's passed on to.
+pub fn bound_enrol_message(helper: &str, key_id: &str, nonce: &str, device: &str, certificate: &str) -> Vec<u8> {
+    format!("photoflock-enrol-v2\n{helper}\n{key_id}\n{nonce}\n{device}\n{certificate}").into_bytes()
+}
+
+/// The proof a device sends with `EnrolRequest.certificate`.
+pub fn bound_enrol_proof(secret: &[u8], helper: &str, key_id: &str, nonce: &str, device: &str, certificate: &str) -> String {
+    hex(&hmac_sha256(secret, &bound_enrol_message(helper, key_id, nonce, device, certificate)))
+}
+
 /// Equal, compared in time that doesn't depend on where they differ (only on their lengths).
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0

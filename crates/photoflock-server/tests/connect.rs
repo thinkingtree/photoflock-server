@@ -349,9 +349,32 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     let guessed = ConnectKey { secret: [1; 32], ..key.clone() };
     assert_eq!(code(&enrol(&client, &guessed, DEVICE)), ErrorCode::Proof);
 
+    // An enrolment naming a certificate is good only at the server that has it: one passed on from another is refused,
+    // as is one whose certificate was changed or taken off on the way.
+    let nonce = || {
+        let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
+        assert!(hello.bound_enrolment);
+        hello.nonce
+    };
+    let elsewhere = EnrolRequest::bound(&key, &nonce(), DEVICE, "Phone", &"e".repeat(64));
+    assert_eq!(code(&client.post(paths::ENROL, None, &elsewhere.to_json())), ErrorCode::Proof);
+    for certificate in [Some(running.fingerprint.clone()), None] {
+        let changed = EnrolRequest { certificate, ..EnrolRequest::bound(&key, &nonce(), DEVICE, "Phone", &"e".repeat(64)) };
+        assert_eq!(code(&client.post(paths::ENROL, None, &changed.to_json())), ErrorCode::Proof);
+    }
+    let bound = EnrolRequest::bound(&key, &nonce(), DEVICE, "Phone", &running.fingerprint);
+    assert_eq!(client.post(paths::ENROL, None, &bound.to_json()).code, 200);
+
     let answer = enrol(&client, &key, DEVICE);
     assert_eq!(answer.code, 200, "{}", String::from_utf8_lossy(&answer.body));
     let token = Enrolled::decode(&answer.body).unwrap().token;
+    // The status page shows the code for the certificate devices pin.
+    let shown = helper.status.snapshot(0).get("securityCode").and_then(Json::as_str).map(str::to_string);
+    assert_eq!(shown, flock_protocol::security_code(&running.fingerprint));
+    assert!(shown.is_some());
+    // No remote access here, so no endpoint to prove.
+    let asked = flock_protocol::RemoteProofRequest { nonce: "a".repeat(64) }.to_json();
+    assert_eq!(code(&client.post(paths::REMOTE_PROOF, Some(&token), &asked)), ErrorCode::NotFound);
     assert!(!std::fs::read(temp.0.join("data/access.sqlite")).unwrap().windows(64).any(|w| w == token.as_bytes()), "kept hashed only");
 
     let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
@@ -364,7 +387,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     assert_eq!(link.port, 8787);
     let ticket = link.path.strip_prefix("/#signin=").unwrap();
     let session = owner.ticket_sign_in(ticket).unwrap().unwrap();
-    assert!(owner.session(&session) && owner.ticket_sign_in(ticket).is_none());
+    assert!(owner.session(&session).is_some() && owner.ticket_sign_in(ticket).is_none());
 
     // The listing, in pages.
     let first = ListingPage::decode(&client.get(&format!("{}?limit=1", archive(paths::FolderRoute::Listing)), Some(&token)).body).unwrap();
@@ -434,7 +457,7 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     }
 
     // Revoked: the token stops working at once, and the device can't enrol again until it's allowed.
-    assert!(running.access.revoke(DEVICE).unwrap());
+    assert!(running.access.remove(DEVICE).unwrap());
     assert_eq!(client.get(paths::INFO, Some(&token)).code, 401);
     assert_eq!(code(&enrol(&client, &key, DEVICE)), ErrorCode::Revoked);
     assert!(running.access.forget(DEVICE).unwrap());
@@ -619,6 +642,14 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
         let token = Enrolled::decode(&at_home.body).unwrap().token;
         let info = Info::decode(&get(paths::INFO.into(), Some(token.clone())).await.body).unwrap();
         assert_eq!((info.folder(Folder::Archive).unwrap().files, info.device.as_str()), (1, DEVICE));
+        // The server proves the endpoint is its own, to a device it knows only.
+        let nonce = "0123456789abcdef".repeat(4);
+        let asked = flock_protocol::RemoteProofRequest { nonce: nonce.clone() }.to_json().to_compact();
+        assert_eq!(exchange(&connection, "POST", paths::REMOTE_PROOF, None, asked.as_bytes(), 1 << 16).await.unwrap().code, 401);
+        assert_eq!(exchange(&connection, "POST", paths::REMOTE_PROOF, Some(&token), b"{}", 1 << 16).await.unwrap().code, 400);
+        let proof = exchange(&connection, "POST", paths::REMOTE_PROOF, Some(&token), asked.as_bytes(), 1 << 16).await.unwrap();
+        let proof = flock_protocol::RemoteProof::decode(&proof.body).unwrap();
+        assert_eq!(flock_remote::verify_proof(&proof, HELPER, &running.fingerprint, &nonce).unwrap(), remote.endpoint);
         // Two at once, on streams of their own.
         let together = tokio::join!(
             get(format!("{}?path=a.jpg", archive(paths::FolderRoute::Original)), Some(token.clone())),
@@ -1284,4 +1315,269 @@ fn the_archive_beside_a_library_reads_through_the_server() {
     // Which Archive it is can't be read: an error, not an Archive nobody knows.
     data.write(&format!("facts/{HELPER}/manifest.json"), b"{").unwrap();
     assert!(source.archive().is_err());
+}
+
+/// Enrols, carrying `token` as the apps do when they hold one.
+fn enrol_as(client: &Client, key: &ConnectKey, device: &str, name: &str, token: Option<&str>) -> Enrolled {
+    let hello = Hello::decode(&client.get(paths::HELLO, None).body).unwrap();
+    let answer = client.post(paths::ENROL, token, &EnrolRequest::new(key, &hello.nonce, device, name).to_json());
+    Enrolled::decode(&answer.body).unwrap_or_else(|_| panic!("{} {}", answer.code, String::from_utf8_lossy(&answer.body)))
+}
+
+const MAC: &str = "11111111-E5F6-4711-8899-AABBCCDDEEFF";
+const VISITOR: &str = "22222222-E5F6-4711-8899-AABBCCDDEEFF";
+
+fn empty() -> Json {
+    Json::parse(b"{}").unwrap()
+}
+
+/// A running server with its status page's owner, and the library's key.
+fn approving(name: &str) -> (Temp, Helper, photoflock_server::api::Running, Arc<photoflock_server::owner::Owner>, ConnectKey) {
+    let temp = temp(name);
+    std::fs::write(temp.0.join("photos/a.jpg"), jpeg(600, 400)).unwrap();
+    let mut helper = helper(&temp.0);
+    helper.config.remote = Some(photoflock_server::remote::RemoteConfig { relays: vec![], port: 0, portmap: false });
+    helper.pass().unwrap();
+    let owner = Arc::new(photoflock_server::owner::Owner::open(&temp.0.join("data/owner.sqlite"), helper.clock(), |_| {}).unwrap());
+    let console = photoflock_server::api::Console { owner: owner.clone(), port: 8787 };
+    let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), Some(console), |_| {}).unwrap();
+    let key = ConnectKey::decode(&helper.store.data(&connect_path(HELPER)).unwrap().unwrap()).unwrap();
+    (temp, helper, running, owner, key)
+}
+
+fn devices(client: &Client, token: &str) -> DeviceList {
+    DeviceList::decode(&client.get(paths::DEVICES, Some(token)).body).unwrap()
+}
+
+#[test]
+fn a_new_device_reads_at_home_and_manages_nothing_until_it_is_allowed() {
+    let (_temp, _helper, running, _, key) = approving("waiting");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    assert_eq!(mac.approved, Some(true), "the first device");
+    let visitor = enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
+    assert_eq!(visitor.approved, Some(false));
+
+    // It reads as before.
+    let info = Info::decode(&client.get(paths::INFO, Some(&visitor.token)).body).unwrap();
+    assert_eq!((info.approved, info.waiting), (Some(false), 0), "and isn't told who else waits");
+    assert_eq!(client.get(&archive(paths::FolderRoute::Listing), Some(&visitor.token)).code, 200);
+    // Nothing that manages the server, itself or another device.
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    let itself = DeviceAction { id: id.clone() }.to_json();
+    assert_eq!(code(&client.get(paths::DEVICES, Some(&visitor.token))), ErrorCode::NotApproved);
+    for path in [paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW, paths::DEVICES_REMOVE, paths::DEVICES_FORGET, paths::DEVICES_REVIEWED] {
+        assert_eq!(code(&client.post(path, Some(&visitor.token), &itself)), ErrorCode::NotApproved, "{path}");
+        assert_eq!(client.post(path, None, &itself).code, 401, "{path}");
+    }
+
+    // An allowed device sees it and allows it; its token goes on working.
+    let info = Info::decode(&client.get(paths::INFO, Some(&mac.token)).body).unwrap();
+    assert_eq!((info.approved, info.waiting, info.review), (Some(true), 1, false));
+    let list = DeviceList::decode(&client.post(paths::DEVICES_ALLOW, Some(&mac.token), &itself).body).unwrap();
+    let allowed = list.devices.iter().find(|d| d.id == VISITOR).unwrap();
+    assert_eq!((allowed.state, allowed.how, allowed.by.as_deref()), (DeviceState::Allowed, Some(AllowedHow::Device), Some("Sam's Mac")));
+    assert_eq!(client.post(paths::CONSOLE, Some(&visitor.token), &empty()).code, 200);
+    assert_eq!(code(&client.post(paths::DEVICES_ALLOW, Some(&mac.token), &itself)), ErrorCode::NotFound, "allowed once");
+}
+
+#[test]
+fn enrolling_as_an_allowed_device_neither_takes_its_place_nor_shuts_it_out() {
+    let (_temp, _helper, running, _, key) = approving("impostor");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    assert_eq!(client.get(paths::INFO, Some(&mac.token)).code, 200);
+    // By the library's key alone, as the Mac: it waits, and says so.
+    let impostor = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    assert_eq!(impostor.approved, Some(false));
+    let with_wrong_token = enrol_as(&client, &key, MAC, "Sam's Mac", Some(&"f".repeat(64)));
+    assert_eq!(with_wrong_token.approved, Some(false));
+    let list = devices(&client, &mac.token);
+    assert_eq!(list.devices.len(), 3);
+    assert!(list.devices[0].replaces && list.devices[0].same_name && list.devices[0].state == DeviceState::Waiting);
+    // Another device's token doesn't make it the Mac.
+    let visitor = enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
+    let borrowed = enrol_as(&client, &key, MAC, "Sam's Mac", Some(&visitor.token));
+    assert_eq!(borrowed.approved, Some(false));
+
+    // Removing the impostors leaves the Mac, which stays able to enrol.
+    for id in devices(&client, &mac.token).devices.into_iter().filter(|d| d.replaces).map(|d| d.id) {
+        assert_eq!(client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id }.to_json()).code, 200);
+    }
+    assert_eq!(client.get(paths::INFO, Some(&impostor.token)).code, 401);
+    assert_eq!(client.get(paths::INFO, Some(&borrowed.token)).code, 401);
+    // The Mac itself, renamed: allowed as it was, with a new token.
+    let renamed = enrol_as(&client, &key, MAC, "Studio Mac", Some(&mac.token));
+    assert_eq!(renamed.approved, Some(true));
+    assert_eq!(client.post(paths::CONSOLE, Some(&renamed.token), &empty()).code, 200);
+    assert_eq!(client.get(paths::INFO, Some(&mac.token)).code, 401, "ended by the new one's use");
+
+    // The Mac set up again without its token waits, and takes its old place once allowed.
+    let again = enrol_as(&client, &key, MAC, "Studio Mac", None);
+    let id = devices(&client, &renamed.token).devices.iter().find(|d| d.replaces).unwrap().id.clone();
+    assert_eq!(client.post(paths::DEVICES_ALLOW, Some(&renamed.token), &DeviceAction { id }.to_json()).code, 200);
+    assert_eq!(client.get(paths::INFO, Some(&renamed.token)).code, 401);
+    assert_eq!(devices(&client, &again.token).devices.iter().filter(|d| d.id == MAC).count(), 1);
+}
+
+#[test]
+fn what_was_looked_at_is_what_is_allowed() {
+    let (_temp, _helper, running, _, key) = approving("swapped");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    let shown = devices(&client, &mac.token).devices[0].id.clone();
+    // Asking again as itself, unchanged, keeps the place; another in its place, or itself under another name, doesn't.
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", Some(&phone.token));
+    assert_eq!(devices(&client, &mac.token).devices[0].id, shown);
+    enrol_as(&client, &key, DEVICE, "Kitchen phone", Some(&phone.token));
+    assert_eq!(code(&client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id: shown }.to_json())), ErrorCode::NotFound);
+    assert_eq!(devices(&client, &mac.token).devices[0].state, DeviceState::Waiting);
+}
+
+#[test]
+fn removing_a_device_ends_what_it_was_given() {
+    let (_temp, _helper, running, owner, key) = approving("removed");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let visitor = enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+    // While allowed, it signs a browser in, which signs in another, and asks for a pairing code and one more link.
+    let ticket = || {
+        let link = ConsoleLink::decode(&client.post(paths::CONSOLE, Some(&visitor.token), &empty()).body).unwrap();
+        link.path.rsplit_once('=').unwrap().1.to_string()
+    };
+    let browser = owner.ticket_sign_in(&ticket()).unwrap().unwrap();
+    let (code_shown, _) = owner.new_pairing_code(owner.session(&browser).unwrap()).unwrap();
+    let second = owner.code_sign_in(&code_shown, None).unwrap();
+    let unused = ticket();
+    let pairing = PairingKey::decode(&client.post(paths::PAIRING, Some(&visitor.token), &empty()).body).unwrap();
+    let page = photoflock_server::server::Server {
+        status: Arc::new(photoflock_server::status::Status::new(HELPER, "DiskStation", NOW)),
+        owner: owner.clone(),
+        hosts: vec![],
+        clock: Arc::new(|| NOW),
+        access: Some(running.access.clone()),
+        keys: Some(running.keys.clone()),
+        link: None,
+    };
+    let acts = |session: &str| {
+        use photoflock_server::http::{Handler, Request};
+        let bearer = format!("Bearer {session}");
+        let mut request = Request::new(
+            "POST",
+            "/api/devices/reviewed",
+            &[("Host", "192.168.1.10:8787"), ("Content-Type", "application/json"), ("Authorization", &bearer)],
+        );
+        request.body = b"{}".to_vec();
+        page.handle(&request).code
+    };
+    assert_eq!((acts(&browser), acts(&second)), (200, 200));
+
+    assert_eq!(client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json()).code, 200);
+    assert_eq!((acts(&browser), acts(&second)), (401, 401), "its browser, and the one that let in");
+    assert_eq!(acts(&owner.ticket_sign_in(&unused).unwrap().unwrap()), 401, "a link not used yet");
+    let handed_on = ConnectKey { helper: HELPER.into(), key_id: pairing.key_id, secret: pairing.secret, created_at: 0 };
+    assert_eq!(code(&enrol(&client, &handed_on, "33333333")), ErrorCode::StaleKey, "a pairing code it showed");
+    assert_eq!(client.get(paths::INFO, Some(&visitor.token)).code, 401);
+    assert_eq!(code(&enrol(&client, &key, VISITOR)), ErrorCode::Revoked);
+
+    // Back under another ID, or its own once forgotten: waiting, and its old browser stays signed out.
+    assert_eq!(enrol_as(&client, &key, "44444444", "Kitchen phone", None).approved, Some(false));
+    assert_eq!(client.post(paths::DEVICES_FORGET, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json()).code, 200);
+    assert_eq!(enrol_as(&client, &key, VISITOR, "Kitchen phone", None).approved, Some(false));
+    let id = devices(&client, &mac.token).devices.iter().find(|d| d.name == "Kitchen phone").unwrap().id.clone();
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+    assert_eq!(acts(&browser), 401);
+    // The log code signs the owner in whatever the devices are.
+    assert_eq!(client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: MAC.into() }.to_json()).code, 200, "even itself");
+    assert_eq!(enrol_as(&client, &key, "55555555", "New Mac", None).approved, Some(false), "no second first device");
+    assert_eq!(acts(&owner.code_sign_in(&owner.log_code_for_test(), None).unwrap()), 200);
+}
+
+#[test]
+fn a_pairing_code_from_an_allowed_device_allows() {
+    let (_temp, _helper, running, _, key) = approving("paired");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let pairing = PairingKey::decode(&client.post(paths::PAIRING, Some(&mac.token), &empty()).body).unwrap();
+    let handed_on = ConnectKey { helper: HELPER.into(), key_id: pairing.key_id, secret: pairing.secret, created_at: 0 };
+    assert_eq!(enrol_as(&client, &handed_on, DEVICE, "Sam's iPhone", None).approved, Some(true));
+    let phone = devices(&client, &mac.token).devices.into_iter().find(|d| d.id == DEVICE).unwrap();
+    assert_eq!((phone.how, phone.by.as_deref()), (Some(AllowedHow::Paired), Some("Sam's Mac")));
+}
+
+/// Whoever has the server's own files allows a device with them.
+#[test]
+fn someone_with_the_servers_files_allows_a_device() {
+    let (temp, _helper, running, _, key) = approving("machine");
+    let client = Client::new(running.address, &running.fingerprint);
+    enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    assert_eq!(mac.approved, Some(false), "someone else was first");
+    let folder = temp.0.join("data/allow-devices");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(sha256_hex(mac.token.as_bytes())), b"").unwrap();
+    let info = Info::decode(&client.get(paths::INFO, Some(&mac.token)).body).unwrap();
+    assert_eq!(info.approved, Some(true));
+    assert!(std::fs::read_dir(&folder).unwrap().next().is_none(), "used up");
+    let list = devices(&client, &mac.token);
+    assert_eq!(list.devices.iter().find(|d| d.id == MAC).unwrap().how, Some(AllowedHow::Machine));
+}
+
+#[test]
+fn away_from_home_only_an_allowed_device_is_answered() {
+    use common::remote_client::exchange;
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, EndpointAddr, RelayMode, TransportAddr};
+    let (_temp, _helper, running, _, key) = approving("away");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let visitor = enrol_as(&client, &key, VISITOR, "Kitchen phone", None);
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    let started = running.remote.as_ref().unwrap();
+    let port = started.endpoint.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap().port();
+    let address = EndpointAddr::from_parts(started.id.parse().unwrap(), [TransportAddr::Ip(std::net::SocketAddr::from(([127, 0, 0, 1], port)))]);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    // One connection: an unallowed device's holds a stranger's place, and there are two for one network.
+    let device = runtime.block_on(async { Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap() });
+    let connection = runtime.block_on(async { device.connect(address, REMOTE_ALPN.as_bytes()).await.unwrap() });
+    let ask = |token: &str, method: &'static str, target: String, body: Json| {
+        let (token, connection) = (token.to_string(), connection.clone());
+        runtime.block_on(async move {
+            let body = if method == "GET" { String::new() } else { body.to_compact() };
+            exchange(&connection, method, &target, Some(&token), body.as_bytes(), 1 << 22).await.unwrap()
+        })
+    };
+    let reads = || {
+        let thumbnails = ThumbnailsRequest { digests: vec![] }.to_json();
+        let previews = PreviewsRequest { digests: vec![] }.to_json();
+        let proof = RemoteProofRequest { nonce: "0".repeat(64) }.to_json();
+        [
+            ("GET", paths::INFO.to_string(), empty()),
+            ("GET", archive(paths::FolderRoute::Listing), empty()),
+            ("GET", format!("{}?path=a.jpg", archive(paths::FolderRoute::Original)), empty()),
+            ("GET", paths::folder(Folder::Library, paths::FolderRoute::DataListing), empty()),
+            ("POST", paths::THUMBNAILS.to_string(), thumbnails),
+            ("POST", paths::PREVIEWS.to_string(), previews),
+            ("POST", paths::REMOTE_PROOF.to_string(), proof),
+        ]
+    };
+    for (method, target, body) in reads() {
+        let answer = ask(&visitor.token, method, target.clone(), body);
+        assert_eq!((answer.code, code(&answer)), (403, ErrorCode::NotApproved), "{target}");
+    }
+    // An allowed device reads, and manages nothing from away.
+    assert_eq!(ask(&mac.token, "GET", archive(paths::FolderRoute::Listing), empty()).code, 200);
+    let action = DeviceAction { id: id.clone() }.to_json();
+    for path in [paths::DEVICES_ALLOW, paths::DEVICES_REMOVE, paths::PAIRING] {
+        assert_eq!(code(&ask(&mac.token, "POST", path.into(), action.clone())), ErrorCode::BadRequest, "{path}");
+    }
+    assert_eq!(devices(&client, &mac.token).devices[0].state, DeviceState::Waiting);
+    // Allowed at home, the same token works away; removed, it stops.
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &action);
+    assert_eq!(ask(&visitor.token, "GET", paths::INFO.into(), empty()).code, 200);
+    client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json());
+    assert_eq!(ask(&visitor.token, "GET", paths::INFO.into(), empty()).code, 401);
 }

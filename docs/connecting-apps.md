@@ -43,7 +43,11 @@ file is the proof: it's exactly the people who can already read the library.
    network.
 3. The helper checks the HMAC against the current key (or the previous one, during the grace period below) and answers
    with a token of the app's own. It keeps only the token's hash (`/data/access.sqlite`).
-4. Every later request carries the token. A refused token makes the app enrol once more.
+   An app that names the certificate it's connected to in its enrolment (`EnrolRequest.certificate`, covered by the
+   HMAC; offered when `hello` says `boundEnrolment`) gets a proof no other server can use: the helper refuses one made
+   for another certificate. Enrolments without it are still taken, from apps made before it, so this holds only for an
+   app that sends the bound form; whoever answers `hello` can say it isn't offered.
+4. Every later request carries the token, which an app sends at home only to the certificate it got it from. A refused token makes the app enrol once more.
 
 Enrolment works only from the home network or a VPN into it: from a loopback, private (RFC 1918), shared
 (100.64.0.0/10, which Tailscale uses), link-local or unique local address. Over remote access, or from a public address
@@ -75,6 +79,19 @@ code on both sides, and the app hands `connect.json` over as it is.
 Each device ID has one token at a time: enrolling again replaces it. So an app keeps one connection (one token, one
 listing) per helper for the whole process; clients made per attempt would enrol over each other.
 
+### The security code
+
+The device file, which anyone who can write the library can change, is what tells an app which certificate is the
+helper's. The status page shows that certificate as a security code (`flock_protocol::security_code`): the first 80 bits
+of its SHA-256 as sixteen digits of Crockford's base 32 (`0123-4567-89AB-CDEF`). Making another certificate with the same
+code takes about 2^80 tries.
+
+- **Connecting for the first time** asks for nothing: the code is there for a person who wants to compare it.
+- **When a helper an app already knows names another certificate**, the app asks the person to type the code before it
+  connects (`flock_protocol::is_security_code`). It doesn't show the code it expects, and it asks them to open the status
+  page at the address they already use: an address from the device file could be someone else's page. `Hello` doesn't
+  carry the code, for the same reason.
+
 ### Key rotation
 
 The key is replaced daily (`PHOTOFLOCK_KEY_ROTATION`). Connected apps keep their tokens, so rotation only matters to
@@ -90,26 +107,78 @@ so:
 
 ### Trade-offs
 
-- **Anyone who can open the library can view the Archive** through the helper, once they've connected from the home
-  network (or a VPN into it); after that, with remote access on, from anywhere. That's the point of the design, and the reason the key is replaced and per-device tokens
-  can be revoked.
-- **Removing an app doesn't shut out a device that can still read the library.** Removing it on the status page
-  takes its token, but device IDs are the apps' own, so a device that can still open the library reads the current
-  key from `connect.json` and enrols again under a new ID; replacing the key doesn't stop it either, since it reads
-  the new one the same way. Revoking a token is for a device that has lost the library (a phone given away, a person
-  removed from a shared folder): take away its access to the library first, then remove it and replace the key.
-- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses apps enrolling with it (a device pairing code still lets one in); apps already connected keep working
-  until removed on the status page. Approving apps one by one isn't built.
-- **A key holder can enrol under another app's device ID** and replace its token (that app then enrols again). This is
-  accepted: the key already grants the same access.
+- **Anyone who can open the library can view the Archive at home**, through the helper, once they've connected from the
+  home network (or a VPN into it). Away from home, and to manage the helper, a device must be allowed (below).
+- **Removing an app doesn't shut out a device that can still read the library.** Removing it takes its token, but device
+  IDs are the apps' own, so a device that can still open the library can enrol again at home under a new ID. It then
+  waits like any new one. To keep it off altogether, take away its access to the library first.
+- **`PHOTOFLOCK_AUTO_CONNECT=off`** removes `connect.json` and refuses apps enrolling with it (a device pairing code
+  still lets one in); apps already connected keep working until removed.
 - The key is never logged, shown on the status page, or sent by the API.
+
+### Allowing a device
+
+A library folder can be shared with people the Archive and the helper aren't for. So the library's key alone gets a
+device the home network: it reads there at once, and **waits** to be allowed for the rest.
+
+| | Waiting | Allowed |
+|---|---|---|
+| Read at home (listings, thumbnails, previews, originals) | yes | yes |
+| Anything over remote access, or from a public address | no | yes |
+| Open the status page signed in, make pairing codes, list, allow or remove devices | no | yes, at home |
+
+A waiting device is answered `403` with `{"error":"bad-request","reason":"not-approved","message":…}`. The reason is
+the code (`ErrorCode::NotApproved`); `error` is one that apps made before it know, so they show the message.
+`Info.approved` tells a device where it stands (absent from a helper that doesn't ask: every device is allowed), and
+`Info.waiting` and `Info.review` tell an allowed one there's something to decide.
+
+**Who allows.** An allowed device, at home (`GET /v1/devices`, `POST /v1/devices/allow`, `/remove`, `/forget` with
+`{"id"}`, `/reviewed`; each answers with the list, `devices.json` in `conformance/protocol/`), or a browser signed in to
+the status page. Allowed without asking:
+
+- **the first device a new helper meets**, since there's none yet to allow it. Should someone else be first, the owner
+  signs in to the status page with the log code, removes it and allows their own. There's one first device ever: removing
+  every device doesn't make the next one first;
+- **a device paired with a code** an allowed one showed, while that one is still allowed;
+- **devices connected before the helper asked** (0.16). Someone who shouldn't be there may be among them, so the helper
+  says to look them over (`review`), on each device until it has been done there. Browsers signed in before sign in again;
+- **a device whose token's SHA-256 names a file in `/data/allow-devices/`**: whoever can write the helper's own files owns
+  it. An app that runs a server on its own machine can allow itself so. The file is removed once it's used.
+
+**Passing for another device.** Device IDs, names and kinds are a device's own words, and the library holds the Macs'
+IDs. Enrolling with the library's key under an ID in use therefore takes nothing from the device that has it: only an
+enrolment that carries that device's token (`Authorization: Bearer`, which the apps send when they hold one) takes its
+place. Another waits beside it, marked `replaces`; so do two that both wait under one ID. (A pairing code from an allowed
+device does replace the device with its ID.) A name that reads the same as another's is marked `sameName`, and characters
+that don't show are dropped; lookalike letters from other alphabets aren't caught. A waiting device that enrols as
+anything but itself, unchanged, gets a new `id`, so what a person looked at is what they allow. At most 64 wait; past
+that, those that never used their token go first (and after ten minutes anyway). When someone floods the list, or two wait under one ID,
+allow none of them and pair with a code instead, which clears those waiting under the device's ID. (Remove the last one
+and its ID is refused, with a pairing code too, until someone lets it connect again.) An app that can't pair is removed,
+let connect again, and allowed once it's the only one waiting under its ID.
+
+A device's old token works until its new one is used, so an answer lost on the way doesn't cost it its place.
+
+**What removing ends.** The device's token, the browsers it signed in (and those they let in), its unused links and its
+pairing codes. Its ID is refused until "let it connect again". Devices it allowed stay: the list says who allowed each.
+
+**What this doesn't stop.** Someone at home with the library's key reads the Archive there. A device connected before the
+helper asked is allowed, manages the helper like any other, and can remove the owner's devices, so look the list over soon
+after updating; looking it over on a device counts for that device
+only (on the status page with the log code, for all), and the log code always lets the owner
+back in. The status page is plain HTTP: someone who can intercept the home network's traffic could take a signed-in
+browser's session or the log code (the apps' own requests are HTTPS, pinned to the helper's certificate). A proxy or port
+forward that makes devices away from home look like local ones gives them what local ones get.
+
+**An app made before this** connects and reads at home as before, and shows the message when it's refused. It doesn't
+send its token when it enrols again to change its name, so a renamed one waits until it's allowed again.
 
 ## Pairing a device that can't read the library
 
 A library on a server's own disks (a Mac's, or a NAS's library share) can't be read by a phone, so the phone can't
 find the helper's device file or its `connect.json`. A device that is enrolled hands it on instead:
 
-1. On the home network, it asks `POST /v1/pairing` (with its token) for a one-time key (`PairingKey`). The helper keeps
+1. On the home network, when it's allowed, it asks `POST /v1/pairing` (with its token) for a one-time key (`PairingKey`). The helper keeps
    it in memory, good once, for 15 minutes; a restart forgets it.
 2. It shows a `PairingCode`: the helper's ID, name, `connection` (as in its device file) and that key, as text
    (`photoflock-pair:` and the JSON in base64url) and a QR code.
@@ -119,7 +188,7 @@ find the helper's device file or its `connect.json`. A device that is enrolled h
 4. From then on it reads the library through the helper: the library folder's listing and originals, and the
    `.photoflock` files (`GET /v1/library/data-listing`, `GET /v1/library/data?path=`).
 
-A key that was used, expired or never made is answered `stale-key`. Like the library key, a pairing key can enrol under
+A key that was used, expired or never made, or whose device was removed since, is answered `stale-key`. Unlike the library key, a pairing key can enrol under
 a device ID already in use and replace that device's token. Asking for a key over remote access, or from a
 public address, is refused: a token copied off a phone shouldn't let anyone add devices from anywhere.
 
@@ -181,7 +250,6 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
 
 ## Not yet
 
-- Approving each app when automatic connection is off.
 - Using Bonjour when the helper's address changed (the apps use the device file's addresses only).
 - Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
 - The apps' ranged reads sending `If-Range` (the server honours it, and `flock-client` sends it), so a file changed

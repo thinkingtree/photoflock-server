@@ -49,11 +49,26 @@ The setting always names at least one relay: devices dial the helper through its
 no direct addresses. It takes URLs only, with no shorthand for n0's public relays, which are rate-limited and meant
 for development.
 
+## Knowing the endpoint is the server's
+
+The device file says which endpoint ID to dial, and anyone who can write the library can change that file. So at home,
+over HTTPS pinned to the certificate, an app asks the server to prove its endpoint: `POST /v1/remote-proof` with its
+token and 32 random bytes of its own (`{"nonce": "<64 hex digits>"}`). The answer is
+`{"endpoint": "<ID>", "signature": "<128 hex digits>"}`, an Ed25519 signature by the endpoint's key over
+`photoflock-remote-proof-v1`, the helper's ID, the SHA-256 of the server's certificate and the nonce, each on its own
+line. With remote access off the answer is `not-found`.
+
+A server that answers this says `boundEnrolment` in `hello`. Once an app has seen that at home, over the pinned connection,
+it should ask whatever the device file says, keep the proven ID beside its token, and from then on dial no endpoint the
+server hasn't proven, nor any while the server says remote access is off. What this doesn't cover: a server too old to
+answer, and an app that hasn't been home since the server learned to, still go by the device file.
+
 ## Security model
 
 Remote access is the same API with the same proof of access as on the LAN ([connecting-apps.md](connecting-apps.md)):
 an app needs the library's connection key to enrol, and a token for everything else. Enrolment itself is refused over
-remote access: a device enrols on the home network and brings its token. What remote access adds is
+remote access: a device enrols on the home network and brings its token, which works away only once the device is
+allowed (connecting-apps.md, "Allowing a device"). What remote access adds is
 exposure to anyone who can reach the helper's key, which a relay or a forwarded port makes possible. Making a key costs
 nothing, so the helper doesn't rely on keys being scarce:
 

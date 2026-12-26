@@ -277,9 +277,13 @@ fn store_error(error: ClientError) -> StoreError {
         // A server whose certificate changed is trusted again only by connecting it again.
         ClientError::NoKey | ClientError::NotAtHome | ClientError::CertificateChanged => StoreError::Unauthorized(error.to_string()),
         ClientError::Refused(ref e) => match e.code {
-            ErrorCode::StaleKey | ErrorCode::Nonce | ErrorCode::Proof | ErrorCode::AutoConnectOff | ErrorCode::Revoked | ErrorCode::Token => {
-                StoreError::Unauthorized(error.to_string())
-            }
+            ErrorCode::StaleKey
+            | ErrorCode::Nonce
+            | ErrorCode::Proof
+            | ErrorCode::AutoConnectOff
+            | ErrorCode::Revoked
+            | ErrorCode::Token
+            | ErrorCode::NotApproved => StoreError::Unauthorized(error.to_string()),
             ErrorCode::Busy => StoreError::Unavailable(error.to_string()),
             ErrorCode::BadRequest | ErrorCode::NotFound => StoreError::Refused(error.to_string()),
         },

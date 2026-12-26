@@ -61,6 +61,7 @@ pub struct Client {
     transport: Arc<dyn Transport>,
     device: String,
     name: String,
+    kind: Option<String>,
     keys: Option<Arc<dyn KeySource>>,
     token: Mutex<Option<String>>,
     /// Held while enrolling, so requests waiting on a token don't each enrol, and enrolments don't cross.
@@ -72,7 +73,12 @@ impl Client {
     /// before (kept by the caller, `token()`), and `keys` where to read the connection key when it needs one (None for
     /// a device that can't read the library and pairs instead).
     pub fn new(transport: Arc<dyn Transport>, device: &str, name: &str, token: Option<String>, keys: Option<Arc<dyn KeySource>>) -> Client {
-        Client { transport, device: device.into(), name: name.into(), keys, token: Mutex::new(token), enrolling: Mutex::new(()) }
+        Client { transport, device: device.into(), name: name.into(), kind: None, keys, token: Mutex::new(token), enrolling: Mutex::new(()) }
+    }
+
+    /// Says what sort of device this is when it enrols (`flock_protocol::DEVICE_KINDS`), for the person allowing it.
+    pub fn of_kind(self, kind: &str) -> Client {
+        Client { kind: Some(kind.into()), ..self }
     }
 
     /// The token to keep for next time, once enrolled.
@@ -114,8 +120,17 @@ impl Client {
 
     fn enrol_with(&self, key: &ConnectKey) -> Result<String> {
         let hello = self.hello()?;
-        let request = EnrolRequest::new(key, &hello.nonce, &self.device, &self.name);
-        let answer = self.transport.send(&Request::new("POST", paths::ENROL).json(&request.to_json()))?.answer;
+        // A server that takes it gets an enrolment good only for its certificate, so one passed on to another is refused.
+        let request = match self.transport.certificate() {
+            Some(certificate) if hello.bound_enrolment => EnrolRequest::bound(key, &hello.nonce, &self.device, &self.name, certificate),
+            _ => EnrolRequest::new(key, &hello.nonce, &self.device, &self.name),
+        };
+        let mut request = Request::new("POST", paths::ENROL).json(&request.of_kind(self.kind.as_deref()).to_json());
+        // The token it holds says it's the same device, which then stays allowed.
+        if let Some(token) = self.token() {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        let answer = self.transport.send(&request)?.answer;
         // The request is well formed: the server refuses it as a bad request only away from home (by the address it
         // came from, which a forwarded port makes a public one).
         let body = checked(answer).map_err(not_at_home)?;

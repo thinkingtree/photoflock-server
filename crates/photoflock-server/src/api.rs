@@ -4,10 +4,10 @@
 //! can change a photo or the library. A photo is served only when its folder's catalog lists it, and a `.photoflock`
 //! file only from inside that folder (never the enrolment key), so no request reaches anything outside them.
 
-use crate::access::Access;
+use crate::access::{Access, Admitted, Known, Source};
 use crate::catalog::Catalog;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
-use crate::keys::{Keys, PairingKeys};
+use crate::keys::{Issuer, Keys, PairingKeys};
 use crate::photos;
 use crate::previews::Previews;
 use crate::status::Status;
@@ -16,8 +16,8 @@ use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{
-    encode_previews, frame, ApiError, DataEntry, DataPage, EnrolRequest, Enrolled, ErrorCode, FileKind, Folder, Hello, Info, ListingEntry,
-    ListingPage, PreviewHeader, PreviewsRequest, ThumbnailsRequest, PROTOCOLS,
+    encode_previews, frame, AllowedHow, ApiError, DataEntry, DataPage, DeviceAction, EnrolRequest, Enrolled, ErrorCode, FileKind, Folder, Hello,
+    Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest, ThumbnailsRequest, PROTOCOLS,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -65,6 +65,10 @@ pub struct Api {
     pub preview_batches: http::Gate,
     /// The status page, when it's on: an app opens it signed in (`POST /v1/console`).
     pub console: Option<Console>,
+    /// The certificate it's served with (`tls::Identity.fingerprint`), which an enrolment may name.
+    pub fingerprint: String,
+    /// The remote access key, when remote access is on (`remote_proof`).
+    pub remote_key: Option<iroh::SecretKey>,
 }
 
 /// The status page as the API knows it: who signs browsers in, and its port.
@@ -204,6 +208,7 @@ impl Api {
                     protocols: PROTOCOLS.to_vec(),
                     nonce,
                     auto_connect: self.keys.auto_connect,
+                    bound_enrolment: true,
                 }
                 .to_json(),
             ),
@@ -225,9 +230,16 @@ impl Api {
                 return error(ErrorCode::BadRequest, "connect on the home network once: devices enrol with the NAS there");
             }
         }
-        let secret = |key_id: &str| if pairing { self.pairing.take(key_id) } else { self.keys.secret(key_id) };
-        match self.access.enrol(&self.helper, &enrol, secret) {
-            Ok(token) => Response::json(200, &Enrolled { device: enrol.device, token }.to_json()),
+        let secret = |key_id: &str| match pairing {
+            true => {
+                // Good only while the device that showed the code is still allowed.
+                let (secret, issuer) = self.pairing.take(key_id).filter(|(_, issuer)| self.access.holds(&issuer.grant))?;
+                Some((secret, Source::Paired(issuer.name)))
+            }
+            false => Some((self.keys.secret(key_id)?, Source::Library)),
+        };
+        match self.access.enrol(&self.helper, &self.fingerprint, &enrol, request.bearer(), secret) {
+            Ok(Admitted { token, approved }) => Response::json(200, &Enrolled { device: enrol.device, token, approved: Some(approved) }.to_json()),
             Err(e) if pairing && e.code == ErrorCode::StaleKey => {
                 error(ErrorCode::StaleKey, "this pairing code was used or has expired: show a new one on the Mac")
             }
@@ -237,17 +249,25 @@ impl Api {
 
     /// A one-time key for pairing another device, asked for by an enrolled device on the home network (not over
     /// remote access: a token alone, copied off a phone, shouldn't let anyone add devices from anywhere).
-    fn pairing(&self, request: &Request) -> Response {
-        if !request.peer.is_some_and(is_local) {
-            return error(ErrorCode::BadRequest, "pairing codes are made on the home network only");
-        }
-        match self.pairing.issue() {
+    /// The device paired is allowed, so only an allowed one may ask.
+    fn pairing(&self, issuer: Issuer) -> Response {
+        match self.pairing.issue(issuer) {
             Ok(key) => Response::json(200, &key.to_json()),
             Err(e) => error(ErrorCode::Busy, &e),
         }
     }
 
-    fn info(&self, device: String) -> Response {
+    /// Proves which remote access endpoint is this server's: a device asks at home, where it knows the server by its
+    /// certificate, and from then on dials only that endpoint, whatever the library's device file says.
+    fn remote_proof(&self, request: &Request) -> Response {
+        let Some(key) = &self.remote_key else { return error(ErrorCode::NotFound, "remote access is off") };
+        match RemoteProofRequest::decode(&request.body) {
+            Ok(asked) => Response::json(200, &flock_remote::prove(key, &self.helper, &self.fingerprint, &asked.nonce).to_json()),
+            Err(e) => error(ErrorCode::BadRequest, &e.to_string()),
+        }
+    }
+
+    fn info(&self, known: Known) -> Response {
         let folders = self
             .folders
             .iter()
@@ -262,27 +282,62 @@ impl Api {
                 }
             })
             .collect();
+        let (waiting, review) = if known.grant.is_some() { self.access.to_decide(known.grant.as_deref()) } else { (0, false) };
         let info = Info {
             helper: self.helper.clone(),
             name: self.name.clone(),
             version: crate::VERSION.into(),
             indexed_at: self.status.indexed_at(),
             folders,
-            device,
+            device: known.device,
             protocols: PROTOCOLS.to_vec(),
             reading: self.status.reading(),
+            approved: Some(known.grant.is_some()),
+            waiting,
+            review,
         };
         Response::json(200, &info.to_json())
     }
 
-    /// A one-time link that opens the status page signed in: the device holds a token, so it has proved it can read
-    /// the library, which is what makes someone the helper's owner.
-    fn console(&self) -> Response {
+    /// A one-time link that opens the status page signed in, for an allowed device.
+    fn console(&self, grant: &str) -> Response {
         let Some(console) = &self.console else { return error(ErrorCode::NotFound, "the status page is off") };
-        match console.owner.new_ticket() {
+        match console.owner.new_ticket(grant) {
             Ok(ticket) => Response::json(200, &flock_protocol::ConsoleLink::new(console.port, &ticket).to_json()),
             Err(e) => error(ErrorCode::Busy, &e),
         }
+    }
+
+    /// What manages the server: asked for by an allowed device, on the home network (not over remote access: a token
+    /// alone, copied off a phone, shouldn't let anyone manage the server or add devices from anywhere).
+    fn manage(&self, known: Known, request: &Request) -> Response {
+        let Known { name, grant: Some(grant), .. } = known else {
+            return error(ErrorCode::NotApproved, "allow this device first: on a device that's already allowed, or on the server's status page");
+        };
+        if !request.peer.is_some_and(is_local) {
+            // The status page is on the LAN only: its sign-in link is no use over iroh.
+            return match request.path.as_str() {
+                paths::CONSOLE => error(ErrorCode::NotFound, "the status page is on the local network only"),
+                paths::PAIRING => error(ErrorCode::BadRequest, "pairing codes are made on the home network only"),
+                _ => error(ErrorCode::BadRequest, "devices are managed on the home network only"),
+            };
+        }
+        let action = |act: &dyn Fn(&str) -> rusqlite::Result<bool>| match DeviceAction::decode(&request.body).map(|asked| act(&asked.id)) {
+            Err(e) => Some(error(ErrorCode::BadRequest, &e.to_string())),
+            Ok(Ok(true)) => None,
+            Ok(Ok(false)) => Some(error(ErrorCode::NotFound, "that device changed or is gone: look at the list again")),
+            Ok(Err(e)) => Some(error(ErrorCode::Busy, &format!("access list: {e}"))),
+        };
+        let refusal = match request.path.as_str() {
+            paths::CONSOLE => return self.console(&grant),
+            paths::PAIRING => return self.pairing(Issuer { grant, name }),
+            paths::DEVICES_ALLOW => action(&|id| self.access.allow(id, AllowedHow::Device, Some(&name))),
+            paths::DEVICES_REMOVE => action(&|id| self.access.remove(id)),
+            paths::DEVICES_FORGET => action(&|id| self.access.forget(id)),
+            paths::DEVICES_REVIEWED => self.access.reviewed(Some(&grant)).err().map(|e| error(ErrorCode::Busy, &format!("access list: {e}"))),
+            _ => None,
+        };
+        refusal.unwrap_or_else(|| Response::json(200, &self.access.list(Some(&grant)).to_json()))
     }
 
     fn listing(&self, served: &Served, request: &Request) -> Response {
@@ -478,14 +533,42 @@ impl Api {
         let route = match folder_route {
             Some((_, FolderRoute::Original)) => matches!(method, "GET" | "HEAD"),
             Some(_) => method == "GET",
-            None => matches!((method, path), ("GET", paths::INFO) | ("POST", paths::THUMBNAILS | paths::PREVIEWS | paths::CONSOLE | paths::PAIRING)),
+            None => matches!(
+                (method, path),
+                ("GET", paths::INFO | paths::DEVICES)
+                    | (
+                        "POST",
+                        paths::THUMBNAILS
+                            | paths::PREVIEWS
+                            | paths::CONSOLE
+                            | paths::PAIRING
+                            | paths::REMOTE_PROOF
+                            | paths::DEVICES_ALLOW
+                            | paths::DEVICES_REMOVE
+                            | paths::DEVICES_FORGET
+                            | paths::DEVICES_REVIEWED
+                    )
+            ),
         };
         if !route {
             return error(ErrorCode::NotFound, "no such route");
         }
-        let Some(known) = request.bearer().and_then(|token| self.access.device(token)) else {
+        let known = match request.bearer().map(|token| self.access.device(token)) {
+            Some(Err(e)) => return error(ErrorCode::Busy, &format!("access list: {e}")),
+            Some(Ok(known)) => known,
+            None => None,
+        };
+        let Some(known) = known else {
             return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer");
         };
+        // Away from home, only an allowed device: before anything else is answered, and never counted as one of the
+        // devices remote access keeps places for.
+        if known.grant.is_none() && !request.peer.is_some_and(is_local) {
+            return error(
+                ErrorCode::NotApproved,
+                "this device works at home, but isn't allowed away from home yet: allow it on a device that is, or on the server's status page",
+            );
+        }
         device();
         if let Some((folder, route)) = folder_route {
             let Some(served) = self.served(folder) else {
@@ -507,12 +590,8 @@ impl Api {
             paths::INFO => self.info(known),
             paths::THUMBNAILS => self.thumbnails(request),
             paths::PREVIEWS => self.previews(request),
-            paths::PAIRING => self.pairing(request),
-            // The status page is on the LAN only: its sign-in link is no use over iroh.
-            paths::CONSOLE if matches!(request.peer, Some(Peer::Key(_))) => {
-                error(ErrorCode::NotFound, "the status page is on the local network only")
-            }
-            _ => self.console(),
+            paths::REMOTE_PROOF => self.remote_proof(request),
+            _ => self.manage(known, request),
         }
     }
 }
@@ -579,7 +658,11 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         Some(t) => t.clone(),
         None => Arc::new(crate::thumbs::Thumbnails::open(&config.data.join("thumbs.sqlite")).map_err(|e| format!("thumbnails: {e}"))?),
     };
+    helper.status.security_code(flock_protocol::security_code(&identity.fingerprint));
+    let remote_key = config.remote.as_ref().map(|_| crate::remote::secret_key(&config.data));
     let api = Arc::new(Api {
+        fingerprint: identity.fingerprint.clone(),
+        remote_key: remote_key.as_ref().and_then(|key| key.as_ref().ok().cloned()),
         helper: helper.id.clone(),
         name: config.name.clone(),
         folders,
@@ -597,8 +680,8 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let bound = start(api.clone(), identity.config.clone(), address).map_err(|e| format!("{address}: {e}"))?;
     // Remote access: the same API over iroh. Started before the device file is written, so the file says how to
     // reach it; a failure leaves it out and the API at home as it is.
-    let remote = config.remote.as_ref().and_then(|remote| {
-        let started = crate::remote::secret_key(&config.data).and_then(|key| {
+    let remote = config.remote.as_ref().zip(remote_key).and_then(|(remote, key)| {
+        let started = key.and_then(|key| {
             let described = crate::remote::describe(&key, remote);
             crate::remote::start(api.clone(), key, remote, log).map(|running| (running, described))
         });

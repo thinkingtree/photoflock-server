@@ -46,6 +46,36 @@ pub fn match_protocols(ours: &[i64], theirs: &[i64]) -> ProtocolMatch {
     }
 }
 
+/// The digits of a security code: Crockford's base 32, with no I, L, O or U to misread.
+const CODE_DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// A certificate's fingerprint (`Connection.fingerprint`) as a code for a person to compare or type: the server's status
+/// page shows it. Its first 80 bits, in four groups of four. Someone who wants a certificate of their own with the same
+/// code has to try about 2^80 (1.2 * 10^24) of them, one SHA-256 each at the least: 10^13 a
+/// second, a fast machine's worth, takes some 4,000 years.
+/// None when it isn't a fingerprint.
+pub fn security_code(fingerprint: &str) -> Option<String> {
+    let bytes = flock_format::hashes::unhex(fingerprint).filter(|bytes| bytes.len() == 32)?;
+    let bits = bytes[..10].iter().fold(0u128, |bits, byte| bits << 8 | u128::from(*byte));
+    let code: String = (0..16).rev().map(|digit| char::from(CODE_DIGITS[(bits >> (digit * 5) & 31) as usize])).collect();
+    Some((0..4).map(|group| &code[group * 4..group * 4 + 4]).collect::<Vec<_>>().join("-"))
+}
+
+/// Whether what a person typed is the security code of the certificate with `fingerprint`: letters in either case, with
+/// or without its dashes or spaces, and the letters it never has read as the digits they look like.
+pub fn is_security_code(typed: &str, fingerprint: &str) -> bool {
+    let digits: String = typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        })
+        .collect();
+    security_code(fingerprint).is_some_and(|code| code.replace('-', "") == digits)
+}
+
 /// The folder under `.photoflock` the helper writes its connection files to.
 pub const HELPERS_FOLDER: &str = "helpers";
 
@@ -85,6 +115,12 @@ pub mod paths {
 
     pub const HELLO: &str = "/v1/hello";
     pub const ENROL: &str = "/v1/enrol";
+    /// The devices the server knows, for an allowed one on the home network; the actions are `POST`s beside it.
+    pub const DEVICES: &str = "/v1/devices";
+    pub const DEVICES_ALLOW: &str = "/v1/devices/allow";
+    pub const DEVICES_REMOVE: &str = "/v1/devices/remove";
+    pub const DEVICES_FORGET: &str = "/v1/devices/forget";
+    pub const DEVICES_REVIEWED: &str = "/v1/devices/reviewed";
     pub const INFO: &str = "/v1/info";
     /// `POST /v1/thumbnails`: grid thumbnails by content (`ThumbnailsRequest`), whichever folder holds the photo.
     pub const THUMBNAILS: &str = "/v1/thumbnails";
@@ -95,6 +131,9 @@ pub mod paths {
     /// `POST /v1/pairing`: a one-time key another device enrols with (`PairingKey`), for a device already enrolled on
     /// the home network to pass on in a `PairingCode`.
     pub const PAIRING: &str = "/v1/pairing";
+    /// `POST /v1/remote-proof`: the server's signature with its remote access key over the device's nonce
+    /// (`RemoteProofRequest`, `RemoteProof`), for a device at home to learn which endpoint is the server's.
+    pub const REMOTE_PROOF: &str = "/v1/remote-proof";
 
     /// What a folder's own paths ask for: `/v1/<folder>/<route>`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

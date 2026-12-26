@@ -1,9 +1,10 @@
 //! Who may manage the helper from its status page: the owner's signed-in browsers.
 //!
-//! Owning the helper means being able to read its library or its log, never just being on the LAN. A browser signs in
+//! Owning the helper means holding a device it allows or being able to read its log, never just being on the LAN or
+//! reading its library. A browser signs in
 //! with one of:
 //! - a **ticket** an app already connected to the helper asks for (`POST /v1/console`): the app opens the page with it,
-//!   so the person types nothing. An app that holds a token has proved it can read the library;
+//!   so the person types nothing. Only for a device that's allowed (`access.rs`), and signed in only while it stays so;
 //! - the **log code**, written to the helper's log when it starts and again each time it's used: how the first browser
 //!   signs in before any app can connect (a Dropbox library has none until Dropbox is connected on this page), and
 //!   the way back in when nothing else is at hand. Reading the container's log takes the NAS's administrator;
@@ -28,7 +29,9 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Mutex;
 
-const SCHEMA_VERSION: i64 = 2;
+/// 3: sessions say which device signed them in. Browsers signed in before sign in again: any could be a device's that is
+/// no longer allowed.
+const SCHEMA_VERSION: i64 = 3;
 /// Signed-in browsers kept; past it, the one used longest ago is signed out.
 const SESSIONS_KEPT: i64 = 32;
 /// How often a session's last use is written down.
@@ -60,6 +63,14 @@ pub enum Refused {
     Resting(i64),
     /// The session couldn't be written.
     Failed(String),
+}
+
+/// A signed-in browser. `grant`: the allowed device it goes back to (`access::Known.grant`): the one whose app opened the
+/// page, or opened it in the browser that showed the sign-in code. It's signed in only while that device stays allowed.
+/// None: it goes back to the log code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub grant: Option<String>,
 }
 
 /// One sender's wrong guesses at one kind of code.
@@ -116,11 +127,11 @@ struct Codes {
     /// The code in the log (as `normalize` reads it), until it's used or the helper restarts.
     log: String,
     /// The pairing code a signed-in browser showed, and when it expires.
-    pairing: Option<(String, i64)>,
+    pairing: Option<(String, i64, Session)>,
     /// Wrong guesses at the current pairing code, from everyone.
     pairing_wrong: u32,
-    /// Outstanding tickets and when each expires.
-    tickets: HashMap<String, i64>,
+    /// Outstanding tickets, when each expires, and the allowed device each is for.
+    tickets: HashMap<String, (i64, String)>,
     log_guesses: Guesses,
     pairing_guesses: Guesses,
 }
@@ -153,7 +164,7 @@ impl Owner {
             path,
             SCHEMA_VERSION,
             "DROP TABLE IF EXISTS owner; DROP TABLE IF EXISTS sessions;",
-            "CREATE TABLE IF NOT EXISTS sessions(token_sha256 TEXT PRIMARY KEY, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS sessions(token_sha256 TEXT PRIMARY KEY, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, grant_id TEXT);",
         )
         .map_err(|e| format!("owner: {e}"))?;
         let owner = Owner { db: Mutex::new(db), codes: Mutex::new(Codes::default()), clock, log };
@@ -176,13 +187,16 @@ impl Owner {
     }
 
     /// Signs a browser in: a fresh session token, returned once and kept only hashed.
-    fn sign_in(&self) -> Result<String, String> {
+    fn sign_in(&self, session: &Session) -> Result<String, String> {
         let token = crate::random_hex(32)?;
         let now = (self.clock)();
         let db = self.db();
         let failed = |e: rusqlite::Error| format!("owner: {e}");
-        db.execute("INSERT INTO sessions(token_sha256, created_at, seen_at) VALUES(?1, ?2, ?2)", params![sha256_hex(token.as_bytes()), now])
-            .map_err(failed)?;
+        db.execute(
+            "INSERT INTO sessions(token_sha256, created_at, seen_at, grant_id) VALUES(?1, ?2, ?2, ?3)",
+            params![sha256_hex(token.as_bytes()), now, session.grant],
+        )
+        .map_err(failed)?;
         db.execute(
             "DELETE FROM sessions WHERE token_sha256 NOT IN (SELECT token_sha256 FROM sessions ORDER BY seen_at DESC, created_at DESC LIMIT ?1)",
             params![SESSIONS_KEPT],
@@ -191,23 +205,26 @@ impl Owner {
         Ok(token)
     }
 
-    /// Whether `token` (what a browser sent) is a signed-in session; notes its use.
-    pub fn session(&self, token: &str) -> bool {
+    /// The signed-in session `token` (what a browser sent) is, if it's one; notes its use. Whether the device it goes back
+    /// to is still allowed is the caller's to check (`server.rs`).
+    pub fn session(&self, token: &str) -> Option<Session> {
         if token.len() != 64 {
-            return false;
+            return None;
         }
         let hash = sha256_hex(token.as_bytes());
         let db = self.db();
-        let Some(seen_at) =
-            db.query_row("SELECT seen_at FROM sessions WHERE token_sha256=?1", params![hash], |r| r.get::<_, i64>(0)).optional().ok().flatten()
-        else {
-            return false;
-        };
+        let (seen_at, session) = db
+            .query_row("SELECT seen_at, grant_id FROM sessions WHERE token_sha256=?1", params![hash], |r| {
+                Ok((r.get::<_, i64>(0)?, Session { grant: r.get(1)? }))
+            })
+            .optional()
+            .ok()
+            .flatten()?;
         let now = (self.clock)();
         if now - seen_at >= SEEN_EVERY {
             let _ = db.execute("UPDATE sessions SET seen_at=?2 WHERE token_sha256=?1", params![hash, now]);
         }
-        true
+        Some(session)
     }
 
     /// `POST /api/owner/code`: a browser at `from` (the status page is served over TCP only, so always an address
@@ -222,7 +239,7 @@ impl Owner {
         let given = normalize(code);
         let is_pairing = given.len() == PAIRING_DIGITS && given.bytes().all(|b| b.is_ascii_digit());
         // Each code is used up (the log's replaced) under the lock, so two browsers can't both sign in with one.
-        let replacement = {
+        let (replacement, session) = {
             let mut codes = self.codes();
             let codes = &mut *codes;
             let guesses = if is_pairing { &mut codes.pairing_guesses } else { &mut codes.log_guesses };
@@ -230,7 +247,10 @@ impl Owner {
                 return Err(Refused::Resting(until));
             }
             let matches = if is_pairing {
-                codes.pairing.as_ref().is_some_and(|(code, expires)| *expires > now && flock_protocol::hmac::same(code.as_bytes(), given.as_bytes()))
+                codes
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|(code, expires, _)| *expires > now && flock_protocol::hmac::same(code.as_bytes(), given.as_bytes()))
             } else {
                 !given.is_empty() && flock_protocol::hmac::same(codes.log.as_bytes(), given.as_bytes())
             };
@@ -246,48 +266,49 @@ impl Owner {
             }
             guesses.right(sender);
             if is_pairing {
-                codes.pairing = None;
-                None
+                let shown_by = codes.pairing.take().map(|(_, _, session)| session).ok_or(Refused::Wrong)?;
+                (None, shown_by)
             } else {
                 let next = log_code().map_err(Refused::Failed)?;
                 codes.log = normalize(&next);
-                Some(next)
+                (Some(next), Session { grant: None })
             }
         };
         if let Some(next) = replacement {
             self.announce(&next);
         }
-        self.sign_in().map_err(Refused::Failed)
+        self.sign_in(&session).map_err(Refused::Failed)
     }
 
     /// `POST /api/owner/ticket`: a browser an app opened signs in with the app's ticket. None when it isn't a current
     /// one.
     pub fn ticket_sign_in(&self, ticket: &str) -> Option<Result<String, String>> {
         let now = (self.clock)();
-        let valid = self.codes().tickets.remove(ticket).is_some_and(|expires| expires > now);
-        valid.then(|| self.sign_in())
+        let (_, grant) = self.codes().tickets.remove(ticket).filter(|(expires, _)| *expires > now)?;
+        Some(self.sign_in(&Session { grant: Some(grant) }))
     }
 
-    /// `POST /v1/console`: a ticket for an app to open the page with.
-    pub fn new_ticket(&self) -> Result<String, String> {
+    /// `POST /v1/console`: a ticket for an allowed device's app to open the page with (`grant`: its `Known.grant`).
+    pub fn new_ticket(&self, grant: &str) -> Result<String, String> {
         let now = (self.clock)();
         let ticket = crate::random_hex(32)?;
         let mut codes = self.codes();
-        codes.tickets.retain(|_, expires| *expires > now);
+        codes.tickets.retain(|_, (expires, _)| *expires > now);
         while codes.tickets.len() >= TICKETS_KEPT {
-            let Some(oldest) = codes.tickets.iter().min_by_key(|(_, expires)| **expires).map(|(t, _)| t.clone()) else { break };
+            let Some(oldest) = codes.tickets.iter().min_by_key(|(_, (expires, _))| *expires).map(|(t, _)| t.clone()) else { break };
             codes.tickets.remove(&oldest);
         }
-        codes.tickets.insert(ticket.clone(), now + TICKET_LIFETIME);
+        codes.tickets.insert(ticket.clone(), (now + TICKET_LIFETIME, grant.into()));
         Ok(ticket)
     }
 
     /// `POST /api/owner/pair`: a code for another browser, replacing any before it. Returns it and when it expires.
-    pub fn new_pairing_code(&self) -> Result<(String, i64), String> {
+    /// `shown_by`: the browser showing it.
+    pub fn new_pairing_code(&self, shown_by: Session) -> Result<(String, i64), String> {
         let expires = (self.clock)() + PAIRING_LIFETIME;
         let code = pairing_code()?;
         let mut codes = self.codes();
-        codes.pairing = Some((code.clone(), expires));
+        codes.pairing = Some((code.clone(), expires, shown_by));
         codes.pairing_wrong = 0;
         Ok((code, expires))
     }
@@ -336,10 +357,10 @@ mod tests {
     fn a_pairing_code_works_once_and_expires() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, _) = owner("pairing", now.clone());
-        let (code, _) = owner.new_pairing_code().unwrap();
-        assert!(owner.session(&owner.code_sign_in(&format!(" {code} "), None).unwrap()));
+        let (code, _) = owner.new_pairing_code(Session { grant: None }).unwrap();
+        assert!(owner.session(&owner.code_sign_in(&format!(" {code} "), None).unwrap()).is_some());
         assert_eq!(owner.code_sign_in(&code, None), Err(Refused::Wrong), "used once");
-        let (code, expires) = owner.new_pairing_code().unwrap();
+        let (code, expires) = owner.new_pairing_code(Session { grant: None }).unwrap();
         now.store(expires, Ordering::SeqCst);
         assert_eq!(owner.code_sign_in(&code, None), Err(Refused::Wrong), "expired");
     }
@@ -374,7 +395,7 @@ mod tests {
     fn wrong_pairing_codes_rest_pairing_only() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, _) = owner("rest", now.clone());
-        let (code, _) = owner.new_pairing_code().unwrap();
+        let (code, _) = owner.new_pairing_code(Session { grant: None }).unwrap();
         let wrong = if code == "000000" { "000001" } else { "000000" };
         for _ in 0..FAILURES_ALLOWED {
             assert_eq!(owner.code_sign_in(wrong, None), Err(Refused::Wrong));
@@ -394,16 +415,16 @@ mod tests {
     fn an_apps_ticket_signs_in_once() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, _) = owner("ticket", now.clone());
-        let ticket = owner.new_ticket().unwrap();
+        let ticket = owner.new_ticket("g").unwrap();
         let token = owner.ticket_sign_in(&ticket).unwrap().unwrap();
-        assert!(owner.session(&token));
+        assert_eq!(owner.session(&token), Some(Session { grant: Some("g".into()) }));
         assert!(owner.ticket_sign_in(&ticket).is_none(), "used once");
-        let ticket = owner.new_ticket().unwrap();
+        let ticket = owner.new_ticket("g").unwrap();
         now.store(1000 + TICKET_LIFETIME, Ordering::SeqCst);
         assert!(owner.ticket_sign_in(&ticket).is_none(), "expired");
         assert!(owner.ticket_sign_in("").is_none());
         for _ in 0..TICKETS_KEPT * 2 {
-            owner.new_ticket().unwrap();
+            owner.new_ticket("g").unwrap();
         }
         assert_eq!(owner.ticket_count(), TICKETS_KEPT);
     }
@@ -412,14 +433,14 @@ mod tests {
     fn sessions_survive_a_restart_and_sign_out_ends_them() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, path) = owner("restart", now.clone());
-        let first = owner.ticket_sign_in(&owner.new_ticket().unwrap()).unwrap().unwrap();
-        let second = owner.ticket_sign_in(&owner.new_ticket().unwrap()).unwrap().unwrap();
-        assert!(!owner.session(&"0".repeat(64)));
+        let first = owner.ticket_sign_in(&owner.new_ticket("g").unwrap()).unwrap().unwrap();
+        let second = owner.ticket_sign_in(&owner.new_ticket("g").unwrap()).unwrap().unwrap();
+        assert!(owner.session(&"0".repeat(64)).is_none());
         drop(owner);
         let reopened = Owner::open(&path, Arc::new(move || now.load(Ordering::SeqCst)), |_| {}).unwrap();
-        assert!(reopened.session(&first) && reopened.session(&second));
+        assert!(reopened.session(&first).is_some() && reopened.session(&second).is_some());
         reopened.sign_out(Some(&first)).unwrap();
-        assert!(!reopened.session(&first) && reopened.session(&second), "signing out one browser leaves the other");
+        assert!(reopened.session(&first).is_none() && reopened.session(&second).is_some(), "signing out one browser leaves the other");
         reopened.sign_out(None).unwrap();
         assert_eq!(reopened.browsers(), 0);
     }
@@ -454,14 +475,14 @@ mod tests {
     fn a_pairing_code_is_dropped_after_guesses_from_many_senders() {
         let now = Arc::new(AtomicI64::new(1000));
         let (owner, _) = owner("many", now.clone());
-        let (code, _) = owner.new_pairing_code().unwrap();
+        let (code, _) = owner.new_pairing_code(Session { grant: None }).unwrap();
         let wrong = if code == "000000" { "000001" } else { "000000" };
         for n in 0..PAIRING_GUESSES {
             let sender: Option<IpAddr> = Some(IpAddr::from([198, 51, 100, n as u8]));
             assert_eq!(owner.code_sign_in(wrong, sender.map(Peer::Ip)), Err(Refused::Wrong));
         }
         assert_eq!(owner.code_sign_in(&code, Some(Peer::Ip(IpAddr::from([192, 0, 2, 7])))), Err(Refused::Wrong), "dropped");
-        let (code, _) = owner.new_pairing_code().unwrap();
+        let (code, _) = owner.new_pairing_code(Session { grant: None }).unwrap();
         assert!(owner.code_sign_in(&code, Some(Peer::Ip(IpAddr::from([198, 51, 100, 1])))).is_ok(), "a new code starts the count again");
     }
 

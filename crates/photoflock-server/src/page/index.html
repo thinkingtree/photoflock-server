@@ -12,6 +12,7 @@
   <div>
     <h1 id="name">PhotoFlock helper</h1>
     <p class="sub" id="identity">Connecting…</p>
+    <p class="sub" id="security-code" hidden></p>
   </div>
   <span class="phase" id="phase">…</span>
 </header>
@@ -61,8 +62,9 @@
   <section class="card" id="connect-card" hidden>
     <h2>Apps connected to this helper</h2>
     <p class="note" id="connect-line"></p>
+    <p class="note" id="review" hidden>Everything already connected was allowed when this server started asking. Look through the list and remove any device you don't recognise. <button type="button" id="reviewed">They're all mine</button></p>
     <table>
-      <thead><tr><th>Name</th><th>Connected</th><th>Last used</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Connected</th><th>Last used</th><th>Access</th><th></th></tr></thead>
       <tbody id="paired"></tbody>
     </table>
     <p class="actions"><button type="button" id="rotate">Replace the connection key now</button></p>
