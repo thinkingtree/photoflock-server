@@ -119,7 +119,6 @@ pub mod paths {
     pub const DEVICES: &str = "/v1/devices";
     pub const DEVICES_ALLOW: &str = "/v1/devices/allow";
     pub const DEVICES_REMOVE: &str = "/v1/devices/remove";
-    pub const DEVICES_FORGET: &str = "/v1/devices/forget";
     pub const DEVICES_REVIEWED: &str = "/v1/devices/reviewed";
     pub const INFO: &str = "/v1/info";
     /// `POST /v1/thumbnails`: grid thumbnails by content (`ThumbnailsRequest`), whichever folder holds the photo.

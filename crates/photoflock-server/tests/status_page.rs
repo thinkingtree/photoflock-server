@@ -378,15 +378,14 @@ fn devices_are_managed_only_from_a_signed_in_browser_on_the_page() {
     assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Allowed);
     let done = post(&managed, "/api/devices/remove", &[host, auth, json_type, ("Origin", "http://192.168.1.10:8787")], body);
     assert_eq!(done.code, 200);
-    assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Removed);
-    assert_eq!(post(&managed, "/api/devices/allow", &[host, auth, json_type], body).code, 404, "a removed device is not allowed in one step");
-    assert_eq!(post(&managed, "/api/devices/forget", &[host, auth, json_type], body).code, 200);
     assert!(access.list(None).devices.is_empty());
+    assert_eq!(post(&managed, "/api/devices/allow", &[host, auth, json_type], body).code, 404, "gone until it tries again");
 
-    // It enrols again and waits, though the list was empty; the page allows it, by the entry it showed.
+    // It enrols again and uses its token, which is refused; the page allows it, by the entry it showed.
     let nonce = access.nonce(None).unwrap();
     let request = flock_protocol::EnrolRequest::new(&key, &nonce, "phone-1", "Sam's iPhone");
-    assert!(!access.enrol("helper", "certificate", &request, None, library).unwrap().approved);
+    let again = access.enrol("helper", "certificate", &request, None, library).unwrap();
+    assert!(!again.approved && access.turned_away(&again.token).unwrap());
     let shown = |session: Option<&str>| {
         let status = respond(&managed, "GET", "/api/status", Some("192.168.1.10:8787"), session);
         let list = crate::json(status.bytes()).get("paired").unwrap().get("devices").unwrap().as_array().unwrap()[0].clone();

@@ -350,7 +350,7 @@ previews ("Previews", above).
 
 `GET /` is the page, `GET /api/status` the same as JSON, `GET /healthz` the health check. Those, and the page's own
 script and style, are all it serves: no request names a file, so none can read one. Its only actions manage the devices
-connected to the helper (below): allow a new one, remove one's access, let it connect again, and replace the connection key now; and,
+connected to the helper (below): allow a new one or one that wants to connect again, remove one, and replace the connection key now; and,
 with the library in Dropbox, the connection to Dropbox (connect, choose the library's folder, disconnect). Anyone who
 can reach the page sees the status (paths, counts and device names, never a photo, and not whose Dropbox it is); the
 actions need a browser the owner signed in, and are refused from any other page.
@@ -400,8 +400,9 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   device that reads the library gets through Dropbox. An app proves it has the key (an HMAC over a nonce from
   `/v1/hello`; the key never crosses the network) and gets a token of its own, kept only hashed in
   `/data/access.sqlite`. The status page lists connected apps and removes access per app. Removing an app takes its
-  token, not its ability to read the library: an app that can still read the library can read the key there and
-  connect again under another device ID. To shut a device out, take away its access to the library first, then
+  token, not its ability to read the library. The app is refused, at home too, and is listed again, to allow or remove,
+  if it tries to connect again; but one that can still read the library can read the key there and connect under another
+  device ID. To shut a device out, take away its access to the library first, then
   remove it here and replace the connection key.
 - **Allowing a device.** A device that connects with the library's key reads at home only. To be used away from home, to
   open the status page signed in, to make pairing codes or to manage devices, it's allowed first: on a device that

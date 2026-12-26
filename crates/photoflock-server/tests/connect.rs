@@ -456,15 +456,14 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
         assert_eq!(client.send(method, target, Some(&token), &[], b"").unwrap().code, 404, "{method} {target}");
     }
 
-    // Revoked: the token stops working at once, and the device can't enrol again until it's allowed.
+    // Removed: the token stops working at once, and enrolling again gets one that works no better until it's allowed.
     assert!(running.access.remove(DEVICE).unwrap());
-    assert_eq!(client.get(paths::INFO, Some(&token)).code, 401);
-    assert_eq!(code(&enrol(&client, &key, DEVICE)), ErrorCode::Revoked);
-    assert!(running.access.forget(DEVICE).unwrap());
-    assert_eq!(enrol(&client, &key, DEVICE).code, 200);
-
-    // Enrolling again replaces the device's token.
+    assert_eq!(code(&client.get(paths::INFO, Some(&token))), ErrorCode::Revoked);
     let again = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
+    assert_eq!(code(&client.get(paths::INFO, Some(&again))), ErrorCode::Revoked);
+    for asking in running.access.list(None).devices {
+        assert!(asking.again && running.access.allow(&asking.id, AllowedHow::Page, None).unwrap());
+    }
     assert_eq!(client.get(paths::INFO, Some(&again)).code, 200);
 
     // Nothing the API did wrote among the photos.
@@ -1496,7 +1495,7 @@ fn a_new_device_reads_at_home_and_manages_nothing_until_it_is_allowed() {
     let id = devices(&client, &mac.token).devices[0].id.clone();
     let itself = DeviceAction { id: id.clone() }.to_json();
     assert_eq!(code(&client.get(paths::DEVICES, Some(&visitor.token))), ErrorCode::NotApproved);
-    for path in [paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW, paths::DEVICES_REMOVE, paths::DEVICES_FORGET, paths::DEVICES_REVIEWED] {
+    for path in [paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW, paths::DEVICES_REMOVE, paths::DEVICES_REVIEWED] {
         assert_eq!(code(&client.post(path, Some(&visitor.token), &itself)), ErrorCode::NotApproved, "{path}");
         assert_eq!(client.post(path, None, &itself).code, 401, "{path}");
     }
@@ -1534,8 +1533,9 @@ fn enrolling_as_an_allowed_device_neither_takes_its_place_nor_shuts_it_out() {
     for id in devices(&client, &mac.token).devices.into_iter().filter(|d| d.replaces).map(|d| d.id) {
         assert_eq!(client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id }.to_json()).code, 200);
     }
-    assert_eq!(client.get(paths::INFO, Some(&impostor.token)).code, 401);
-    assert_eq!(client.get(paths::INFO, Some(&borrowed.token)).code, 401);
+    for removed in [&impostor, &with_wrong_token, &borrowed] {
+        assert_eq!(code(&client.get(paths::INFO, Some(&removed.token))), ErrorCode::Revoked);
+    }
     // The Mac itself, renamed: allowed as it was, with a new token.
     let renamed = enrol_as(&client, &key, MAC, "Studio Mac", Some(&mac.token));
     assert_eq!(renamed.approved, Some(true));
@@ -1610,15 +1610,16 @@ fn removing_a_device_ends_what_it_was_given() {
     assert_eq!(acts(&owner.ticket_sign_in(&unused).unwrap().unwrap()), 401, "a link not used yet");
     let handed_on = ConnectKey { helper: HELPER.into(), key_id: pairing.key_id, secret: pairing.secret, created_at: 0 };
     assert_eq!(code(&enrol(&client, &handed_on, "33333333")), ErrorCode::StaleKey, "a pairing code it showed");
-    assert_eq!(client.get(paths::INFO, Some(&visitor.token)).code, 401);
-    assert_eq!(code(&enrol(&client, &key, VISITOR)), ErrorCode::Revoked);
+    assert!(devices(&client, &mac.token).devices.iter().all(|d| d.name != "Kitchen phone"), "off the list");
+    assert_eq!(code(&client.get(paths::INFO, Some(&visitor.token))), ErrorCode::Revoked);
 
-    // Back under another ID, or its own once forgotten: waiting, and its old browser stays signed out.
-    assert_eq!(enrol_as(&client, &key, "44444444", "Kitchen phone", None).approved, Some(false));
-    assert_eq!(client.post(paths::DEVICES_FORGET, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json()).code, 200);
-    assert_eq!(enrol_as(&client, &key, VISITOR, "Kitchen phone", None).approved, Some(false));
-    let id = devices(&client, &mac.token).devices.iter().find(|d| d.name == "Kitchen phone").unwrap().id.clone();
-    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id }.to_json());
+    // Back under another ID it waits like any new one. As itself it's allowed by the token it had, and its old browser
+    // stays signed out.
+    assert_eq!(enrol_as(&client, &key, "44444444", "Hall phone", None).approved, Some(false));
+    let again = devices(&client, &mac.token).devices.into_iter().find(|d| d.name == "Kitchen phone").unwrap();
+    assert!(again.again && again.state == DeviceState::Waiting);
+    client.post(paths::DEVICES_ALLOW, Some(&mac.token), &DeviceAction { id: again.id }.to_json());
+    assert_eq!(client.get(paths::INFO, Some(&visitor.token)).code, 200);
     assert_eq!(acts(&browser), 401);
     // The log code signs the owner in whatever the devices are.
     assert_eq!(client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: MAC.into() }.to_json()).code, 200, "even itself");
@@ -1709,5 +1710,48 @@ fn away_from_home_only_an_allowed_device_is_answered() {
     client.post(paths::DEVICES_ALLOW, Some(&mac.token), &action);
     assert_eq!(ask(&visitor.token, "GET", paths::INFO.into(), empty()).code, 200);
     client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id: VISITOR.into() }.to_json());
-    assert_eq!(ask(&visitor.token, "GET", paths::INFO.into(), empty()).code, 401);
+    // And what it asks for from away shows it as one that wants to connect again.
+    for (method, target, body) in reads() {
+        let answer = ask(&visitor.token, method, target.clone(), body);
+        assert_eq!((answer.code, code(&answer)), (403, ErrorCode::Revoked), "{target}");
+    }
+    assert!(devices(&client, &mac.token).devices[0].again);
+}
+
+/// A removed device reads nothing, at home either, until someone allows it again: whatever it asks for, and however it
+/// comes back. A code from an allowed device lets it in as it does a new one.
+#[test]
+fn a_removed_device_reads_nothing_until_it_is_allowed_again() {
+    let (_temp, _helper, running, _, key) = approving("again");
+    let client = Client::new(running.address, &running.fingerprint);
+    let mac = enrol_as(&client, &key, MAC, "Sam's Mac", None);
+    let phone = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    assert_eq!(client.get(&archive(paths::FolderRoute::Listing), Some(&phone.token)).code, 200);
+    let id = devices(&client, &mac.token).devices[0].id.clone();
+    client.post(paths::DEVICES_REMOVE, Some(&mac.token), &DeviceAction { id }.to_json());
+    let back = enrol_as(&client, &key, DEVICE, "Sam's iPhone", None);
+    assert_eq!(back.approved, Some(false));
+    let action = DeviceAction { id: DEVICE.into() }.to_json();
+    for token in [&phone.token, &back.token] {
+        for target in [
+            paths::INFO.to_string(),
+            paths::DEVICES.into(),
+            archive(paths::FolderRoute::Listing),
+            format!("{}?path=a.jpg", archive(paths::FolderRoute::Original)),
+            paths::folder(Folder::Library, paths::FolderRoute::DataListing),
+        ] {
+            assert_eq!(code(&client.get(&target, Some(token))), ErrorCode::Revoked, "{target}");
+        }
+        for path in [paths::THUMBNAILS, paths::PREVIEWS, paths::REMOTE_PROOF, paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW] {
+            assert_eq!(code(&client.post(path, Some(token), &action)), ErrorCode::Revoked, "{path}");
+        }
+    }
+    let pairing = PairingKey::decode(&client.post(paths::PAIRING, Some(&mac.token), &empty()).body).unwrap();
+    let handed_on = ConnectKey { helper: HELPER.into(), key_id: pairing.key_id, secret: pairing.secret, created_at: 0 };
+    let paired = enrol_as(&client, &handed_on, DEVICE, "Sam's iPhone", None);
+    assert_eq!(paired.approved, Some(true));
+    assert_eq!(client.get(&archive(paths::FolderRoute::Listing), Some(&paired.token)).code, 200);
+    assert_eq!(client.get(paths::INFO, Some(&phone.token)).code, 401, "its old tokens are nobody's");
+    let info = Info::decode(&client.get(paths::INFO, Some(&mac.token)).body).unwrap();
+    assert_eq!((devices(&client, &mac.token).devices.len(), info.waiting), (2, 0));
 }

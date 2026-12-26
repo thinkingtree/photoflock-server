@@ -178,9 +178,11 @@ fn devices() {
         by: None,
         same_name: false,
         replaces: false,
+        again: false,
     };
     let list = DeviceList {
         devices: vec![
+            DeviceEntry { kind: Some("android".into()), again: true, ..entry("r-1", "Old phone", DeviceState::Waiting) },
             DeviceEntry { kind: Some("iphone".into()), same_name: true, replaces: true, ..entry("w-1", "Sam's iPhone", DeviceState::Waiting) },
             DeviceEntry {
                 how: Some(AllowedHow::Device),
@@ -189,13 +191,15 @@ fn devices() {
                 ..entry(DEVICE, "Sam's iPhone", DeviceState::Allowed)
             },
             DeviceEntry { how: Some(AllowedHow::Before), ..entry("mac", "Sam's Mac", DeviceState::Allowed) },
-            entry("old", "Old phone", DeviceState::Removed),
         ],
         review: true,
     };
     let bytes = list.to_json().to_compact().into_bytes();
     check("devices.json", &bytes);
     assert_eq!(DeviceList::decode(&bytes).unwrap(), list);
+    // One an older server lists as removed isn't shown.
+    let older = br#"{"devices":[{"id":"old","joinedAt":1,"name":"Old phone","seenAt":2,"state":"removed"}]}"#;
+    assert_eq!(DeviceList::decode(older).unwrap(), DeviceList { devices: vec![], review: false });
     let action = DeviceAction { id: "w-1".into() };
     let bytes = action.to_json().to_compact().into_bytes();
     check("device-action.json", &bytes);
