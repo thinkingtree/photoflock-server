@@ -676,6 +676,7 @@ fn a_device_away_from_home_reaches_the_same_api_over_iroh_with_the_same_token_ch
             name: "DiskStation".into(),
             connection: Connection::from_device(&device_file).unwrap(),
             key: pairing,
+            others: Vec::new(),
         };
         let enrol_away = |nonce: &str| {
             EnrolRequest::new(&paired.connect_key(), nonce, "B1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF", "Paired phone").to_json().to_compact()
@@ -828,6 +829,7 @@ fn a_library_on_the_servers_own_disks_is_served_with_its_photoflock() {
         connection: Connection::from_device(&Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap())
             .unwrap(),
         key,
+        others: Vec::new(),
     };
     let phone = "C1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF";
     let forged = code_for(PairingKey { key_id: "pair-0000000000000000".into(), secret: [1; 32], expires_at: i64::MAX });
@@ -1108,7 +1110,13 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     // A device that can't read the library pairs with a code from one that can, from anywhere; once.
     let key = client.pairing_key().unwrap();
     let device_file = Envelope::decode(&helper.store.data(&format!("devices/{HELPER}.json")).unwrap().unwrap()).unwrap();
-    let code = PairingCode { helper: HELPER.into(), name: "DiskStation".into(), connection: Connection::from_device(&device_file).unwrap(), key };
+    let code = PairingCode {
+        helper: HELPER.into(),
+        name: "DiskStation".into(),
+        connection: Connection::from_device(&device_file).unwrap(),
+        key,
+        others: Vec::new(),
+    };
     let code = PairingCode::parse(&code.to_text()).unwrap();
     let phone = flock_client::Client::new(away(), "PHONE-1", "Sam's phone", None, None);
     assert_eq!(phone.info().unwrap_err(), ClientError::NoKey);
@@ -1182,7 +1190,13 @@ fn flock_client_reaches_the_server_over_remote_access() {
     assert_eq!(roaming.info().unwrap().device, DEVICE);
 
     // A pairing code works from anywhere.
-    let code = PairingCode { helper: HELPER.into(), name: "DiskStation".into(), connection: connection.clone(), key: at_home.pairing_key().unwrap() };
+    let code = PairingCode {
+        helper: HELPER.into(),
+        name: "DiskStation".into(),
+        connection: connection.clone(),
+        key: at_home.pairing_key().unwrap(),
+        others: Vec::new(),
+    };
     let phone = flock_client::Client::new(Arc::new(away(2)), "PHONE-1", "Sam's phone", None, None);
     phone.pair(&code).unwrap();
     assert_eq!(phone.info().unwrap().device, "PHONE-1");

@@ -278,6 +278,7 @@ fn pairing() {
             remote: None,
         },
         key,
+        others: Vec::new(),
     };
     let text = code.to_text();
     check("pairing-code.txt", text.as_bytes());
@@ -287,6 +288,22 @@ fn pairing() {
     assert_eq!(PairingCode::parse(&format!("  {wrapped}\n")).unwrap(), code);
     assert!(PairingCode::parse(&text[..text.len() - 3]).is_err());
     assert!(PairingCode::parse("https://example.com").is_err());
+    // With the Archive's helper too, each with its own key.
+    let archive = PairingCode {
+        helper: "b7c1f0de-3a52-4c8e-9d11-0e6f5a7b2c34".into(),
+        name: "DiskStation".into(),
+        connection: Connection { addresses: vec!["192.0.2.20:8788".into()], ..code.connection.clone() },
+        key: PairingKey { key_id: "pair-0a1b2c3d4e5f6071".into(), secret: [7; 32], expires_at: 1_797_200_600 },
+        others: Vec::new(),
+    };
+    let both = PairingCode { others: vec![archive.clone()], ..code.clone() };
+    let text_of_both = both.to_text();
+    check("pairing-code-others.txt", text_of_both.as_bytes());
+    assert_eq!(PairingCode::parse(&text_of_both).unwrap(), both);
+    // One named twice, one that names others itself and more than fit: each helper once, and no deeper than one.
+    let nested = PairingCode { others: vec![code.clone()], ..archive.clone() };
+    let read = PairingCode::from_json(&PairingCode { others: vec![code.clone(), nested, archive.clone()], ..code.clone() }.to_json()).unwrap();
+    assert_eq!(read, both);
     // The enrolment proof under it is the one a library key's would be.
     let request = EnrolRequest::new(&code.connect_key(), NONCE, DEVICE, "Sam's iPhone");
     assert_eq!(request.proof, enrol_proof(&code.key.secret, HELPER, &code.key.key_id, NONCE, DEVICE));
