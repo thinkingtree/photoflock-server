@@ -425,7 +425,7 @@ pub enum ErrorCode {
     Proof,
     /// Enrolment with the library key is switched off on this helper.
     AutoConnectOff,
-    /// This device's access was revoked on the status page.
+    /// This device's access was removed: it reads nothing until it's allowed again. Its token is still its own, and works then.
     Revoked,
     /// No token, or one the helper doesn't know: enrol again.
     Token,
@@ -650,10 +650,8 @@ impl Info {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceState {
     Allowed,
-    /// Works on the home network only, until it's allowed.
+    /// To be allowed: until then it works on the home network only, or not at all (`DeviceEntry.again`).
     Waiting,
-    /// Its access was removed: it can't connect again until it's forgotten.
-    Removed,
 }
 
 impl DeviceState {
@@ -661,11 +659,10 @@ impl DeviceState {
         match self {
             DeviceState::Allowed => "allowed",
             DeviceState::Waiting => "waiting",
-            DeviceState::Removed => "removed",
         }
     }
     pub fn parse(text: &str) -> Option<DeviceState> {
-        [DeviceState::Allowed, DeviceState::Waiting, DeviceState::Removed].into_iter().find(|s| s.as_str() == text)
+        [DeviceState::Allowed, DeviceState::Waiting].into_iter().find(|s| s.as_str() == text)
     }
 }
 
@@ -723,12 +720,19 @@ pub struct DeviceEntry {
     /// Waiting, and saying it's the same device as another here that's allowed or waits too, without showing it has that
     /// one's token: that device set up again, or another passing for it. Allowing it replaces an allowed one.
     pub replaces: bool,
+    /// Waiting, after its access was removed: it tried to connect again (`joined_at` says when it first did), and reads
+    /// nothing until it's allowed.
+    pub again: bool,
+    /// Another that's waiting says it's the same device (`replaces` is set too): one of them may be passing for it.
+    pub contested: bool,
 }
 
 impl DeviceEntry {
     pub fn to_json(&self) -> Json {
         ObjectBuilder::new()
+            .maybe("again", self.again.then_some(true))
             .maybe("by", self.by.as_deref())
+            .maybe("contested", self.contested.then_some(true))
             .maybe("how", self.how.map(AllowedHow::as_str))
             .set("id", self.id.as_str())
             .set("joinedAt", self.joined_at)
@@ -755,6 +759,8 @@ impl DeviceEntry {
             by: optional_string(json, "by"),
             same_name: flag("sameName"),
             replaces: flag("replaces"),
+            again: flag("again"),
+            contested: flag("contested"),
         }))
     }
 }
@@ -762,7 +768,7 @@ impl DeviceEntry {
 /// `GET /v1/devices`, and the answer to each action on them: for an allowed device on the home network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceList {
-    /// Waiting first, then allowed, then removed; the newest first in each.
+    /// Waiting first, then allowed; the newest first in each. A removed device isn't listed, unless it tries again.
     pub devices: Vec<DeviceEntry>,
     /// Some were allowed only because they were connected before the server asked, and no one has looked them over.
     pub review: bool,
@@ -785,7 +791,7 @@ impl DeviceList {
     }
 }
 
-/// The body of `POST /v1/devices/allow`, `/remove` and `/forget`: which device (`DeviceEntry.id`).
+/// The body of `POST /v1/devices/allow`, and `/remove`: which device (`DeviceEntry.id`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceAction {
     pub id: String,

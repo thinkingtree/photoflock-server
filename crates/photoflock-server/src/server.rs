@@ -4,8 +4,8 @@
 //!
 //! Anyone on the LAN may read the status (not whose Dropbox it is). **The page's actions** need a browser the owner
 //! signed in (`owner.rs`: an app's ticket, the log code or a pairing code), and touch only the
-//! helper's own state, never a photo or the library's other files: managing devices (allow one, remove one, let a removed one
-//! connect again, rotate the key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
+//! helper's own state, never a photo or the library's other files: managing devices (allow one, remove one, rotate the
+//! key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
 //! code Dropbox showed, choose the library's folder, disconnect). Every `POST`, signing in included, needs a JSON body
 //! (which a page elsewhere can't send without a CORS preflight this server never grants) and, when the browser sends
 //! one, an `Origin` naming this host. The session is a bearer token the page keeps in its own (per-port) storage,
@@ -249,7 +249,7 @@ impl Server {
         }
     }
 
-    /// `POST /api/devices/allow`, `/remove`, `/forget` (`{"device"}`, its `DeviceEntry.id`), `/reviewed`; `/api/key/rotate`.
+    /// `POST /api/devices/allow`, `/remove` (`{"device"}`, its `DeviceEntry.id`), `/reviewed`; `/api/key/rotate`.
     fn act(&self, request: &Request) -> Response {
         if let Some(refusal) = self.refuse(request) {
             return refusal;
@@ -259,12 +259,11 @@ impl Server {
         let done = match (request.path.as_str(), device) {
             ("/api/devices/allow", Some(device)) => access.allow(&device, AllowedHow::Page, None).map_err(|e| e.to_string()),
             ("/api/devices/remove", Some(device)) => access.remove(&device).map_err(|e| e.to_string()),
-            ("/api/devices/forget", Some(device)) => access.forget(&device).map_err(|e| e.to_string()),
             ("/api/devices/reviewed", _) => {
                 access.reviewed(self.session(request).and_then(|s| s.grant).as_deref()).map(|_| true).map_err(|e| e.to_string())
             }
             ("/api/key/rotate", _) => keys.rotate_now().map(|_| true),
-            ("/api/devices/allow" | "/api/devices/remove" | "/api/devices/forget", None) => return Response::text(400, "which device?\n"),
+            ("/api/devices/allow" | "/api/devices/remove", None) => return Response::text(400, "which device?\n"),
             _ => return Response::text(404, "not found\n"),
         };
         match done {

@@ -7,6 +7,11 @@
 //! without asking: the first device a new server meets, one paired with an allowed device's code, those connected before
 //! the server asked, and one whose token's hash someone with the server's own files put in `/data/allow-devices/` (an
 //! app beside its own server can). The owner is never shut out: the status page's log code needs no device.
+//!
+//! A **removed** device reads nothing, at home either. Its token is kept (in `asking`) only to refuse it by: when it's
+//! used again, the device is shown as one that wants to connect again (`Bearer::Removed`), and once allowed goes on with that
+//! same token. Its ID is refused to anyone else who enrols with it, unless an allowed device has it; one that already waits
+//! under it goes on by its own token.
 
 use crate::http::Peer;
 use flock_format::hashes::sha256_hex;
@@ -45,6 +50,16 @@ const UNUSED_KEPT: i64 = 600;
 const WAITING_KEPT: i64 = 64;
 /// Where someone with the server's own files allows a device: a file here named by the SHA-256 of the device's token.
 const ALLOW_FOLDER: &str = "allow-devices";
+/// Removed devices kept to refuse by their tokens; past it, one that never used its token goes, or the one longest unseen
+/// (when it can read the library it enrols again, and is still refused by its ID).
+const REMOVED_KEPT: i64 = 256;
+/// How long a device whose request was removed isn't shown again, however often it tries: apps try by themselves.
+const QUIET: i64 = 24 * 60 * 60;
+/// Those a person has to decide on: the devices that wait, and the removed ones that tried again.
+const PENDING: &str =
+    "(SELECT id, device, name, kind, token_sha256, previous_sha256, enrolled_at, seen_at, enrolled_at AS since, 0 AS again FROM waiting
+     UNION ALL
+     SELECT id, device, name, kind, token_sha256, previous_sha256, enrolled_at, seen_at, asked_at, 1 FROM asking WHERE asked_at IS NOT NULL)";
 
 /// The device a token belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +69,16 @@ pub struct Known {
     /// This allowing of it, when it's allowed: a new one each time, so what it was given under one that has ended (a
     /// signed-in browser, a pairing code) ends with it (`Access::holds`).
     pub grant: Option<String>,
+}
+
+/// Whose a token is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bearer {
+    Known(Known),
+    /// A removed device's: it's told so, and keeps it, to go on with once it's allowed again.
+    Removed,
+    /// Nobody's: whoever carries it enrols, or enrols again.
+    Unknown,
 }
 
 /// What an enrolment was made with.
@@ -151,13 +176,14 @@ fn valid_device(id: &str) -> bool {
 
 impl Access {
     /// Opens the list. One from before devices were allowed one by one keeps every device it has as allowed
-    /// (`AllowedHow::Before`). `devices` holds the allowed and the removed, as that version knew it, and `waiting` the
-    /// rest, so an older server put back finds the devices it knows and never takes a waiting one's token.
+    /// (`AllowedHow::Before`). `devices` holds the allowed and the IDs refused (`revoked_at`), as that version knew it;
+    /// `waiting` and `asking` the rest, so an older server put back finds the devices it knows and never takes the token
+    /// of one that waits or was removed.
     pub fn open(path: &Path, clock: Clock) -> rusqlite::Result<Access> {
         let mut db = crate::db::open_versioned(
             path,
             SCHEMA_VERSION,
-            "DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS waiting; DROP TABLE IF EXISTS facts;",
+            "DROP TABLE IF EXISTS devices; DROP TABLE IF EXISTS waiting; DROP TABLE IF EXISTS asking; DROP TABLE IF EXISTS facts;",
             "CREATE TABLE IF NOT EXISTS devices(
                  device TEXT PRIMARY KEY, name TEXT NOT NULL, token_sha256 TEXT, enrolled_at INTEGER NOT NULL,
                  seen_at INTEGER NOT NULL, revoked_at INTEGER);
@@ -165,6 +191,11 @@ impl Access {
              CREATE TABLE IF NOT EXISTS waiting(
                  id TEXT PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL, kind TEXT, token_sha256 TEXT NOT NULL UNIQUE,
                  enrolled_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, previous_sha256 TEXT);
+             CREATE TABLE IF NOT EXISTS asking(
+                 id TEXT PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL, kind TEXT, token_sha256 TEXT NOT NULL UNIQUE,
+                 previous_sha256 TEXT, enrolled_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+                 asked_at INTEGER, quiet_until INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS asking_device ON asking(device);
              CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY) WITHOUT ROWID;",
         )?;
         let change = db.transaction()?;
@@ -280,15 +311,47 @@ impl Access {
             )
             .optional()
             .map_err(busy)?;
-        if held.is_some_and(|(revoked, _)| revoked) {
-            return Err(ApiError::new(ErrorCode::Revoked, "this device's access was removed on the helper's status page"));
+        if source == Source::Library {
+            // Removed, by its own token or its ID: it's given a token that reads nothing, by which it's known when it's
+            // allowed (`Bearer::Removed`). Under another name it's another to look at, but one kept quiet stays so.
+            let again = change
+                .execute(
+                    "UPDATE asking SET token_sha256=?1, previous_sha256=?3, seen_at=?7, id=iif(name=?4 AND kind IS ?5, id, ?6), name=?4, kind=?5
+                     WHERE device=?2 AND (token_sha256=?3 OR previous_sha256=?3)",
+                    params![hash, request.device, current, name, kind, format!("r-{fresh}"), now],
+                )
+                .map_err(busy)?;
+            // Not one that waits under the ID, by its own token: it was there when the other was removed.
+            let refused = held.is_some_and(|(revoked, _)| revoked)
+                && !change
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM waiting WHERE device=?1 AND (token_sha256=?2 OR previous_sha256=?2))",
+                        params![request.device, current],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(busy)?;
+            if again == 0 && refused {
+                change.execute("DELETE FROM asking WHERE used=0 AND enrolled_at<=?1", params![now - UNUSED_KEPT]).map_err(busy)?;
+                change
+                    .execute(
+                        "INSERT INTO asking(id,device,name,kind,token_sha256,enrolled_at,seen_at,quiet_until)
+                         VALUES(?1,?2,?3,?4,?5,?6,?6,(SELECT coalesce(max(quiet_until),0) FROM asking WHERE device=?2))",
+                        params![format!("r-{fresh}"), request.device, name, kind, hash, now],
+                    )
+                    .map_err(busy)?;
+                keep_removed(&change).map_err(busy)?;
+            }
+            if again > 0 || refused {
+                change.commit().map_err(busy)?;
+                return Ok(Admitted { token, approved: false });
+            }
         }
         let is_held = held.is_some_and(|(_, own)| own);
         // The first device a new server meets is its owner's: there's none yet to allow it. It's still the first when it
         // asks again within moments, before any token was used (the answer was lost on its way).
         let retry: Option<i64> = change
             .query_row(
-                "SELECT enrolled_at FROM devices WHERE device=?1 AND how='first' AND enrolled_at>?2",
+                "SELECT enrolled_at FROM devices WHERE device=?1 AND how='first' AND enrolled_at>?2 AND revoked_at IS NULL",
                 params![request.device, now - FIRST_RETRY],
                 |r| r.get(0),
             )
@@ -315,6 +378,7 @@ impl Access {
                 .map_err(busy)?;
         } else if let Some((how, by)) = how {
             change.execute("DELETE FROM waiting WHERE device=?1", params![request.device]).map_err(busy)?;
+            change.execute("DELETE FROM asking WHERE device=?1", params![request.device]).map_err(busy)?;
             change
                 .execute(
                     "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256)
@@ -359,11 +423,11 @@ impl Access {
         Ok(Admitted { token, approved })
     }
 
-    /// The device a bearer token belongs to, if it's a current one; notes the device's use. An error isn't "unknown": told
-    /// that, a device drops its token and would have to be allowed again.
-    pub fn device(&self, token: &str) -> rusqlite::Result<Option<Known>> {
+    /// Whose a bearer token is; notes its use. An error isn't "unknown": told that, a device drops its token and would have
+    /// to be allowed again. So are both looked for under one lock: a removed device being allowed meanwhile is never unknown.
+    pub fn bearer(&self, token: &str) -> rusqlite::Result<Bearer> {
         if token.len() != 64 {
-            return Ok(None);
+            return Ok(Bearer::Unknown);
         }
         let hash = sha256_hex(token.as_bytes());
         let now = (self.clock)();
@@ -390,7 +454,9 @@ impl Access {
                 found = find(&db, ALLOWED)?.or(found);
             }
         }
-        let Some((known, seen_at, first_use)) = found else { return Ok(None) };
+        let Some((known, seen_at, first_use)) = found else {
+            return Ok(if turned_away(&mut db, &hash, now)? { Bearer::Removed } else { Bearer::Unknown });
+        };
         if known.grant.is_some() && !self.used.load(Ordering::SeqCst) && db.execute("INSERT OR IGNORE INTO facts(name) VALUES('used')", []).is_ok() {
             self.used.store(true, Ordering::SeqCst);
         }
@@ -406,7 +472,7 @@ impl Access {
             };
             let _ = db.execute(noted, params![hash, now]);
         }
-        Ok(Some(known))
+        Ok(Bearer::Known(known))
     }
 
     /// Whether an allowing (`Known.grant`) still stands.
@@ -414,43 +480,56 @@ impl Access {
         self.db().query_row("SELECT 1 FROM devices WHERE grant_id=?1 AND revoked_at IS NULL", params![grant], |_| Ok(())).is_ok()
     }
 
-    /// Allows the waiting device `id`: it keeps its token, and takes the place of the one with its device ID. False when
-    /// it isn't waiting (any longer).
+    /// Allows the device `id`, one that waits or a removed one that tried again: it keeps its token, and takes the place of
+    /// the one with its device ID. False when it's neither (any longer).
     pub fn allow(&self, id: &str, how: AllowedHow, by: Option<&str>) -> rusqlite::Result<bool> {
         let now = (self.clock)();
         allow(&mut self.db(), id, how, by, now)
     }
 
-    /// Removes a device, allowed or waiting: cancels its token and refuses its ID until it's forgotten. A waiting one that
-    /// says it's a device that's allowed, or waits too, only goes, leaving that one as it was. False when there's no such device.
+    /// Removes a device from the list: from now on its token reads nothing. An allowed one is shown again when it next
+    /// tries; one that was only asking (it waits, or was removed before) not for a while (`QUIET`). Its ID is refused too,
+    /// to whoever doesn't show the token of one in the list that has it: that one stays as it was, whichever of the two
+    /// goes first. False when there's no such device.
     pub fn remove(&self, id: &str) -> rusqlite::Result<bool> {
         let now = (self.clock)();
         let mut db = self.db();
         let change = db.transaction()?;
-        let mut removed = change.execute(
-            "INSERT OR IGNORE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at)
-             SELECT device, name, kind, NULL, enrolled_at, seen_at, ?2 FROM waiting
-             WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM waiting other WHERE other.device=waiting.device AND other.id<>waiting.id)",
-            params![id, now],
-        )?;
-        removed += change.execute("DELETE FROM waiting WHERE id=?1", params![id])?;
+        let quiet = now + QUIET;
+        let mut removed =
+            change.execute("UPDATE asking SET asked_at=NULL, quiet_until=?2 WHERE id=?1 AND asked_at IS NOT NULL", params![id, quiet])?;
         if removed == 0 {
             removed = change.execute(
+                "INSERT INTO asking(id,device,name,kind,token_sha256,previous_sha256,enrolled_at,seen_at,used,quiet_until)
+                 SELECT 'r-' || lower(hex(randomblob(16))), device, name, kind, token_sha256, previous_sha256, enrolled_at, seen_at, 1, ?2
+                 FROM waiting WHERE id=?1",
+                params![id, quiet],
+            )?;
+            if removed > 0 {
+                change.execute(
+                    "INSERT OR IGNORE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at)
+                     SELECT device, name, kind, NULL, enrolled_at, seen_at, ?2 FROM waiting
+                     WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM waiting other WHERE other.device=waiting.device AND other.id<>waiting.id)",
+                    params![id, now],
+                )?;
+                change.execute("DELETE FROM waiting WHERE id=?1", params![id])?;
+            }
+        }
+        if removed == 0 {
+            removed = change.execute(
+                "INSERT INTO asking(id,device,name,kind,token_sha256,previous_sha256,enrolled_at,seen_at,used)
+                 SELECT 'r-' || lower(hex(randomblob(16))), device, name, kind, token_sha256, previous_sha256, enrolled_at, seen_at, 1
+                 FROM devices WHERE device=?1 AND revoked_at IS NULL",
+                params![id],
+            )?;
+            change.execute(
                 "UPDATE devices SET token_sha256=NULL, previous_sha256=NULL, grant_id=NULL, revoked_at=?2 WHERE device=?1 AND revoked_at IS NULL",
                 params![id, now],
             )?;
-            if removed > 0 {
-                // Its ID is refused from now on: also to one that waits under it.
-                change.execute("DELETE FROM waiting WHERE device=?1", params![id])?;
-            }
         }
+        keep_removed(&change)?;
         change.commit()?;
         Ok(removed > 0)
-    }
-
-    /// Forgets a removed device: it may enrol again, and then waits to be allowed like any other.
-    pub fn forget(&self, id: &str) -> rusqlite::Result<bool> {
-        Ok(self.db().execute("DELETE FROM devices WHERE device=?1 AND revoked_at IS NOT NULL", params![id])? > 0)
     }
 
     /// Someone looked over the devices allowed because they were connected before the server asked: the person at the
@@ -465,26 +544,27 @@ impl Access {
         Ok(())
     }
 
-    /// How many devices wait, and whether `viewer` (as in `reviewed`) has any allowed ones to look over.
+    /// How many devices there are to decide on (`PENDING`), and whether `viewer` (as in `reviewed`) has any allowed ones to look over.
     pub fn to_decide(&self, viewer: Option<&str>) -> (i64, bool) {
         let db = self.db();
-        (db.query_row("SELECT COUNT(*) FROM waiting", [], |r| r.get(0)).unwrap_or(0), to_review(&db, viewer))
+        (db.query_row(&format!("SELECT COUNT(*) FROM {PENDING}"), [], |r| r.get(0)).unwrap_or(0), to_review(&db, viewer))
     }
 
-    /// Every device, as `viewer` (as in `reviewed`) sees them.
+    /// Every device that's allowed or to decide on, as `viewer` (as in `reviewed`) sees them.
     pub fn list(&self, viewer: Option<&str>) -> DeviceList {
         let db = self.db();
         let read = || -> rusqlite::Result<Vec<DeviceEntry>> {
-            let mut statement = db.prepare(
-                "SELECT id, name, kind, enrolled_at, seen_at, 'waiting', NULL, NULL,
-                        EXISTS(SELECT 1 FROM devices d WHERE d.device=waiting.device AND d.revoked_at IS NULL)
-                            OR EXISTS(SELECT 1 FROM waiting other WHERE other.device=waiting.device AND other.id<>waiting.id), 0 AS place
-                 FROM waiting
+            let mut statement = db.prepare(&format!(
+                "WITH pending AS {PENDING}
+                 SELECT id, name, kind, since, seen_at, 'waiting', NULL, NULL,
+                        EXISTS(SELECT 1 FROM devices d WHERE d.device=pending.device AND d.revoked_at IS NULL)
+                            OR EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), again,
+                        EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), 0 AS place
+                 FROM pending
                  UNION ALL
-                 SELECT device, name, kind, enrolled_at, seen_at, iif(revoked_at IS NULL, 'allowed', 'removed'), how, by_name, 0,
-                        iif(revoked_at IS NULL, 1, 2) AS place
-                 FROM devices ORDER BY place, 4 DESC, 1",
-            )?;
+                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, 1 FROM devices WHERE revoked_at IS NULL
+                 ORDER BY place, 4 DESC, 1"
+            ))?;
             let rows = statement.query_map([], |r| {
                 Ok(DeviceEntry {
                     id: r.get(0)?,
@@ -492,22 +572,24 @@ impl Access {
                     kind: r.get(2)?,
                     joined_at: r.get(3)?,
                     seen_at: r.get(4)?,
-                    state: DeviceState::parse(&r.get::<_, String>(5)?).unwrap_or(DeviceState::Removed),
+                    state: DeviceState::parse(&r.get::<_, String>(5)?).unwrap_or(DeviceState::Waiting),
                     how: r.get::<_, Option<String>>(6)?.and_then(|how| AllowedHow::parse(&how)),
                     by: r.get::<_, Option<String>>(7)?.filter(|by| !by.is_empty()),
                     same_name: false,
                     replaces: r.get(8)?,
+                    again: r.get(9)?,
+                    contested: r.get(10)?,
                 })
             })?;
             rows.collect()
         };
         let mut devices = read().unwrap_or_default();
         let mut names: HashMap<String, usize> = HashMap::new();
-        for device in devices.iter().filter(|d| d.state != DeviceState::Removed) {
+        for device in &devices {
             *names.entry(same_name(&device.name)).or_default() += 1;
         }
         for device in &mut devices {
-            device.same_name = device.state != DeviceState::Removed && names.get(&same_name(&device.name)).is_some_and(|n| *n > 1);
+            device.same_name = names.get(&same_name(&device.name)).is_some_and(|n| *n > 1);
         }
         DeviceList { devices, review: to_review(&db, viewer) }
     }
@@ -533,14 +615,62 @@ fn to_look_over(db: &Connection, device: &str) -> bool {
 fn allow(db: &mut Connection, id: &str, how: AllowedHow, by: Option<&str>, now: i64) -> rusqlite::Result<bool> {
     let change = db.transaction()?;
     let allowed = change.execute(
-        "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256)
+        &format!("INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256)
          SELECT device, name, kind, token_sha256, enrolled_at, ?4, NULL, ?2, ?3, lower(hex(randomblob(16))), token_sha256, previous_sha256
-         FROM waiting WHERE id=?1",
+         FROM {PENDING} WHERE id=?1"),
         params![id, how.as_str(), by, now],
     )?;
-    change.execute("DELETE FROM waiting WHERE id=?1", params![id])?;
+    if allowed > 0 {
+        change.execute("DELETE FROM waiting WHERE id=?1", params![id])?;
+        change.execute("DELETE FROM asking WHERE id=?1", params![id])?;
+    }
     change.commit()?;
     Ok(allowed > 0)
+}
+
+/// Whether the token is a removed device's. That it tried is what shows the device as one that wants to connect again, unless
+/// it's kept quiet (`Access::remove`).
+fn turned_away(db: &mut Connection, hash: &str, now: i64) -> rusqlite::Result<bool> {
+    // Whether it's to be shown from now on, and whether anything else is to be noted: a new token's first use, or a while since.
+    let found: Option<(bool, bool)> = db
+        .query_row(
+            "SELECT asked_at IS NULL AND quiet_until<=?2, used=0 OR (token_sha256=?1 AND previous_sha256 IS NOT NULL) OR ?2-seen_at>=?3
+             FROM asking WHERE token_sha256=?1 OR previous_sha256=?1",
+            params![hash, now, SEEN_EVERY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((shows, _)) = found.filter(|(shows, noted)| *shows || *noted) {
+        // It's refused whether or not this can be written.
+        let _ = (|| {
+            let change = db.transaction()?;
+            change.execute(
+                "UPDATE asking SET seen_at=?2, used=1, asked_at=iif(?3, ?2, asked_at), previous_sha256=iif(token_sha256=?1, NULL, previous_sha256)
+                 WHERE token_sha256=?1 OR previous_sha256=?1",
+                params![hash, now, shows],
+            )?;
+            if shows {
+                keep_removed(&change)?;
+            }
+            change.commit()
+        })();
+    }
+    Ok(found.is_some())
+}
+
+/// Holds the removed devices kept to `REMOVED_KEPT`, and those shown among them to `WAITING_KEPT`.
+fn keep_removed(change: &Connection) -> rusqlite::Result<()> {
+    change.execute(
+        "DELETE FROM asking WHERE id IN (SELECT id FROM asking ORDER BY used DESC, seen_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        params![REMOVED_KEPT],
+    )?;
+    // Past the most shown, one is still refused, and may be shown at its next try.
+    change.execute(
+        "UPDATE asking SET asked_at=NULL WHERE id IN
+             (SELECT id FROM asking WHERE asked_at IS NOT NULL ORDER BY seen_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        params![WAITING_KEPT],
+    )?;
+    Ok(())
 }
 
 fn busy(e: rusqlite::Error) -> ApiError {
@@ -596,6 +726,15 @@ mod tests {
         access.enrol("h", "c", &request, current, |_| Some((SECRET, Source::Library))).unwrap()
     }
 
+    impl Access {
+        fn device(&self, token: &str) -> rusqlite::Result<Option<Known>> {
+            Ok(if let Bearer::Known(known) = self.bearer(token)? { Some(known) } else { None })
+        }
+        fn turned_away(&self, token: &str) -> rusqlite::Result<bool> {
+            Ok(self.bearer(token)? == Bearer::Removed)
+        }
+    }
+
     fn at(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("access-{name}-{}.sqlite", std::process::id()));
         crate::db::remove(&path);
@@ -627,8 +766,13 @@ mod tests {
         assert!(list.review);
         assert_eq!(
             list.devices.iter().map(|d| (d.id.as_str(), d.state, d.how)).collect::<Vec<_>>(),
-            vec![("mac", DeviceState::Allowed, Some(AllowedHow::Before)), ("gone", DeviceState::Removed, None),]
+            vec![("mac", DeviceState::Allowed, Some(AllowedHow::Before))],
+            "one removed earlier isn't listed"
         );
+        let gone = enrol(&access, "gone", "Old phone", None);
+        assert!(!gone.approved && access.device(&gone.token).unwrap().is_none() && access.turned_away(&gone.token).unwrap(), "but still refused");
+        assert!(access.list(None).devices[0].again);
+        access.remove(&access.list(None).devices[0].id).unwrap();
         assert!(!enrol(&access, "new", "New phone", None).approved, "not a new server's first device");
         access.reviewed(None).unwrap();
         assert!(!access.list(None).review && access.to_decide(None) == (1, false));
@@ -726,17 +870,166 @@ mod tests {
         let other = enrol(&access, "kitchen", "Kitchen Mac", None);
         assert!(access.device(&kitchen.token).unwrap().is_some() && access.device(&other.token).unwrap().is_some());
         let waiting: Vec<_> = access.list(None).devices.into_iter().filter(|d| d.state == DeviceState::Waiting).collect();
-        assert!(waiting.len() == 2 && waiting.iter().all(|d| d.replaces && d.same_name));
+        assert!(waiting.len() == 2 && waiting.iter().all(|d| d.replaces && d.same_name && d.contested));
         // One removed leaves the other, and doesn't refuse its ID; one allowed leaves the other waiting, marked.
         access.remove(&waiting[0].id).unwrap();
-        assert_eq!(access.list(None).devices.iter().filter(|d| d.state == DeviceState::Removed).count(), 0);
+        assert_eq!(access.list(None).devices.iter().filter(|d| d.name == "Kitchen Mac").count(), 1);
         enrol(&access, "kitchen", "Kitchen Mac", None);
         assert!(access.list(None).devices.iter().filter(|d| d.state == DeviceState::Waiting).all(|d| d.replaces));
         assert!(access.allow(&waiting[1].id, AllowedHow::Page, None).unwrap());
-        assert!(access.list(None).devices.iter().any(|d| d.state == DeviceState::Waiting && d.replaces));
-        // The ID removed is refused to the one waiting under it too.
+        assert!(access.list(None).devices.iter().any(|d| d.state == DeviceState::Waiting && d.replaces && !d.contested));
+        // The allowed one removed leaves the one that waits as it was, to be allowed in its place: the order doesn't matter.
         access.remove("kitchen").unwrap();
-        assert_eq!(access.list(None).devices.iter().map(|d| d.state).collect::<Vec<_>>(), vec![DeviceState::Allowed, DeviceState::Removed]);
+        let left = access.list(None).devices;
+        assert_eq!(
+            left.iter().map(|d| (d.state, d.replaces)).collect::<Vec<_>>(),
+            vec![(DeviceState::Waiting, false), (DeviceState::Allowed, false)]
+        );
+        // By its own token only: under the ID alone nothing reads at home again, nor in an older server put back.
+        let alone = enrol(&access, "kitchen", "Kitchen Mac", None);
+        assert!(access.turned_away(&alone.token).unwrap());
+        let revoked = "SELECT revoked_at IS NOT NULL AND token_sha256 IS NULL FROM devices WHERE device='kitchen'";
+        assert!(access.db().query_row(revoked, [], |r| r.get::<_, bool>(0)).unwrap());
+        for asking in access.list(None).devices.into_iter().filter(|d| d.again) {
+            access.remove(&asking.id).unwrap();
+        }
+        // The last one's removal refuses the ID.
+        access.remove(&left[0].id).unwrap();
+        let back = enrol(&access, "kitchen", "Kitchen Mac", None);
+        assert!(access.device(&back.token).unwrap().is_none() && access.turned_away(&back.token).unwrap());
+        crate::db::remove(&path);
+    }
+
+    /// An `Access` whose time a test sets.
+    fn timed(path: &Path) -> (Access, std::sync::Arc<std::sync::atomic::AtomicI64>) {
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(1000));
+        let clock = now.clone();
+        (Access::open(path, std::sync::Arc::new(move || clock.load(Ordering::SeqCst))).unwrap(), now)
+    }
+
+    #[test]
+    fn a_removed_device_shows_again_when_it_tries_and_is_kept_quiet_when_that_is_removed() {
+        let path = at("again");
+        let (access, now) = timed(&path);
+        let mac = enrol(&access, "mac", "Sam's Mac", None);
+        let phone = enrol(&access, "phone", "Kitchen phone", None);
+        let names = || access.list(None).devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
+        access.allow(&access.list(None).devices[0].id, AllowedHow::Page, None).unwrap();
+        let grant = access.device(&phone.token).unwrap().unwrap().grant.unwrap();
+
+        // Gone at once. Shown when it next tries, once, and it reads nothing.
+        access.remove("phone").unwrap();
+        assert_eq!((names(), access.to_decide(None).0), (vec!["Sam's Mac".to_string()], 0));
+        now.store(5000, Ordering::SeqCst);
+        for _ in 0..3 {
+            assert!(access.device(&phone.token).unwrap().is_none() && access.turned_away(&phone.token).unwrap());
+        }
+        let shown = access.list(None).devices[0].clone();
+        assert!(shown.again && shown.state == DeviceState::Waiting && shown.joined_at == 5000);
+        assert_eq!(access.to_decide(None).0, 1);
+
+        // That removed, it goes on trying unseen for a day: by its token, by enrolling with it (under another name too)
+        // and by enrolling without.
+        assert!(access.remove(&shown.id).unwrap() && !access.remove(&shown.id).unwrap());
+        assert!(!access.allow(&shown.id, AllowedHow::Page, None).unwrap(), "what isn't shown isn't allowed");
+        now.store(5000 + QUIET - 1, Ordering::SeqCst);
+        let renamed = enrol(&access, "phone", "Hall phone", Some(&phone.token));
+        let without = enrol(&access, "phone", "Kitchen phone", None);
+        for token in [&phone.token, &renamed.token, &without.token] {
+            assert!(access.device(token).unwrap().is_none() && access.turned_away(token).unwrap());
+        }
+        assert_eq!(names(), ["Sam's Mac"]);
+        now.store(5000 + QUIET, Ordering::SeqCst);
+        assert_eq!(names(), ["Sam's Mac"], "until its next try");
+        assert!(access.turned_away(&renamed.token).unwrap());
+        assert_eq!(names(), ["Hall phone", "Sam's Mac"]);
+
+        // Allowed, the token it has works, under a new grant.
+        assert!(access.allow(&access.list(None).devices[0].id, AllowedHow::Page, None).unwrap());
+        let known = access.device(&renamed.token).unwrap().unwrap();
+        assert!(known.grant.is_some_and(|g| g != grant) && !access.holds(&grant));
+        assert!(access.device(&mac.token).unwrap().unwrap().grant.is_some());
+        assert!(!access.turned_away(&"f".repeat(64)).unwrap(), "a stranger's token is nobody's");
+        crate::db::remove(&path);
+    }
+
+    #[test]
+    fn one_removed_while_it_waited_is_quiet_from_the_start_and_reads_nothing_beside_its_twin() {
+        let path = at("quiet");
+        let (access, now) = timed(&path);
+        let mac = enrol(&access, "mac", "Sam's Mac", None);
+        access.device(&mac.token).unwrap().unwrap();
+        // One that waits under the Mac's ID: removed, its token is refused rather than unknown, or it would enrol again
+        // and wait again.
+        let twin = enrol(&access, "mac", "Sam's Mac", None);
+        access.remove(&access.list(None).devices[0].id).unwrap();
+        assert!(access.device(&twin.token).unwrap().is_none() && access.turned_away(&twin.token).unwrap());
+        let back = enrol(&access, "mac", "Sam's Mac", Some(&twin.token));
+        assert!(access.device(&back.token).unwrap().is_none() && access.turned_away(&back.token).unwrap());
+        assert_eq!(access.list(None).devices.len(), 1);
+        now.store(1000 + QUIET, Ordering::SeqCst);
+        access.turned_away(&back.token).unwrap();
+        let shown = access.list(None).devices[0].clone();
+        assert!(shown.again && shown.replaces && shown.same_name);
+        crate::db::remove(&path);
+    }
+
+    /// The first device, removed within moments, with another waiting under its ID: that one isn't the first asking again.
+    #[test]
+    fn one_waiting_under_a_removed_first_devices_id_goes_on_waiting() {
+        let path = at("first-twin");
+        let access = Access::open(&path, std::sync::Arc::new(|| 1000)).unwrap();
+        enrol(&access, "mac", "Sam's Mac", None);
+        let twin = "c".repeat(64);
+        access
+            .db()
+            .execute(
+                "INSERT INTO waiting(id,device,name,token_sha256,enrolled_at,seen_at) VALUES('w-1','mac','Sam''s Mac',?1,1000,1000)",
+                params![sha256_hex(twin.as_bytes())],
+            )
+            .unwrap();
+        access.remove("mac").unwrap();
+        let again = enrol(&access, "mac", "Sam's Mac", Some(&twin));
+        assert!(!again.approved && access.device(&again.token).unwrap().is_some_and(|d| d.grant.is_none()));
+        let renamed = enrol(&access, "mac", "Studio Mac", Some(&again.token));
+        assert!(!renamed.approved && access.device(&renamed.token).unwrap().is_some_and(|d| d.grant.is_none()));
+        crate::db::remove(&path);
+    }
+
+    #[test]
+    fn removing_every_device_makes_no_one_first() {
+        let path = at("none-left");
+        let access = Access::open(&path, std::sync::Arc::new(|| 1000)).unwrap();
+        // Within moments, and before the first one's token was used.
+        enrol(&access, "mac", "Sam's Mac", None);
+        access.remove("mac").unwrap();
+        assert!(!enrol(&access, "mac", "Sam's Mac", None).approved && !enrol(&access, "new", "New phone", None).approved);
+        crate::db::remove(&path);
+    }
+
+    #[test]
+    fn requests_of_removed_devices_are_bounded_and_push_out_no_allowed_or_waiting_one() {
+        let path = at("flood-again");
+        let access = Access::open(&path, std::sync::Arc::new(|| 1000)).unwrap();
+        let mac = enrol(&access, "mac", "Sam's Mac", None);
+        enrol(&access, "gone", "Old phone", None);
+        access.remove(&access.list(None).devices[0].id).unwrap();
+        access.db().execute("UPDATE asking SET quiet_until=0", []).unwrap();
+        let waits = enrol(&access, "phone", "Kitchen phone", None);
+        for _ in 0..REMOVED_KEPT + 10 {
+            let token = enrol(&access, "gone", "Old phone", None).token;
+            access.turned_away(&token).unwrap();
+        }
+        assert_eq!(access.to_decide(None).0, WAITING_KEPT + 1);
+        // Enrolled first and used afterwards, too.
+        let tokens: Vec<_> = (0..REMOVED_KEPT + 10).map(|_| enrol(&access, "gone", "Old phone", None).token).collect();
+        for token in &tokens {
+            access.bearer(token).unwrap();
+        }
+        assert_eq!(access.to_decide(None).0, WAITING_KEPT + 1);
+        let kept: i64 = access.db().query_row("SELECT COUNT(*) FROM asking", [], |r| r.get(0)).unwrap();
+        assert!(kept <= REMOVED_KEPT);
+        assert!(access.device(&mac.token).unwrap().is_some() && access.device(&waits.token).unwrap().is_some());
         crate::db::remove(&path);
     }
 

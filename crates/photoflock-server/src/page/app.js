@@ -1,5 +1,5 @@
 // The helper's status page: polls /api/status and shows it. Its only actions manage the apps connected to the helper
-// (allow, remove, let one connect again, replace the connection key) and, with the library in Dropbox, the connection to it; all need a
+// (allow, remove, replace the connection key) and, with the library in Dropbox, the connection to it; all need a
 // browser the owner signed in. Its session is kept in this page's own storage, which (unlike a cookie) no other service
 // on the NAS's address can read, and sent as a bearer token.
 "use strict";
@@ -212,7 +212,7 @@ function renderConnect(s) {
       const td = document.createElement("td"); td.colSpan = 5; td.textContent = "No apps have connected yet."; tr.append(td);
       return tr;
     }
-    [KINDS[d.kind] ? `${d.name} (${KINDS[d.kind]})` : d.name, when(d.joinedAt), d.state === "removed" ? "—" : ago(d.seenAt, s.now), standing(d)].forEach((text) => {
+    [KINDS[d.kind] ? `${d.name} (${KINDS[d.kind]})` : d.name, when(d.joinedAt), ago(d.seenAt, s.now), standing(d)].forEach((text) => {
       const td = document.createElement("td"); td.textContent = text; tr.append(td);
     });
     if (d.state === "waiting") tr.children[3].className = "wait";
@@ -227,13 +227,12 @@ function renderConnect(s) {
         td.append(button, " ");
       };
       if (d.state === "waiting") {
-        button("Allow", `Allow ${d.name}? It will be able to see your photos away from home, change this server's settings and allow other devices.${warning(d)}`, "/api/devices/allow");
+        button("Allow", `Allow ${d.name}? It will be able to see your photos at home and away, change this server's settings and allow other devices.${warning(d)}`, "/api/devices/allow");
       }
-      if (d.state === "removed") {
-        button("Let it connect again", `Let ${d.name} connect again? It will work at home, and wait to be allowed for the rest.`, "/api/devices/forget");
-      } else {
-        button("Remove", `Remove ${d.name}? It can't connect again until you let it. Anyone the library is still shared with can connect another device at home, which then waits here to be allowed.`, "/api/devices/remove");
-      }
+      const others = " Anyone the library is still shared with can connect another device at home, which then waits here.";
+      button("Remove", d.state === "waiting"
+        ? `Remove ${d.name}? It can't see any photos from then on. If it keeps trying, it isn't shown here again for a day.${others}`
+        : `Remove ${d.name}? It stops working right away, at home too. If it tries to connect again, it shows up here for you to allow or remove.${others}`, "/api/devices/remove");
     }
     tr.append(td);
     return tr;
@@ -244,7 +243,7 @@ const KINDS = { mac: "Mac", iphone: "iPhone", ipad: "iPad", windows: "Windows PC
 
 // Where a device stands. Its name and kind are its own words, so another with the same name is said.
 function standing(d) {
-  if (d.state === "removed") return "access removed";
+  if (d.again) return `wants to connect again. You removed it, so it can't see any photos.${warning(d)}`;
   if (d.state === "waiting") return `works at home only: not allowed yet.${warning(d)}`;
   const how = {
     first: "the first device to connect", before: "connected before this server asked", paired: d.by ? `paired by ${d.by}` : "paired",
@@ -253,7 +252,8 @@ function standing(d) {
   return `allowed${how ? ` (${how})` : ""}`;
 }
 function warning(d) {
-  if (d.replaces) return ` It says it's the same device as another in this list, but didn't show it has that one's access. Allow it only if you just set that device up again. If two wait, allow neither: pair a phone with a new code, which clears them. For a computer, remove both, choose Let it connect again, connect it, and allow it once only one waits.`;
+  if (d.contested) return " Two are asking as the same device, so one may not be yours. If you're not sure which is, remove both, and pair that device with a new code.";
+  if (d.replaces) return " It says it's a device already in this list. If you just set that device up again, allow this one: it takes the other's place. If not, remove it.";
   if (d.sameName) return " Another device has the same name.";
   return "";
 }
