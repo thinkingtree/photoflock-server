@@ -183,13 +183,14 @@ find the helper's device file or its `connect.json`. A device that is enrolled h
 2. It shows a `PairingCode`: the helper's ID, name, `connection` (as in its device file) and that key, as text
    (`photoflock-pair:` and the JSON in base64url) and a QR code.
    When the library and the Archive are on different helpers, the device showing the code asks each for a key and adds
-   the others as `others`: a list of the same four fields, at most three, none with `others` of its own
-   (`pairing-code-others.txt`). The first is the one with the library. An app that doesn't know `others` pairs with the
+   the other as `others`: a list of the same four fields, none with `others` of its own (`pairing-code-others.txt`).
+   One entry at most, so the code still fits a QR code; readers leave out any after it, one they can't read, and one
+   for a helper already named. The first helper is the one with the library. An app that doesn't know `others` pairs with the
    first alone.
 3. The new device reads the code, connects to the certificate it names, and enrols as with `connect.json`, with the
-   pairing key's ID and secret. It then does the same with each of `others`; one that can't be reached doesn't undo the
-   first. Its proof is the same HMAC. A pairing key works from anywhere, over remote access too,
+   pairing key's ID and secret. Its proof is the same HMAC. A pairing key works from anywhere, over remote access too,
    and whether or not `PHOTOFLOCK_AUTO_CONNECT` is on: the device that asked for it was already trusted at home.
+   It then enrols the same way with each of `others`; one that can't be reached doesn't undo the first.
 4. From then on it reads the library through the helper: the library folder's listing and originals, and the
    `.photoflock` files (`GET /v1/library/data-listing`, `GET /v1/library/data?path=`).
 

@@ -1050,12 +1050,13 @@ pub struct PairingCode {
     pub key: PairingKey,
     /// The owner's other helpers, each with a key of its own: for a library and an Archive served by different ones. A
     /// device enrols with this helper first and then with each of these. None of them names others, and a reader that
-    /// doesn't know the field pairs with this helper alone.
+    /// doesn't know the field pairs with this helper alone. Only the first `PAIRING_CODE_OTHERS` are written or read.
     pub others: Vec<PairingCode>,
 }
 
-/// The most `PairingCode::others` read from a code: it has to fit a QR code, and each is a server to ask.
-pub const PAIRING_CODE_OTHERS: usize = 3;
+/// The most `PairingCode::others` in a code: with remote access each helper takes about 750 characters, and a QR code that a
+/// phone reads easily holds about 2,300 (2,331 at error correction M).
+pub const PAIRING_CODE_OTHERS: usize = 1;
 
 /// The start of a pairing code's text.
 pub const PAIRING_CODE_PREFIX: &str = "photoflock-pair:";
@@ -1064,7 +1065,7 @@ impl PairingCode {
     pub fn to_json(&self) -> Json {
         let mut code = self.own_json();
         if !self.others.is_empty() {
-            code = code.set("others", Json::Array(self.others.iter().map(|other| other.own_json().build()).collect()));
+            code = code.set("others", Json::Array(self.others.iter().take(PAIRING_CODE_OTHERS).map(|other| other.own_json().build()).collect()));
         }
         code.build()
     }

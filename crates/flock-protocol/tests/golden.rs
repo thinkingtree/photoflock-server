@@ -3,6 +3,7 @@
 //! for the fixed key and nonce is the one recorded. `UPDATE_GOLDENS=1 cargo test -p flock-protocol` rewrites them
 //! after a deliberate change (a change to an existing message is a protocol change: bump `PROTOCOL`).
 
+use flock_format::json::Json;
 use flock_protocol::hmac::enrol_proof;
 use flock_protocol::*;
 use std::path::{Path, PathBuf};
@@ -300,10 +301,35 @@ fn pairing() {
     let text_of_both = both.to_text();
     check("pairing-code-others.txt", text_of_both.as_bytes());
     assert_eq!(PairingCode::parse(&text_of_both).unwrap(), both);
-    // One named twice, one that names others itself and more than fit: each helper once, and no deeper than one.
+    // Read back, each helper is there once, however many times it's named, and none is read from inside another.
+    let entry = |code: &PairingCode| PairingCode { others: Vec::new(), ..code.clone() }.to_json();
+    let naming = |others: Vec<Json>| {
+        let list = Json::Array(others);
+        let own = String::from_utf8(entry(&code).to_compact().into_bytes()).unwrap();
+        let text = format!("{},\"others\":{}}}", &own[..own.len() - 1], list.to_compact());
+        PairingCode::from_json(&Json::parse(text.as_bytes()).unwrap()).unwrap()
+    };
     let nested = PairingCode { others: vec![code.clone()], ..archive.clone() };
-    let read = PairingCode::from_json(&PairingCode { others: vec![code.clone(), nested, archive.clone()], ..code.clone() }.to_json()).unwrap();
-    assert_eq!(read, both);
+    assert_eq!(naming(vec![entry(&code), nested.to_json(), entry(&archive)]), both);
+    // An entry that can't be read is left out, and so is one past the most a code carries, read or written.
+    let library_key = PairingCode { key: PairingKey { key_id: "k-20261214".into(), ..archive.key.clone() }, ..archive.clone() };
+    let third = PairingCode { helper: "third".into(), ..archive.clone() };
+    assert_eq!(naming(vec![entry(&library_key), entry(&archive), entry(&third)]), both);
+    assert_eq!(PairingCode { others: vec![archive.clone(), third], ..code.clone() }.to_text(), text_of_both);
+    // A code with as many as it carries, each reached every way, fits a QR code.
+    let reached = Connection {
+        addresses: vec!["192.0.2.20:8788".into(), "198.51.100.20:8788".into(), "[2001:db8:1234:5678:9abc:def0:1234:5678]:8788".into()],
+        bonjour: Some("photoflock-b7c1f0de-3a52-4c8e-9d11-0e6f5a7b2c34._photoflock._tcp.local".into()),
+        remote: Some(Remote {
+            endpoint: "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6".into(),
+            relays: vec!["https://relay-1.photoflock.example/".into(), "https://relay-2.photoflock.example/".into()],
+            alpn: REMOTE_ALPN.into(),
+        }),
+        ..code.connection.clone()
+    };
+    let largest = |code: &PairingCode| PairingCode { connection: reached.clone(), ..code.clone() };
+    let others = (0..PAIRING_CODE_OTHERS).map(|_| largest(&archive)).collect();
+    assert!(PairingCode { others, ..largest(&code) }.to_text().len() < 2_331);
     // The enrolment proof under it is the one a library key's would be.
     let request = EnrolRequest::new(&code.connect_key(), NONCE, DEVICE, "Sam's iPhone");
     assert_eq!(request.proof, enrol_proof(&code.key.secret, HELPER, &code.key.key_id, NONCE, DEVICE));
