@@ -46,8 +46,8 @@ impl Lease {
         now - self.heartbeat_at < self.stale_after.min(MAX_STALE_AFTER)
     }
 
-    /// This lease given back but left in its file: its last heartbeat at the start of 1970, so every reader, whatever
-    /// its clock says, takes it as abandoned.
+    /// This lease given back but left in its file: its last heartbeat at the start of 1970, so every reader takes it
+    /// as abandoned, however far apart two devices' clocks are.
     pub fn ended(&self) -> Lease {
         Lease { heartbeat_at: 0, ..self.clone() }
     }

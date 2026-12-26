@@ -312,6 +312,33 @@ fn a_lease_given_back_stays_ended_and_is_taken_again_in_place() {
     // Removed by an older helper: made again.
     store.remove(path).unwrap();
     assert_eq!(file.take(&lease("one", 10_010_000), || {}).unwrap(), Taking::Taken);
+    file.release("one", 10_010_000, 10_010_010);
+
+    // An older helper takes the ended lease by deleting and creating, between this one's read and its replace: the
+    // older helper has it, whether or not its new file is there yet.
+    let older = lease("older", 10_010_020).envelope(1, 10_010_020).encode();
+    let taking = file.take(&lease("one", 10_010_020), || {
+        if other_holder(&store, path).as_deref() != Some("older") {
+            store.retire(path).unwrap();
+            assert!(store.create_exclusively(path, &older).unwrap());
+        }
+    });
+    assert!(matches!(taking.unwrap(), Taking::Held(Some(held)) if held.device == "older"));
+    // The replace landed but its answer was lost, so the retry met a conflict: its own lease, taken again.
+    let mine = lease("one", 10_020_000);
+    let mut landed = false;
+    let taking = file.take(&mine, || {
+        if !std::mem::replace(&mut landed, true) {
+            store.write(path, &mine.envelope(1, 10_020_000).encode()).unwrap();
+        }
+    });
+    assert_eq!(taking.unwrap(), Taking::Taken);
+}
+
+/// The device named in the lease file, live or not.
+fn other_holder(store: &DropboxStore, path: &str) -> Option<String> {
+    let envelope = flock_format::envelope::Envelope::decode(&store.data(path).unwrap()?).ok()?;
+    Lease::from_envelope(&envelope).map(|l| l.device)
 }
 
 #[test]

@@ -349,6 +349,10 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                 Some(Json::String(mode)) if mode == "overwrite" => {}
                 Some(update) => {
                     let rev = update.get("update").and_then(Json::as_str).unwrap();
+                    // Without it Dropbox may take an update of a file that's gone, or of bytes already there.
+                    if arg.get("strict_conflict").and_then(Json::as_bool) != Some(true) {
+                        return refusal(400, "an update without strict_conflict");
+                    }
                     if existing.as_ref().map(|f| format!("{:015x}", f.rev)).as_deref() != Some(rev) {
                         return refusal(409, "path/conflict/file/");
                     }

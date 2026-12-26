@@ -187,7 +187,7 @@ is busy with other uploads or briefly paused. Both are `SharedLease.Timing` in t
    again.
 3. Create the new lease exclusively, where no file is.
    On storage that can replace a file only while it's still the version read (a cloud API's revisions), steps 2 and 3
-   may be one: replace the file you read with the new lease, and start again if it changed.
+   may be one: replace the file you read with the new lease, and start again if it changed or is gone.
 4. Read the file again. If another device's live lease is there now, it took the lease on another copy of a synced
    folder, and it wins. The Mac app also starts again if the file is missing or holds anything but the bytes it wrote.
 
@@ -198,10 +198,10 @@ can't be read now (mid-sync), try again at the next heartbeat.
 **Before each write**, renew once more, and write only if that worked.
 
 **Releasing**: if the file still holds your `device` and `startedAt`, remove it, or leave it there ended: the same
-lease with `heartbeatAt` `1970-01-01T00:00:00Z` and one more `revision`. An ended lease is abandoned to every reader by the
-rule above, whatever its clock says, so a `lease.json` that's there doesn't mean anyone is writing. Never renew one. The
-helper ends its leases this way when it writes through Dropbox's API, where each deletion would notify the library's
-owner, and removes them elsewhere.
+lease with `heartbeatAt` `1970-01-01T00:00:00Z` and one more `revision`. An ended lease is abandoned by the rule above,
+however far apart two devices' clocks are, so a `lease.json` that's there doesn't mean anyone is writing. Never renew
+one. The helper ends its leases this way when it writes through Dropbox's API, where each deletion would notify the
+library's owner, and removes them elsewhere.
 
 A Mac holds a browse index lease the whole time it can publish, and gives it back when it can't (or after an hour
 unused). The helper takes a base layer's lease for one write and gives it back after. On a synced folder a lease is
