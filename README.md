@@ -139,7 +139,8 @@ release.
 ## On a Synology (Container Manager)
 
 1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above, after
-   `git checkout v0.17.0`: `main` can be ahead of the version it names) and copy it over:
+   `git checkout v0.17.0`, since `main` can be ahead of the version it names; then `git checkout main` for the
+   `docker-compose.yml` described here) and copy it over:
    `docker save photoflock-server:0.17.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
    from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.17.0`.
    The prebuilt image is for Intel and AMD only: for a 64-bit ARM NAS, build the `linux/arm64` one and use its tag,
@@ -274,7 +275,7 @@ how many. A drive's
 | `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
 | `--photos DIR` / `--no-photos` | `PHOTOFLOCK_PHOTOS` (a folder, or `off` for no Archive) | `/photos` (on Windows none) |
 | `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` (on Windows none: Dropbox unless one is named) |
-| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox |
+| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox. Set `folder` for a library on this machine: one without a `library.json` yet isn't recognised when the folder around it is mounted from the same disk |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox (none for a library in a folder on disk) |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
@@ -467,9 +468,10 @@ your relay admits is up to its own configuration.
 When the library lives in Dropbox, the helper reads and writes its `.photoflock` through Dropbox's API: no sync client
 and no synced copy needed. That's the default when nothing is mounted at `/library/.photoflock`. With a folder mounted
 (a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, something mounted is taken as the library's
-folder, never quietly swapped for Dropbox. With Dropbox chosen, the helper never reads or writes the mounted
-`.photoflock` itself: the photos beside it are read, read-only, as the library's ("With a Cloud Sync mirror"), and the
-API serves the mirror's `.photoflock` to devices only while it names the library the helper reads through Dropbox.
+folder, not swapped for Dropbox (but set `folder` for a library on this machine: see [Settings](#settings)). With
+Dropbox chosen, the helper never reads or writes the mounted `.photoflock` itself: the photos beside it are read,
+read-only, as the library's ("With a Cloud Sync mirror"), and the API serves the
+mirror's `.photoflock` to devices only while it names the library the helper reads through Dropbox.
 
 1. Open the status page, signed in (above), and, under **Library in Dropbox**, choose **Open Dropbox to allow the
    helper**. Dropbox asks you to sign in and allow "PhotoFlock NAS Helper", then shows a code.
