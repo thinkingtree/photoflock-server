@@ -32,9 +32,8 @@ pub struct Transaction<'f, 'a> {
     pub files: Vec<Entry>,
     pub attributes: Option<BTreeMap<String, String>>,
     folder: &'f ManifestedFolder<'a>,
-    /// The folder's files with their content hashes, from one listing taken when first needed, for a store that has
-    /// them (`Store::content_hashes`): a file already there isn't downloaded to check it.
-    stored: Option<Option<HashMap<String, String>>>,
+    /// What the folder holds, listed when first needed: a file already there isn't written again.
+    stored: Option<StoredFiles>,
 }
 
 impl Transaction<'_, '_> {
@@ -43,31 +42,53 @@ impl Transaction<'_, '_> {
     /// written again. Through a store whose listing has content hashes that's checked from one listing of the
     /// folder, so a cloud store doesn't download every unchanged file each time; elsewhere the file is read back.
     pub fn add_hashed(&mut self, data: &[u8], prefix: &str, extension: &str, items: Option<i64>) -> Result<Entry> {
-        let mut entry = Entry::of("", data);
-        entry.path = format!("{prefix}{}.{extension}", &entry.sha256[..16]);
-        entry.items = items;
+        let entry = hashed_entry(data, prefix, extension, items);
         if !self.files.iter().any(|e| e.is_same_file(&entry)) {
             self.files.push(entry.clone());
         }
         if self.stored.is_none() {
-            self.stored = Some(self.folder.store.content_hashes(&self.folder.path)?);
+            self.stored = Some(StoredFiles::list(self.folder)?);
         }
         let path = self.folder.store_path(&entry.path);
-        let there = match self.stored.as_mut().expect("listed") {
-            Some(hashes) => {
-                let key = entry.path.to_lowercase();
-                let hash = dropbox_content_hash(data);
-                let there = hashes.get(&key) == Some(&hash);
-                hashes.insert(key, hash);
-                there
-            }
-            None => self.folder.store.data(&path)?.is_some_and(|stored| entry.verifies(&stored)),
-        };
+        let there = self.stored.as_ref().expect("listed").holds(self.folder, &entry, data)?;
         if !there {
             self.folder.store.write(&path, data)?;
+            self.stored.as_mut().expect("listed").wrote(&entry, data);
         }
         Ok(entry)
     }
+}
+
+/// Which files a folder already holds: checked against one listing's content hashes for a store that has them
+/// (`Store::content_hashes`), so a cloud store downloads nothing, and by reading each file back elsewhere.
+struct StoredFiles(Option<HashMap<String, String>>);
+
+impl StoredFiles {
+    fn list(folder: &ManifestedFolder) -> Result<Self> {
+        Ok(StoredFiles(folder.store.content_hashes(&folder.path)?))
+    }
+
+    /// Whether `entry`'s file is there and holds exactly `data`.
+    fn holds(&self, folder: &ManifestedFolder, entry: &Entry, data: &[u8]) -> Result<bool> {
+        Ok(match &self.0 {
+            Some(hashes) => hashes.get(&entry.path.to_lowercase()) == Some(&dropbox_content_hash(data)),
+            None => folder.store.data(&folder.store_path(&entry.path))?.is_some_and(|stored| entry.verifies(&stored)),
+        })
+    }
+
+    fn wrote(&mut self, entry: &Entry, data: &[u8]) {
+        if let Some(hashes) = &mut self.0 {
+            hashes.insert(entry.path.to_lowercase(), dropbox_content_hash(data));
+        }
+    }
+}
+
+/// `data`'s entry, named `<prefix><hash>.<ext>` by its SHA-256.
+fn hashed_entry(data: &[u8], prefix: &str, extension: &str, items: Option<i64>) -> Entry {
+    let mut entry = Entry::of("", data);
+    entry.path = format!("{prefix}{}.{extension}", &entry.sha256[..16]);
+    entry.items = items;
+    entry
 }
 
 impl<'a> ManifestedFolder<'a> {
@@ -119,6 +140,32 @@ impl<'a> ManifestedFolder<'a> {
             }
             Ok(written)
         })
+    }
+
+    /// Whether `replace_with` (keeping nothing else) would change nothing: the manifest lists exactly `files` and
+    /// `attributes`, isn't due its refresh, and every file is there whole. Writes nothing, so a writer can ask before
+    /// it takes the folder's lease.
+    pub fn is_already(
+        &self,
+        now: i64,
+        refresh_after: i64,
+        files: impl IntoIterator<Item = (String, &'static str, Vec<u8>, i64)>,
+        attributes: &BTreeMap<String, String>,
+    ) -> Result<bool> {
+        let Some(manifest) = self.manifest()? else { return Ok(false) };
+        if manifest.is_placeholder() || manifest.attributes.as_ref() != Some(attributes) || now - manifest.written_at >= refresh_after {
+            return Ok(false);
+        }
+        let stored = StoredFiles::list(self)?;
+        let mut entries = Vec::new();
+        for (prefix, extension, data, items) in files {
+            let entry = hashed_entry(&data, &prefix, extension, Some(items));
+            if !manifest.files.iter().any(|e| e.is_same_file(&entry)) || !stored.holds(self, &entry, &data)? {
+                return Ok(false);
+            }
+            entries.push(entry);
+        }
+        Ok(same_files(&entries, &manifest.files))
     }
 
     /// Changes the folder: the one way to write it. Holds the folder's lock, reads the manifest strictly, runs `body`,

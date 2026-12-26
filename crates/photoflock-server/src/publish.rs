@@ -174,10 +174,55 @@ pub fn publish_base(
 ) -> flock_store::Result<Outcome> {
     let path = base_path(id);
     let folder = ManifestedFolder::new(store.as_ref(), &path, &[lease::FILE_NAME]);
-    // A layer a newer app writes in a newer row format is left to it, before taking its lease, so this helper never
-    // holds a lease the newer writer waits on. Checked again under the lease.
-    if let Some(outcome) = newer_format(&folder.manifest()?) {
+    // By reference, each month encoded only as the folder takes it: a layer's rows are never held twice, nor every
+    // month's bytes at once.
+    let mut months: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
+    for row in rows {
+        months.entry(row.month()).or_default().push(row);
+    }
+    let files = || {
+        months.iter().map(|(month, rows)| {
+            let items = rows.len() as i64;
+            (browse_index::rows_prefix(month), browse_index::ROWS_EXTENSION, browse_index::encode_shard_of(rows.clone()), items)
+        })
+    };
+    let attributes = Info {
+        role: role.as_str().into(),
+        id: id.into(),
+        writer: device.into(),
+        writer_name: Some(device_name.into()),
+        includes_people: false,
+        calendar_time_zone: Some(time_zone.into()),
+        extra: [(BASE_LAYER.0.to_string(), BASE_LAYER.1.to_string())]
+            .into_iter()
+            .chain(layer_folder.map(|f| (browse_index::FOLDER_ATTRIBUTE.to_string(), browse_index::normal_folder(f))))
+            .collect(),
+    }
+    .attributes();
+    // Another writer's layer to leave alone: one in a newer row format, or a fuller one still being written.
+    let anothers = |manifest: &Option<Manifest>| {
+        newer_format(manifest).or_else(|| {
+            let listed = listed(manifest, browse_index::ROWS_FOLDER)?;
+            let writer = manifest.as_ref()?.attributes.as_ref()?.get("writer")?;
+            // Still writing: its device is active and it saved the layer recently (a live writer refreshes it daily).
+            let fresh = manifest.as_ref().is_some_and(|m| clock() - m.written_at < 2 * INDEX_REFRESH);
+            (writer != device && listed > rows.len() && fresh && (writers.active)(writer)).then(|| Outcome::FullerElsewhere {
+                writer: writer.clone(),
+                listed,
+                now: rows.len(),
+            })
+        })
+    };
+    // Before taking the lease, so it's taken only for a write: this helper never holds a lease another writer waits on
+    // for nothing, and the lease's file doesn't come and go with every pass (Dropbox tells people about each file
+    // deleted). Checked again under the lease.
+    if let Some(outcome) = anothers(&folder.manifest()?) {
         return Ok(outcome);
+    }
+    if folder.is_already(clock(), INDEX_REFRESH, files(), &attributes)? {
+        // As many rows as are listed: a drop being watched has ended.
+        let _ = catalog.set_state(&shrink_key(&path), None);
+        return Ok(Outcome::Unchanged);
     }
     let holder = match LeaseHolder::hold(
         store.clone(),
@@ -192,48 +237,18 @@ pub fn publish_base(
         Holding::Held(other) => return Ok(Outcome::Held(other.map(|l| l.device_name).unwrap_or_else(|| "another device".into()))),
     };
     let manifest = folder.manifest()?;
-    if let Some(outcome) = newer_format(&manifest) {
+    if let Some(outcome) = anothers(&manifest) {
         return Ok(outcome);
     }
     let listed = listed(&manifest, browse_index::ROWS_FOLDER);
-    let writer = manifest.as_ref().and_then(|m| m.attributes.as_ref()?.get("writer").cloned());
-    if let (Some(writer), Some(listed)) = (&writer, listed) {
-        // Still writing: its device is active and it saved the layer recently (a live writer refreshes it daily).
-        let fresh = manifest.as_ref().is_some_and(|m| clock() - m.written_at < 2 * INDEX_REFRESH);
-        if writer != device && listed > rows.len() && fresh && (writers.active)(writer) {
-            return Ok(Outcome::FullerElsewhere { writer: writer.clone(), listed, now: rows.len() });
-        }
-    }
     if !shrink_accepts(catalog, &path, rows.len(), listed, clock()) {
         return Ok(Outcome::ShrinkWaiting { now: rows.len(), listed: listed.unwrap_or(0) });
     }
-    // By reference, each month encoded only as the folder takes it: a layer's rows are never held twice, nor every
-    // month's bytes at once.
-    let mut months: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
-    for row in rows {
-        months.entry(row.month()).or_default().push(row);
-    }
-    let info = Info {
-        role: role.as_str().into(),
-        id: id.into(),
-        writer: device.into(),
-        writer_name: Some(device_name.into()),
-        includes_people: false,
-        calendar_time_zone: Some(time_zone.into()),
-        extra: [(BASE_LAYER.0.to_string(), BASE_LAYER.1.to_string())]
-            .into_iter()
-            .chain(layer_folder.map(|f| (browse_index::FOLDER_ATTRIBUTE.to_string(), browse_index::normal_folder(f))))
-            .collect(),
-    };
-    let files = months.into_iter().map(|(month, rows)| {
-        let items = rows.len() as i64;
-        (browse_index::rows_prefix(&month), browse_index::ROWS_EXTENSION, browse_index::encode_shard_of(rows), items)
-    });
     // Just before writing: a lease another device took over meanwhile never lets two write.
     if !holder.confirm() {
         return Ok(Outcome::Held("another device, or a lease that couldn't be confirmed just now".into()));
     }
-    let (update, written) = folder.replace_with(clock(), INDEX_REFRESH, INDEX_REFRESH, files, Some(info.attributes()), |_| false)?;
+    let (update, written) = folder.replace_with(clock(), INDEX_REFRESH, INDEX_REFRESH, files(), Some(attributes.clone()), |_| false)?;
     Ok(if update.saved { Outcome::Saved { written } } else { Outcome::Unchanged })
 }
 

@@ -230,6 +230,30 @@ fn an_unchanged_folder_isnt_saved_until_its_refresh() {
     assert_eq!(next.manifest.files.iter().map(|e| e.revision.unwrap()).collect::<Vec<_>>().iter().min(), Some(&NOW));
 }
 
+#[test]
+fn a_folder_is_already_as_wanted_only_when_replacing_it_would_change_nothing() {
+    let temp = Temp::new();
+    let store = store(&temp);
+    let folder = ManifestedFolder::new(&store, "f", &["lease.json"]);
+    let files = |all: &[&str]| all.iter().map(|d| ("rows/a-".to_string(), "rows", d.as_bytes().to_vec(), 1)).collect::<Vec<_>>();
+    let attributes = |writer: &str| std::collections::BTreeMap::from([("writer".to_string(), writer.to_string())]);
+    let is = |now: i64, all: &[&str], writer: &str| folder.is_already(now, DAY, files(all), &attributes(writer)).unwrap();
+    assert!(!is(NOW, &["one", "two"], "me"), "no manifest");
+    assert!(store.files("f").unwrap().is_empty(), "asking writes nothing");
+    folder.replace_with(NOW, DAY, DAY, files(&["one", "two"]), Some(attributes("me")), |_| false).unwrap();
+
+    assert!(is(NOW + 1, &["one", "two"], "me"));
+    assert!(!is(NOW + 1, &["one"], "me"), "one listed that isn't wanted");
+    assert!(!is(NOW + 1, &["one", "two", "three"], "me"), "one wanted that isn't listed");
+    assert!(!is(NOW + 1, &["one", "two"], "other"), "other attributes");
+    assert!(!is(NOW + DAY, &["one", "two"], "me"), "due its refresh");
+    let shard = folder.manifest().unwrap().unwrap().files[0].path.clone();
+    store.write(&format!("f/{shard}"), b"damaged").unwrap();
+    assert!(!is(NOW + 1, &["one", "two"], "me"), "a damaged file");
+    store.remove(&format!("f/{shard}")).unwrap();
+    assert!(!is(NOW + 1, &["one", "two"], "me"), "a missing file");
+}
+
 fn lease(device: &str, at: i64) -> Lease {
     Lease {
         device: device.into(),

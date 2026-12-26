@@ -199,7 +199,7 @@ fn the_helper_writes_what_the_mac_reads_and_nothing_else() {
     assert_eq!((report.read, report.reused), (0, 13));
     assert_eq!(report.facts, Some(Outcome::Unchanged));
     assert_eq!(report.base, Some(Outcome::Unchanged));
-    // Nothing is written again, and the lease taken for the first write was given back after it.
+    // Nothing is written again (below: not even the lease), and the one taken for the first write was given back.
     assert_eq!(tree(&sample.library), after);
     assert!(!sample.library.join(format!("index/{ARCHIVE}.base/lease.json")).exists());
 
@@ -515,11 +515,22 @@ fn through_dropbox_the_helper_writes_the_same_files_and_nothing_else() {
     for (path, data) in &made {
         assert!(stored.get(path) == Some(data), "{path} differs from rust-output");
     }
-    // A second pass changes nothing.
-    let files = dropbox.state.lock().unwrap().files.clone();
+    // A second pass changes nothing: no upload, and no delete, which Dropbox would tell the person about (a lease
+    // taken and given back for nothing is both).
+    let changes = dropbox.state.lock().unwrap().changes.clone();
     let report = helper.pass().unwrap();
     assert_eq!(report.base, Some(Outcome::Unchanged));
-    assert_eq!(dropbox.state.lock().unwrap().files.values().map(|f| f.rev).collect::<Vec<_>>(), files.values().map(|f| f.rev).collect::<Vec<_>>());
+    assert_eq!(dropbox.state.lock().unwrap().changes, changes);
+    // A file gone from the layer is written again, though the manifest lists it.
+    let rows = format!("/photos/.photoflock/index/{}.base/rows/", ARCHIVE.to_lowercase());
+    let (gone, file) = {
+        let mut state = dropbox.state.lock().unwrap();
+        let gone = state.files.keys().find(|p| p.starts_with(&rows)).cloned().expect("a row shard");
+        let file = state.files.remove(&gone).unwrap();
+        (gone, file)
+    };
+    helper.pass().unwrap();
+    assert_eq!(dropbox.state.lock().unwrap().files.get(&gone).map(|f| f.data.clone()), Some(file.data));
 
     // Opened again with Dropbox down: it starts at once, asks nothing of Dropbox, and has no library until Dropbox
     // answers; then the next retry (each minute, and before each pass) puts it back.
