@@ -7,7 +7,8 @@ no password to choose, no token to put in the container's settings.
 
 ## Who counts as the owner
 
-Owning the helper means being able to read its library or its log. Being on the LAN is never enough.
+Owning the helper means holding a device it allows ([connecting-apps.md](connecting-apps.md), "Allowing a device") or
+being able to read its log. Being on the LAN is never enough, nor is being able to read the library, which may be shared.
 
 The alternatives show why:
 
@@ -24,14 +25,14 @@ The alternatives show why:
 - **From the apps.** "Open Helper Settings" in the Mac and iPhone apps asks the API for a one-time link
   (`POST /v1/console`, with the app's token; `ConsoleLink` in `flock-protocol`, golden
   `conformance/protocol/console-link.json`) and opens it in the browser. The ticket rides in the URL's fragment, so no
-  server or proxy log sees it, and it's good once, for two minutes. An app holding a token has already proved it can
-  read the library, so whoever's app can read the library can manage the helper: the same people the library's key
-  already lets read the Archive through it. The link isn't served over remote access; the page is for the LAN.
+  server or proxy log sees it, and it's good once, for two minutes. Only an allowed device gets one, and the browser stays signed in
+  only while that device stays allowed. The link isn't served over remote access; the page is for the LAN.
 - **The log code.** Ten letters (about 50 bits, from an alphabet without look-alike characters) written to the
   helper's log at each start and again each time it's used. It's how the first browser signs in, before any app can
   connect (a Dropbox library has no apps until Dropbox is connected on this page), and the way back in when nothing
   else is at hand. Reading a container's log on a NAS takes the NAS's administrator.
-- **Another browser.** A signed-in browser can show a six-digit sign-in code, good once for five minutes.
+- **Another browser.** A signed-in browser can show a six-digit sign-in code, good once for five minutes. The browser it
+  lets in goes back to the same device, and is signed out with it.
 
 Codes and tickets live only in memory. Wrong codes are counted per address and per kind: five rest that kind for a
 minute for that address only, so guessing from one address doesn't shut out a browser at another, and guessing

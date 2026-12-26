@@ -23,6 +23,7 @@ const SERVER_NAME: &str = "photoflock-helper";
 pub struct PinnedHttps {
     /// `host:port`, most likely first (`Connection.addresses`).
     addresses: Vec<String>,
+    fingerprint: String,
     config: Arc<rustls::ClientConfig>,
     timeout: Duration,
     /// The address that answered last, tried first.
@@ -49,7 +50,7 @@ impl PinnedHttps {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pinned { fingerprint: fingerprint.to_ascii_lowercase(), provider }))
             .with_no_client_auth();
-        PinnedHttps { addresses, config: Arc::new(config), timeout, preferred: AtomicUsize::new(0) }
+        PinnedHttps { addresses, fingerprint: fingerprint.to_ascii_lowercase(), config: Arc::new(config), timeout, preferred: AtomicUsize::new(0) }
     }
 
     /// A TLS connection to `address` (each address it resolves to in turn), its handshake done: the certificate checked.
@@ -116,6 +117,10 @@ impl PinnedHttps {
 type Stream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
 impl Transport for PinnedHttps {
+    fn certificate(&self) -> Option<&str> {
+        Some(&self.fingerprint)
+    }
+
     fn send(&self, request: &Request) -> Result<Exchanged> {
         http1::check_request(&request.method, &request.target, &request.headers)?;
         let count = self.addresses.len();

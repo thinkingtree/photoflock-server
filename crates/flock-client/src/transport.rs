@@ -52,6 +52,12 @@ pub struct Exchanged {
 pub trait Transport: Send + Sync {
     /// Sends `request` and returns the server's answer, whatever its status. An error only when no whole answer came.
     fn send(&self, request: &Request) -> Result<Exchanged>;
+
+    /// The certificate (`Connection.fingerprint`) of the one server this reaches at home, which an enrolment is made for
+    /// (`EnrolRequest::bound`). None when it's known by something else.
+    fn certificate(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The server at home when it answers there, and over remote access when it doesn't: the way that answered last is
@@ -100,5 +106,9 @@ impl<Home: Transport, Away: Transport> Transport for HomeOrAway<Home, Away> {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    fn certificate(&self) -> Option<&str> {
+        self.home.certificate()
     }
 }

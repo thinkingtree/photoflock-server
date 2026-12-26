@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/flock-format", "crates/flock-media", "crates/flock-protocol", "crates/flock-remote", "crates/flock-store", "crates/flock-reader", "crates/flock-client", "crates/flock-dropbox", "crates/photoflock-server"]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/thinkingtree/photoflock-server"

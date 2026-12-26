@@ -76,9 +76,17 @@ const PAIRING_HELD: usize = 8;
 /// One-time keys for pairing a device that can't read the library (`POST /v1/pairing`): kept in memory only, so a
 /// restart forgets them (a code shown before is asked for again). Each is good once, until it expires, whether or not
 /// automatic connection is on: an enrolled device on the home network asked for it.
+/// The allowed device that asked for a pairing key: its key is good only while it stays allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issuer {
+    pub grant: String,
+    pub name: String,
+}
+
 pub struct PairingKeys {
     clock: Clock,
-    keys: Mutex<Vec<flock_protocol::PairingKey>>,
+    /// Each key, with who asked for it.
+    keys: Mutex<Vec<(flock_protocol::PairingKey, Issuer)>>,
 }
 
 impl PairingKeys {
@@ -87,7 +95,7 @@ impl PairingKeys {
     }
 
     /// A new key, good for `PAIRING_LIFETIME`.
-    pub fn issue(&self) -> Result<flock_protocol::PairingKey, String> {
+    pub fn issue(&self, issuer: Issuer) -> Result<flock_protocol::PairingKey, String> {
         let now = (self.clock)();
         let key = flock_protocol::PairingKey {
             key_id: format!("{}{}", flock_protocol::PAIRING_PREFIX, crate::random_hex(8)?),
@@ -95,22 +103,22 @@ impl PairingKeys {
             expires_at: now + PAIRING_LIFETIME,
         };
         let mut keys = crate::db::lock(&self.keys);
-        keys.retain(|k| k.expires_at > now);
+        keys.retain(|(k, _)| k.expires_at > now);
         if keys.len() >= PAIRING_HELD {
             keys.remove(0);
         }
-        keys.push(key.clone());
+        keys.push((key.clone(), issuer));
         Ok(key)
     }
 
     /// The secret of the key named `key_id`, taken: it's used up whether or not the proof made with it holds, so a code
     /// can't be tried twice.
-    pub fn take(&self, key_id: &str) -> Option<[u8; 32]> {
+    pub fn take(&self, key_id: &str) -> Option<([u8; 32], Issuer)> {
         let now = (self.clock)();
         let mut keys = crate::db::lock(&self.keys);
-        let index = keys.iter().position(|k| k.key_id == key_id)?;
-        let key = keys.remove(index);
-        (key.expires_at > now).then_some(key.secret)
+        let index = keys.iter().position(|(k, _)| k.key_id == key_id)?;
+        let (key, issuer) = keys.remove(index);
+        (key.expires_at > now).then_some((key.secret, issuer))
     }
 
     /// Whether `key_id` names a pairing key (any, current or not), not a library key.
@@ -316,22 +324,26 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
 
+    fn issuer() -> Issuer {
+        Issuer { grant: "g".into(), name: "Sam's Mac".into() }
+    }
+
     #[test]
     fn a_pairing_key_works_once_until_it_expires() {
         let now = Arc::new(AtomicI64::new(1_000));
         let clock = now.clone();
         let keys = PairingKeys::new(Arc::new(move || clock.load(Ordering::SeqCst)));
-        let first = keys.issue().unwrap();
+        let first = keys.issue(issuer()).unwrap();
         assert!(PairingKeys::names(&first.key_id));
-        assert_eq!(keys.take(&first.key_id), Some(first.secret));
+        assert_eq!(keys.take(&first.key_id), Some((first.secret, issuer())));
         assert_eq!(keys.take(&first.key_id), None, "used once");
 
-        let late = keys.issue().unwrap();
+        let late = keys.issue(issuer()).unwrap();
         now.fetch_add(PAIRING_LIFETIME, Ordering::SeqCst);
         assert_eq!(keys.take(&late.key_id), None, "expired");
 
         // Asking for more than are held drops the oldest.
-        let held: Vec<_> = (0..=PAIRING_HELD).map(|_| keys.issue().unwrap()).collect();
+        let held: Vec<_> = (0..=PAIRING_HELD).map(|_| keys.issue(issuer()).unwrap()).collect();
         assert_eq!(keys.take(&held[0].key_id), None);
         assert!(keys.take(&held[PAIRING_HELD].key_id).is_some());
     }

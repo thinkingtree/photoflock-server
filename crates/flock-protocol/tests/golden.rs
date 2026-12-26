@@ -68,6 +68,26 @@ fn connection() {
 }
 
 #[test]
+fn a_security_code_is_the_fingerprints_start() {
+    // 80 bits set and clear, and each digit once in order: the bits of 0, 1, 2 … 15.
+    let of = |start: &str| security_code(&format!("{start}{}", "a".repeat(64 - start.len())));
+    assert_eq!(of("00000000000000000000").as_deref(), Some("0000-0000-0000-0000"));
+    assert_eq!(of("ffffffffffffffffffff").as_deref(), Some("ZZZZ-ZZZZ-ZZZZ-ZZZZ"));
+    assert_eq!(of("00443214c74254b635cf").as_deref(), Some("0123-4567-89AB-CDEF"));
+    assert_eq!(security_code("9f86d081"), None);
+    assert_eq!(security_code(&"é".repeat(32)), None);
+
+    let fingerprint = format!("00443214c74254b635cf{}", "a".repeat(44));
+    for typed in ["0123-4567-89AB-CDEF", "o1234567 89ab cdef", " Ol23-4567-89ab-cdef\n"] {
+        assert!(is_security_code(typed, &fingerprint), "{typed}");
+    }
+    for typed in ["", "0123", "0123-4567-89AB-CDEG", "0123-4567-89AB-CDEF-0"] {
+        assert!(!is_security_code(typed, &fingerprint), "{typed}");
+    }
+    assert!(!is_security_code("", "not a fingerprint"));
+}
+
+#[test]
 fn hello() {
     let hello = Hello {
         helper: HELPER.into(),
@@ -76,6 +96,7 @@ fn hello() {
         protocols: PROTOCOLS.to_vec(),
         nonce: NONCE.into(),
         auto_connect: true,
+        bound_enrolment: true,
     };
     let bytes = hello.to_json().to_compact().into_bytes();
     check("hello.json", &bytes);
@@ -91,10 +112,32 @@ fn enrolment() {
     check("enrol-request.json", &bytes);
     assert_eq!(EnrolRequest::decode(&bytes).unwrap(), request);
 
-    let enrolled = Enrolled { device: DEVICE.into(), token: "c0ffee".repeat(8) };
+    // Naming the certificate the device is connected to: another proof, and good for no other server.
+    let certificate = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    let bound = EnrolRequest::bound(&key(), NONCE, DEVICE, "Sam's iPhone", &certificate.to_uppercase());
+    assert_ne!(bound.proof, request.proof);
+    assert_ne!(bound.proof, EnrolRequest::bound(&key(), NONCE, DEVICE, "Sam's iPhone", &"0".repeat(64)).proof);
+    let bytes = bound.to_json().to_compact().into_bytes();
+    check("enrol-request-bound.json", &bytes);
+    assert_eq!(EnrolRequest::decode(&bytes).unwrap(), bound);
+    // A certificate that isn't text is refused, not taken for none.
+    let odd = String::from_utf8(bytes).unwrap().replace(&format!("\"{certificate}\""), "null");
+    assert!(EnrolRequest::decode(odd.as_bytes()).is_err());
+
+    let enrolled = Enrolled { device: DEVICE.into(), token: "c0ffee".repeat(8), approved: None };
     let bytes = enrolled.to_json().to_compact().into_bytes();
     check("enrolled.json", &bytes);
     assert_eq!(Enrolled::decode(&bytes).unwrap(), enrolled);
+
+    // A device that says what it is, and one that waits to be allowed.
+    let kind = EnrolRequest::bound(&key(), NONCE, DEVICE, "Sam's iPhone", certificate).of_kind(Some("iphone"));
+    let bytes = kind.to_json().to_compact().into_bytes();
+    check("enrol-request-kind.json", &bytes);
+    assert_eq!(EnrolRequest::decode(&bytes).unwrap(), kind);
+    let waiting = Enrolled { approved: Some(false), ..enrolled };
+    let bytes = waiting.to_json().to_compact().into_bytes();
+    check("enrolled-waiting.json", &bytes);
+    assert_eq!(Enrolled::decode(&bytes).unwrap(), waiting);
 }
 
 #[test]
@@ -111,6 +154,51 @@ fn errors() {
     let bytes = error.to_json().to_compact().into_bytes();
     check("error.json", &bytes);
     assert_eq!(ApiError::decode(&bytes).unwrap(), error);
+
+    // One an app may not know: it reads the error it does know, with the message to show.
+    let error = ApiError::new(ErrorCode::NotApproved, "allow this device first");
+    let bytes = error.to_json().to_compact().into_bytes();
+    check("error-not-approved.json", &bytes);
+    assert_eq!(ApiError::decode(&bytes).unwrap(), error);
+    let older = flock_format::json::Json::parse(&bytes).unwrap();
+    assert_eq!(older.get("error").and_then(flock_format::json::Json::as_str), Some("bad-request"));
+}
+
+#[test]
+fn devices() {
+    let entry = |id: &str, name: &str, state| DeviceEntry {
+        id: id.into(),
+        name: name.into(),
+        kind: None,
+        joined_at: 1_797_200_000,
+        seen_at: 1_797_200_060,
+        state,
+        how: None,
+        by: None,
+        same_name: false,
+        replaces: false,
+    };
+    let list = DeviceList {
+        devices: vec![
+            DeviceEntry { kind: Some("iphone".into()), same_name: true, replaces: true, ..entry("w-1", "Sam's iPhone", DeviceState::Waiting) },
+            DeviceEntry {
+                how: Some(AllowedHow::Device),
+                by: Some("Sam's Mac".into()),
+                same_name: true,
+                ..entry(DEVICE, "Sam's iPhone", DeviceState::Allowed)
+            },
+            DeviceEntry { how: Some(AllowedHow::Before), ..entry("mac", "Sam's Mac", DeviceState::Allowed) },
+            entry("old", "Old phone", DeviceState::Removed),
+        ],
+        review: true,
+    };
+    let bytes = list.to_json().to_compact().into_bytes();
+    check("devices.json", &bytes);
+    assert_eq!(DeviceList::decode(&bytes).unwrap(), list);
+    let action = DeviceAction { id: "w-1".into() };
+    let bytes = action.to_json().to_compact().into_bytes();
+    check("device-action.json", &bytes);
+    assert_eq!(DeviceAction::decode(&bytes).unwrap(), action);
 }
 
 #[test]
@@ -127,10 +215,19 @@ fn info() {
         device: DEVICE.into(),
         protocols: PROTOCOLS.to_vec(),
         reading: None,
+        approved: None,
+        waiting: 0,
+        review: false,
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
     assert_eq!(Info::decode(&bytes).unwrap(), info);
+
+    // To an allowed device: what there is to decide.
+    let deciding = Info { approved: Some(true), waiting: 2, review: true, ..info.clone() };
+    let deciding_bytes = deciding.to_json().to_compact().into_bytes();
+    check("info-devices.json", &deciding_bytes);
+    assert_eq!(Info::decode(&deciding_bytes).unwrap(), deciding);
     assert_eq!(info.folder(Folder::Library).map(|f| f.files), Some(12_345));
 
     // A folder this reader doesn't know (a later helper's) is left out, not the whole answer.

@@ -135,6 +135,8 @@ pub struct Device {
 
 #[derive(Debug, Default)]
 struct State {
+    /// The API's certificate as the code the apps show (`flock_protocol::security_code`), once it's on.
+    security_code: Option<String>,
     phase: Option<Phase>,
     progress: Option<Progress>,
     last: Option<Finished>,
@@ -174,6 +176,10 @@ impl Status {
 
     fn with<T>(&self, body: impl FnOnce(&mut State) -> T) -> T {
         body(&mut crate::db::lock(&self.state))
+    }
+
+    pub fn security_code(&self, code: Option<String>) {
+        self.with(|s| s.security_code = code);
     }
 
     pub fn phase(&self, phase: Phase) {
@@ -411,6 +417,7 @@ impl Status {
                 .set("name", &self.name)
                 .set("now", now)
                 .set("startedAt", self.started_at)
+                .maybe("securityCode", s.security_code.as_deref())
                 .set("phase", s.phase.unwrap_or(Phase::Starting).as_str())
                 .maybe("progress", progress)
                 .maybe("lastPass", s.last.as_ref().map(finished))

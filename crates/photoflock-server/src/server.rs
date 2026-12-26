@@ -4,8 +4,8 @@
 //!
 //! Anyone on the LAN may read the status (not whose Dropbox it is). **The page's actions** need a browser the owner
 //! signed in (`owner.rs`: an app's ticket, the log code or a pairing code), and touch only the
-//! helper's own state, never a photo or the library's other files: managing devices (revoke one, allow a revoked one
-//! again, rotate the key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
+//! helper's own state, never a photo or the library's other files: managing devices (allow one, remove one, let a removed one
+//! connect again, rotate the key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
 //! code Dropbox showed, choose the library's folder, disconnect). Every `POST`, signing in included, needs a JSON body
 //! (which a page elsewhere can't send without a CORS preflight this server never grants) and, when the browser sends
 //! one, an `Origin` naming this host. The session is a bearer token the page keeps in its own (per-port) storage,
@@ -18,9 +18,10 @@ use crate::access::Access;
 use crate::dropbox::Link;
 use crate::http::{self, Handler, Request, Response};
 use crate::keys::Keys;
-use crate::owner::{Owner, Refused};
+use crate::owner::{Owner, Refused, Session};
 use crate::status::Status;
 use flock_format::json::{Json, ObjectBuilder};
+use flock_protocol::AllowedHow;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -67,14 +68,28 @@ impl Server {
             || self.hosts.iter().any(|h| h.eq_ignore_ascii_case(&name))
     }
 
-    /// Whether the request comes from a browser the owner signed in (its session as the bearer token).
+    /// The session of the browser the request comes from (its bearer token), when it's signed in: by the log code, or by a
+    /// device that's still allowed.
+    fn session(&self, request: &Request) -> Option<Session> {
+        self.owner.session(request.bearer()?).filter(|session| self.stands(session))
+    }
+
+    fn stands(&self, session: &Session) -> bool {
+        match (&session.grant, &self.access) {
+            (Some(grant), Some(access)) => access.holds(grant),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+
     fn signed_in(&self, request: &Request) -> bool {
-        request.bearer().is_some_and(|token| self.owner.session(token))
+        self.session(request).is_some()
     }
 
     /// The status, with the API's devices and key schedule when it's on (never the key itself), and where the library
     /// is (never a token).
-    fn snapshot(&self, signed_in: bool) -> Json {
+    fn snapshot(&self, viewer: Option<&Session>) -> Json {
+        let signed_in = viewer.is_some();
         let mut json = self.status.snapshot((self.clock)());
         if let Json::Object(map) = &mut json {
             let mut library = match &self.link {
@@ -95,20 +110,18 @@ impl Server {
                 ObjectBuilder::new().set("signedIn", signed_in).maybe("browsers", signed_in.then(|| self.owner.browsers())).build(),
             );
             if let Some(access) = &self.access {
-                let paired = access
-                    .list()
-                    .into_iter()
-                    .map(|p| {
-                        ObjectBuilder::new()
-                            .set("device", p.device)
-                            .set("name", p.name)
-                            .set("enrolledAt", p.enrolled_at)
-                            .set("seenAt", p.seen_at)
-                            .set("revoked", p.revoked)
-                            .build()
-                    })
-                    .collect::<Vec<Json>>();
-                map.insert("paired".into(), Json::Array(paired));
+                // Anyone on the LAN reads the status: names and times, not what names a device to the server.
+                let mut list = access.list(viewer.and_then(|v| v.grant.as_deref())).to_json();
+                if let (false, Json::Object(list)) = (signed_in, &mut list) {
+                    if let Some(Json::Array(devices)) = list.get_mut("devices") {
+                        for device in devices {
+                            if let Json::Object(device) = device {
+                                device.remove("id");
+                            }
+                        }
+                    }
+                }
+                map.insert("paired".into(), list);
             }
             if let Some(keys) = &self.keys {
                 let state = keys.state();
@@ -151,7 +164,12 @@ impl Server {
 
     /// The session that signs this browser in, for the page to keep, and the status as it now sees it.
     fn signed_in_as(&self, session: &str) -> Response {
-        Response::json(200, &ObjectBuilder::new().set("session", session).set("status", self.snapshot(true)).build())
+        // By a device removed since it asked for the link or code: signed in to nothing.
+        let Some(viewer) = self.owner.session(session).filter(|s| self.stands(s)) else {
+            let _ = self.owner.sign_out(Some(session));
+            return Response::text(403, "the device that signed this browser in was removed\n");
+        };
+        Response::json(200, &ObjectBuilder::new().set("session", session).set("status", self.snapshot(Some(&viewer))).build())
     }
 
     /// `POST /api/owner/code` (`{"code"}`), `/ticket` (`{"ticket"}`): sign a browser in. `/pair` (a code
@@ -181,14 +199,15 @@ impl Server {
                     return refusal;
                 }
                 if request.path == "/api/owner/pair" {
-                    return match self.owner.new_pairing_code() {
+                    let Some(session) = self.session(request) else { return Response::text(401, "sign in\n") };
+                    return match self.owner.new_pairing_code(session) {
                         Ok((code, expires)) => Response::json(200, &ObjectBuilder::new().set("code", code).set("expiresAt", expires).build()),
                         Err(e) => Response::text(503, &format!("{e}\n")),
                     };
                 }
                 let everywhere = body.as_ref().and_then(|j| j.get("everywhere")).and_then(Json::as_bool).unwrap_or(false);
                 match self.owner.sign_out(if everywhere { None } else { request.bearer() }) {
-                    Ok(()) => Response::json(200, &self.snapshot(false)),
+                    Ok(()) => Response::json(200, &self.snapshot(None)),
                     Err(e) => Response::text(503, &format!("{e}\n")),
                 }
             }
@@ -206,7 +225,10 @@ impl Server {
         let done = match request.path.as_str() {
             "/api/dropbox/begin" => match link.begin() {
                 Ok(url) => {
-                    return Response::json(200, &ObjectBuilder::new().set("authorizeURL", url).set("status", self.snapshot(true)).build());
+                    return Response::json(
+                        200,
+                        &ObjectBuilder::new().set("authorizeURL", url).set("status", self.snapshot(self.session(request).as_ref())).build(),
+                    );
                 }
                 Err(e) => Err(e),
             },
@@ -222,12 +244,12 @@ impl Server {
             _ => return Response::text(404, "not found\n"),
         };
         match done {
-            Ok(()) => Response::json(200, &self.snapshot(true)),
+            Ok(()) => Response::json(200, &self.snapshot(self.session(request).as_ref())),
             Err(e) => Response::text(409, &format!("{e}\n")),
         }
     }
 
-    /// `POST /api/devices/revoke`, `/api/devices/allow`, `/api/key/rotate`.
+    /// `POST /api/devices/allow`, `/remove`, `/forget` (`{"device"}`, its `DeviceEntry.id`), `/reviewed`; `/api/key/rotate`.
     fn act(&self, request: &Request) -> Response {
         if let Some(refusal) = self.refuse(request) {
             return refusal;
@@ -235,15 +257,20 @@ impl Server {
         let (Some(access), Some(keys)) = (&self.access, &self.keys) else { return Response::text(404, "the API is off\n") };
         let device = Json::parse(&request.body).ok().and_then(|j| j.get("device").and_then(Json::as_str).map(String::from));
         let done = match (request.path.as_str(), device) {
-            ("/api/devices/revoke", Some(device)) => access.revoke(&device).map_err(|e| e.to_string()),
-            ("/api/devices/allow", Some(device)) => access.forget(&device).map_err(|e| e.to_string()),
+            ("/api/devices/allow", Some(device)) => access.allow(&device, AllowedHow::Page, None).map_err(|e| e.to_string()),
+            ("/api/devices/remove", Some(device)) => access.remove(&device).map_err(|e| e.to_string()),
+            ("/api/devices/forget", Some(device)) => access.forget(&device).map_err(|e| e.to_string()),
+            ("/api/devices/reviewed", _) => {
+                access.reviewed(self.session(request).and_then(|s| s.grant).as_deref()).map(|_| true).map_err(|e| e.to_string())
+            }
             ("/api/key/rotate", _) => keys.rotate_now().map(|_| true),
-            ("/api/devices/revoke" | "/api/devices/allow", None) => return Response::text(400, "which device?\n"),
+            ("/api/devices/allow" | "/api/devices/remove" | "/api/devices/forget", None) => return Response::text(400, "which device?\n"),
             _ => return Response::text(404, "not found\n"),
         };
         match done {
-            Ok(true) => Response::json(200, &self.snapshot(true)),
-            Ok(false) => Response::text(404, "no such device\n"),
+            // Removing the device this browser goes back to signs it out.
+            Ok(true) => Response::json(200, &self.snapshot(self.session(request).as_ref())),
+            Ok(false) => Response::text(404, "that device changed or is gone: look at the list again\n"),
             Err(e) => Response::text(503, &format!("{e}\n")),
         }
     }
@@ -272,7 +299,7 @@ impl Handler for Server {
             "/app.js" => Response::new(200, "text/javascript; charset=utf-8", SCRIPT),
             "/app.css" => Response::new(200, "text/css; charset=utf-8", STYLE),
             "/healthz" => Response::text(200, "ok\n"),
-            "/api/status" => Response::json(200, &self.snapshot(self.signed_in(request))),
+            "/api/status" => Response::json(200, &self.snapshot(self.session(request).as_ref())),
             _ => Response::text(404, "not found\n"),
         }
     }

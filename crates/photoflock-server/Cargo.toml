@@ -8,11 +8,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+unicode-normalization.workspace = true
 flock-format.workspace = true
 flock-media.workspace = true
 flock-store.workspace = true
 flock-dropbox.workspace = true
 flock-protocol.workspace = true
+flock-remote.workspace = true
 getrandom.workspace = true
 mdns-sd.workspace = true
 rcgen.workspace = true
@@ -42,7 +44,6 @@ test-support = []
 [dev-dependencies]
 flock-client = { path = "../flock-client" }
 flock-reader = { path = "../flock-reader", features = ["server"] }
-flock-remote.workspace = true
 photoflock-server = { path = ".", features = ["test-support"] }
 jpeg-encoder.workspace = true
 tiny_http.workspace = true

@@ -203,12 +203,15 @@ pub struct Hello {
     pub nonce: String,
     /// Whether devices may enrol with the library key now.
     pub auto_connect: bool,
+    /// Whether it takes an enrolment naming the certificate (`EnrolRequest::bound`); false from a server before it.
+    pub bound_enrolment: bool,
 }
 
 impl Hello {
     pub fn to_json(&self) -> Json {
         let builder = ObjectBuilder::new()
             .set("autoConnect", self.auto_connect)
+            .set("boundEnrolment", self.bound_enrolment)
             .set("helper", self.helper.as_str())
             .set("name", self.name.as_str())
             .set("nonce", self.nonce.as_str());
@@ -223,6 +226,7 @@ impl Hello {
             protocols: protocols(&json, None)?,
             nonce: string(&json, "nonce")?,
             auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
+            bound_enrolment: json.get("boundEnrolment").and_then(Json::as_bool).unwrap_or(false),
         })
     }
 }
@@ -235,9 +239,17 @@ pub struct EnrolRequest {
     pub name: String,
     pub key_id: String,
     pub nonce: String,
-    /// `hmac::enrol_proof` under the key named `key_id`.
+    /// `hmac::enrol_proof` under the key named `key_id`, or `hmac::bound_enrol_proof` with a `certificate`.
     pub proof: String,
+    /// The certificate the device is connected to (lowercase hex SHA-256 of its DER): the server refuses one that
+    /// isn't its own. None from a device before it.
+    pub certificate: Option<String>,
+    /// What sort of device it says it is (`DEVICE_KINDS`), for the person deciding whether to allow it.
+    pub kind: Option<String>,
 }
+
+/// The kinds of device the apps say they are when enrolling; a server shows no other.
+pub const DEVICE_KINDS: [&str; 5] = ["mac", "iphone", "ipad", "windows", "android"];
 
 impl EnrolRequest {
     /// The request for a key and nonce, with its proof made.
@@ -248,13 +260,35 @@ impl EnrolRequest {
             key_id: key.key_id.clone(),
             nonce: nonce.into(),
             proof: crate::hmac::enrol_proof(&key.secret, &key.helper, &key.key_id, nonce, device),
+            certificate: None,
+            kind: None,
+        }
+    }
+
+    /// The same request, saying what sort of device it's from.
+    pub fn of_kind(self, kind: Option<&str>) -> EnrolRequest {
+        EnrolRequest { kind: kind.map(String::from), ..self }
+    }
+
+    /// `new`, its proof good only at the server with this certificate. For a server whose `Hello.bound_enrolment` is set.
+    pub fn bound(key: &ConnectKey, nonce: &str, device: &str, name: &str, certificate: &str) -> EnrolRequest {
+        let certificate = certificate.to_ascii_lowercase();
+        EnrolRequest {
+            proof: crate::hmac::bound_enrol_proof(&key.secret, &key.helper, &key.key_id, nonce, device, &certificate),
+            certificate: Some(certificate),
+            ..EnrolRequest::new(key, nonce, device, name)
         }
     }
 
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new()
+        let mut builder = ObjectBuilder::new();
+        if let Some(certificate) = &self.certificate {
+            builder = builder.set("certificate", certificate.as_str());
+        }
+        builder
             .set("device", self.device.as_str())
             .set("keyID", self.key_id.as_str())
+            .maybe("kind", self.kind.as_deref())
             .set("name", self.name.as_str())
             .set("nonce", self.nonce.as_str())
             .set("proof", self.proof.as_str())
@@ -268,7 +302,54 @@ impl EnrolRequest {
             key_id: string(&json, "keyID")?,
             nonce: string(&json, "nonce")?,
             proof: string(&json, "proof")?,
+            // Present but not text is refused, never read as an enrolment without one.
+            certificate: json.get("certificate").map(|_| string(&json, "certificate")).transpose()?,
+            kind: optional_string(&json, "kind"),
         })
+    }
+}
+
+/// `POST /v1/remote-proof`: a nonce of the device's own (32 random bytes, lowercase hex) for the server to sign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteProofRequest {
+    pub nonce: String,
+}
+
+impl RemoteProofRequest {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("nonce", self.nonce.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<RemoteProofRequest> {
+        let nonce = string(&parse(bytes)?, "nonce")?;
+        if nonce.len() != 64 || !nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(ProtocolError("nonce: 64 lowercase hex digits".into()));
+        }
+        Ok(RemoteProofRequest { nonce })
+    }
+}
+
+/// The server's proof that `endpoint` is its own: an Ed25519 signature by that key over `message`. A device asks for it
+/// over HTTPS pinned to the certificate, so it learns which endpoint belongs to the server that gave it its token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteProof {
+    /// The endpoint ID: its Ed25519 public key, lowercase hex (`Remote.endpoint`).
+    pub endpoint: String,
+    /// 64 bytes, lowercase hex.
+    pub signature: String,
+}
+
+impl RemoteProof {
+    /// What's signed: under a fixed label, so the signature is good for nothing else, and with the fingerprint of the
+    /// server's own `certificate`, so another server can't pass this one's proof on as its own.
+    pub fn message(helper: &str, certificate: &str, nonce: &str) -> Vec<u8> {
+        format!("photoflock-remote-proof-v1\n{helper}\n{certificate}\n{nonce}").into_bytes()
+    }
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("endpoint", self.endpoint.as_str()).set("signature", self.signature.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<RemoteProof> {
+        let json = parse(bytes)?;
+        Ok(RemoteProof { endpoint: string(&json, "endpoint")?, signature: string(&json, "signature")? })
     }
 }
 
@@ -277,21 +358,23 @@ impl EnrolRequest {
 pub struct Enrolled {
     pub device: String,
     pub token: String,
+    /// Whether the device is allowed away from home and to manage the server (`Info.approved`).
+    pub approved: Option<bool>,
 }
 
 impl std::fmt::Debug for Enrolled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Enrolled").field("device", &self.device).finish_non_exhaustive()
+        f.debug_struct("Enrolled").field("device", &self.device).field("approved", &self.approved).finish_non_exhaustive()
     }
 }
 
 impl Enrolled {
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new().set("device", self.device.as_str()).set("token", self.token.as_str()).build()
+        ObjectBuilder::new().maybe("approved", self.approved).set("device", self.device.as_str()).set("token", self.token.as_str()).build()
     }
     pub fn decode(bytes: &[u8]) -> Result<Enrolled> {
         let json = parse(bytes)?;
-        Ok(Enrolled { device: string(&json, "device")?, token: string(&json, "token")? })
+        Ok(Enrolled { device: string(&json, "device")?, token: string(&json, "token")?, approved: json.get("approved").and_then(Json::as_bool) })
     }
 }
 
@@ -346,6 +429,9 @@ pub enum ErrorCode {
     Revoked,
     /// No token, or one the helper doesn't know: enrol again.
     Token,
+    /// This device works on the home network, but someone must allow it before it's used away from home or manages the
+    /// server. Written as `bad-request` with a `reason`, so an app made before it shows the message.
+    NotApproved,
     /// The request itself was wrong.
     BadRequest,
     /// No such file, or none the helper serves.
@@ -355,13 +441,14 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 9] = [
+    pub const ALL: [ErrorCode; 10] = [
         ErrorCode::StaleKey,
         ErrorCode::Nonce,
         ErrorCode::Proof,
         ErrorCode::AutoConnectOff,
         ErrorCode::Revoked,
         ErrorCode::Token,
+        ErrorCode::NotApproved,
         ErrorCode::BadRequest,
         ErrorCode::NotFound,
         ErrorCode::Busy,
@@ -375,6 +462,7 @@ impl ErrorCode {
             ErrorCode::AutoConnectOff => "auto-connect-off",
             ErrorCode::Revoked => "revoked",
             ErrorCode::Token => "token",
+            ErrorCode::NotApproved => "not-approved",
             ErrorCode::BadRequest => "bad-request",
             ErrorCode::NotFound => "not-found",
             ErrorCode::Busy => "busy",
@@ -388,7 +476,9 @@ impl ErrorCode {
     /// The HTTP status the helper answers it with.
     pub fn status(self) -> u16 {
         match self {
-            ErrorCode::StaleKey | ErrorCode::Nonce | ErrorCode::Proof | ErrorCode::AutoConnectOff | ErrorCode::Revoked => 403,
+            ErrorCode::StaleKey | ErrorCode::Nonce | ErrorCode::Proof | ErrorCode::AutoConnectOff | ErrorCode::Revoked | ErrorCode::NotApproved => {
+                403
+            }
             ErrorCode::Token => 401,
             ErrorCode::BadRequest => 400,
             ErrorCode::NotFound => 404,
@@ -408,11 +498,17 @@ impl ApiError {
         ApiError { code, message: message.into() }
     }
     pub fn to_json(&self) -> Json {
-        ObjectBuilder::new().set("error", self.code.as_str()).set("message", self.message.as_str()).build()
+        // An app that doesn't know the newer code still reads the error, and shows its message.
+        let (error, reason) = match self.code {
+            ErrorCode::NotApproved => (ErrorCode::BadRequest, Some(self.code.as_str())),
+            code => (code, None),
+        };
+        ObjectBuilder::new().set("error", error.as_str()).set("message", self.message.as_str()).maybe("reason", reason).build()
     }
     pub fn decode(bytes: &[u8]) -> Result<ApiError> {
         let json = parse(bytes)?;
         let code = ErrorCode::parse(&string(&json, "error")?).ok_or_else(|| missing("error"))?;
+        let code = optional_string(&json, "reason").and_then(|reason| ErrorCode::parse(&reason)).unwrap_or(code);
         Ok(ApiError { code, message: optional_string(&json, "message").unwrap_or_default() })
     }
 }
@@ -475,6 +571,14 @@ pub struct Info {
     /// The folder it's reading now, and how far: none between passes, or while it's doing something else (making
     /// thumbnails).
     pub reading: Option<Reading>,
+    /// Whether this device is allowed away from home and to manage the server. None from a server that doesn't ask:
+    /// every device is.
+    pub approved: Option<bool>,
+    /// For an allowed device: how many devices wait to be allowed (`DeviceList`).
+    pub waiting: i64,
+    /// For an allowed device: devices connected before the server asked, which it allowed itself, haven't been looked
+    /// over yet (`DeviceList.review`).
+    pub review: bool,
 }
 
 /// How far the helper is through reading a served folder (`Info.reading`).
@@ -504,6 +608,7 @@ impl Reading {
 impl Info {
     pub fn to_json(&self) -> Json {
         ObjectBuilder::new()
+            .maybe("approved", self.approved)
             .set("device", self.device.as_str())
             .set("folders", Json::Array(self.folders.iter().map(ServedFolder::to_json).collect()))
             .set("helper", self.helper.as_str())
@@ -511,7 +616,9 @@ impl Info {
             .set("name", self.name.as_str())
             .set("protocols", self.protocols.clone())
             .maybe("reading", self.reading.as_ref().map(Reading::to_json))
+            .maybe("review", self.review.then_some(true))
             .set("version", self.version.as_str())
+            .maybe("waiting", (self.waiting > 0).then_some(self.waiting))
             .build()
     }
     pub fn decode(bytes: &[u8]) -> Result<Info> {
@@ -527,12 +634,169 @@ impl Info {
             protocols: protocols(&json, None)?,
             // Progress only: one it can't read is no progress, not a failed answer.
             reading: json.get("reading").and_then(|reading| Reading::from_json(reading).ok().flatten()),
+            approved: json.get("approved").and_then(Json::as_bool),
+            waiting: json.get("waiting").and_then(Json::as_i64).unwrap_or(0),
+            review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
         })
     }
 
     /// The folder it serves as `folder`, if it serves one.
     pub fn folder(&self, folder: Folder) -> Option<&ServedFolder> {
         self.folders.iter().find(|f| f.folder == folder)
+    }
+}
+
+/// Where a device stands with the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceState {
+    Allowed,
+    /// Works on the home network only, until it's allowed.
+    Waiting,
+    /// Its access was removed: it can't connect again until it's forgotten.
+    Removed,
+}
+
+impl DeviceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceState::Allowed => "allowed",
+            DeviceState::Waiting => "waiting",
+            DeviceState::Removed => "removed",
+        }
+    }
+    pub fn parse(text: &str) -> Option<DeviceState> {
+        [DeviceState::Allowed, DeviceState::Waiting, DeviceState::Removed].into_iter().find(|s| s.as_str() == text)
+    }
+}
+
+/// Why a device is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllowedHow {
+    /// The first device a new server met.
+    First,
+    /// Connected before the server asked.
+    Before,
+    /// Paired with a code from an allowed device (`by`).
+    Paired,
+    /// Allowed on another device (`by`).
+    Device,
+    /// Allowed on the status page.
+    Page,
+    /// Allowed by the server's own machine.
+    Machine,
+}
+
+impl AllowedHow {
+    pub const ALL: [AllowedHow; 6] =
+        [AllowedHow::First, AllowedHow::Before, AllowedHow::Paired, AllowedHow::Device, AllowedHow::Page, AllowedHow::Machine];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AllowedHow::First => "first",
+            AllowedHow::Before => "before",
+            AllowedHow::Paired => "paired",
+            AllowedHow::Device => "device",
+            AllowedHow::Page => "page",
+            AllowedHow::Machine => "machine",
+        }
+    }
+    pub fn parse(text: &str) -> Option<AllowedHow> {
+        AllowedHow::ALL.into_iter().find(|h| h.as_str() == text)
+    }
+}
+
+/// A device as an allowed one sees it. Its name and kind are its own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEntry {
+    /// What the actions name it by. A waiting device that enrols again gets another, so what was looked at is what's
+    /// allowed.
+    pub id: String,
+    pub name: String,
+    pub kind: Option<String>,
+    pub joined_at: i64,
+    pub seen_at: i64,
+    pub state: DeviceState,
+    pub how: Option<AllowedHow>,
+    /// The name of the device that allowed or paired it.
+    pub by: Option<String>,
+    /// Another device in the list has this name.
+    pub same_name: bool,
+    /// Waiting, and saying it's the same device as another here that's allowed or waits too, without showing it has that
+    /// one's token: that device set up again, or another passing for it. Allowing it replaces an allowed one.
+    pub replaces: bool,
+}
+
+impl DeviceEntry {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .maybe("by", self.by.as_deref())
+            .maybe("how", self.how.map(AllowedHow::as_str))
+            .set("id", self.id.as_str())
+            .set("joinedAt", self.joined_at)
+            .maybe("kind", self.kind.as_deref())
+            .set("name", self.name.as_str())
+            .maybe("replaces", self.replaces.then_some(true))
+            .maybe("sameName", self.same_name.then_some(true))
+            .set("seenAt", self.seen_at)
+            .set("state", self.state.as_str())
+            .build()
+    }
+    /// Nil for a state this reader doesn't know.
+    pub fn from_json(json: &Json) -> Result<Option<DeviceEntry>> {
+        let Some(state) = DeviceState::parse(&string(json, "state")?) else { return Ok(None) };
+        let flag = |key: &str| json.get(key).and_then(Json::as_bool).unwrap_or(false);
+        Ok(Some(DeviceEntry {
+            id: string(json, "id")?,
+            name: string(json, "name")?,
+            kind: optional_string(json, "kind"),
+            joined_at: int(json, "joinedAt")?,
+            seen_at: int(json, "seenAt")?,
+            state,
+            how: optional_string(json, "how").and_then(|how| AllowedHow::parse(&how)),
+            by: optional_string(json, "by"),
+            same_name: flag("sameName"),
+            replaces: flag("replaces"),
+        }))
+    }
+}
+
+/// `GET /v1/devices`, and the answer to each action on them: for an allowed device on the home network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceList {
+    /// Waiting first, then allowed, then removed; the newest first in each.
+    pub devices: Vec<DeviceEntry>,
+    /// Some were allowed only because they were connected before the server asked, and no one has looked them over.
+    pub review: bool,
+}
+
+impl DeviceList {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("devices", Json::Array(self.devices.iter().map(DeviceEntry::to_json).collect()))
+            .maybe("review", self.review.then_some(true))
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DeviceList> {
+        let json = parse(bytes)?;
+        let devices = json.get("devices").and_then(Json::as_array).ok_or_else(|| missing("devices"))?;
+        Ok(DeviceList {
+            devices: devices.iter().filter_map(|d| DeviceEntry::from_json(d).transpose()).collect::<Result<_>>()?,
+            review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
+        })
+    }
+}
+
+/// The body of `POST /v1/devices/allow`, `/remove` and `/forget`: which device (`DeviceEntry.id`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceAction {
+    pub id: String,
+}
+
+impl DeviceAction {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("id", self.id.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DeviceAction> {
+        Ok(DeviceAction { id: string(&parse(bytes)?, "id")? })
     }
 }
 
@@ -939,7 +1203,7 @@ mod tests {
     fn the_secret_never_prints() {
         let key = ConnectKey { helper: "h".into(), key_id: "k".into(), secret: [7; 32], created_at: 0 };
         assert!(!format!("{key:?}").contains(&hex(&[7; 32])));
-        let enrolled = Enrolled { device: "d".into(), token: "secret-token".into() };
+        let enrolled = Enrolled { device: "d".into(), token: "secret-token".into(), approved: None };
         assert!(!format!("{enrolled:?}").contains("secret-token"));
         let pairing = PairingKey { key_id: "pair-1".into(), secret: [7; 32], expires_at: 0 };
         assert!(!format!("{pairing:?}").contains(&hex(&[7; 32])));

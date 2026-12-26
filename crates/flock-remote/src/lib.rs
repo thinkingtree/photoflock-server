@@ -4,7 +4,7 @@
 //! helper's tests and `remote_probe` example use it directly.
 
 use flock_protocol::http1::AnswerReader;
-use flock_protocol::Remote;
+use flock_protocol::{Remote, RemoteProof};
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use std::time::{Duration, Instant};
@@ -19,6 +19,25 @@ pub fn relay_urls(relays: &[String]) -> Vec<RelayUrl> {
 pub fn helper_address(remote: &Remote) -> Result<EndpointAddr, String> {
     let id = remote.endpoint.parse().map_err(|e| format!("the helper's endpoint ID: {e}"))?;
     Ok(EndpointAddr::from_parts(id, relay_urls(&remote.relays).into_iter().map(TransportAddr::Relay)))
+}
+
+/// The server's proof that `secret`'s endpoint is its own (`RemoteProof`), for a device's nonce. `certificate`: its
+/// certificate's fingerprint.
+pub fn prove(secret: &SecretKey, helper: &str, certificate: &str, nonce: &str) -> RemoteProof {
+    let signature = secret.sign(&RemoteProof::message(helper, certificate, nonce)).to_bytes();
+    RemoteProof { endpoint: secret.public().to_string(), signature: flock_format::hashes::hex(&signature) }
+}
+
+/// The endpoint ID `proof` proves for `helper` with the `certificate` the device reached it by, and the nonce the device
+/// made; or why it proves none.
+pub fn verify_proof(proof: &RemoteProof, helper: &str, certificate: &str, nonce: &str) -> Result<String, String> {
+    let endpoint: iroh::PublicKey = proof.endpoint.parse().map_err(|e| format!("the endpoint ID: {e}"))?;
+    let bytes: [u8; 64] =
+        flock_format::hashes::unhex(&proof.signature).and_then(|b| b.try_into().ok()).ok_or("the signature isn't 64 bytes of hex")?;
+    endpoint
+        .verify(&RemoteProof::message(helper, certificate, nonce), &iroh::Signature::from_bytes(&bytes))
+        .map_err(|_| "the signature isn't that endpoint's".to_string())?;
+    Ok(endpoint.to_string())
 }
 
 /// A device's endpoint: `secret` is its key (kept, so the relays that admit only registered keys know it), homed on
