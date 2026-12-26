@@ -179,10 +179,17 @@ fn devices() {
         same_name: false,
         replaces: false,
         again: false,
+        contested: false,
     };
     let list = DeviceList {
         devices: vec![
-            DeviceEntry { kind: Some("android".into()), again: true, ..entry("r-1", "Old phone", DeviceState::Waiting) },
+            DeviceEntry {
+                kind: Some("android".into()),
+                again: true,
+                replaces: true,
+                contested: true,
+                ..entry("r-1", "Old phone", DeviceState::Waiting)
+            },
             DeviceEntry { kind: Some("iphone".into()), same_name: true, replaces: true, ..entry("w-1", "Sam's iPhone", DeviceState::Waiting) },
             DeviceEntry {
                 how: Some(AllowedHow::Device),

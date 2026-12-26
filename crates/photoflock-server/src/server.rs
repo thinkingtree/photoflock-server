@@ -4,8 +4,8 @@
 //!
 //! Anyone on the LAN may read the status (not whose Dropbox it is). **The page's actions** need a browser the owner
 //! signed in (`owner.rs`: an app's ticket, the log code or a pairing code), and touch only the
-//! helper's own state, never a photo or the library's other files: managing devices (allow one, remove one, let a removed one
-//! connect again, rotate the key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
+//! helper's own state, never a photo or the library's other files: managing devices (allow one, remove one, rotate the
+//! key now) and, with the library in Dropbox, the connection (begin a sign-in, finish it with the
 //! code Dropbox showed, choose the library's folder, disconnect). Every `POST`, signing in included, needs a JSON body
 //! (which a page elsewhere can't send without a CORS preflight this server never grants) and, when the browser sends
 //! one, an `Origin` naming this host. The session is a bearer token the page keeps in its own (per-port) storage,

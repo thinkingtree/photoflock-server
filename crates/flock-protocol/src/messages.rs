@@ -723,6 +723,8 @@ pub struct DeviceEntry {
     /// Waiting, after its access was removed: it tried to connect again (`joined_at` says when it first did), and reads
     /// nothing until it's allowed.
     pub again: bool,
+    /// Another that's waiting says it's the same device (`replaces` is set too): one of them may be passing for it.
+    pub contested: bool,
 }
 
 impl DeviceEntry {
@@ -730,6 +732,7 @@ impl DeviceEntry {
         ObjectBuilder::new()
             .maybe("again", self.again.then_some(true))
             .maybe("by", self.by.as_deref())
+            .maybe("contested", self.contested.then_some(true))
             .maybe("how", self.how.map(AllowedHow::as_str))
             .set("id", self.id.as_str())
             .set("joinedAt", self.joined_at)
@@ -757,6 +760,7 @@ impl DeviceEntry {
             same_name: flag("sameName"),
             replaces: flag("replaces"),
             again: flag("again"),
+            contested: flag("contested"),
         }))
     }
 }

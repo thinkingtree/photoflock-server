@@ -247,7 +247,10 @@ fn allowing_one() -> ((std::path::PathBuf, String), Arc<photoflock_server::acces
 fn a_browser_signs_in_with_the_log_code_then_others_with_a_pairing_code() {
     let (mut server, _) = server();
     let (path, access) = allowing_one();
-    let grant = access.device(&path.1).unwrap().unwrap().grant.unwrap();
+    let grant = match access.bearer(&path.1).unwrap() {
+        photoflock_server::access::Bearer::Known(known) => known.grant.unwrap(),
+        other => panic!("{other:?}"),
+    };
     server.access = Some(access);
     let status = |authorization: Option<&str>| json(respond(&server, "GET", "/api/status", Some("192.168.1.10:8787"), authorization).bytes());
     let signed_in = |json: &Json| json.get("owner").and_then(|o| o.get("signedIn")).and_then(Json::as_bool);
@@ -385,7 +388,7 @@ fn devices_are_managed_only_from_a_signed_in_browser_on_the_page() {
     let nonce = access.nonce(None).unwrap();
     let request = flock_protocol::EnrolRequest::new(&key, &nonce, "phone-1", "Sam's iPhone");
     let again = access.enrol("helper", "certificate", &request, None, library).unwrap();
-    assert!(!again.approved && access.turned_away(&again.token).unwrap());
+    assert!(!again.approved && access.bearer(&again.token).unwrap() == photoflock_server::access::Bearer::Removed);
     let shown = |session: Option<&str>| {
         let status = respond(&managed, "GET", "/api/status", Some("192.168.1.10:8787"), session);
         let list = crate::json(status.bytes()).get("paired").unwrap().get("devices").unwrap().as_array().unwrap()[0].clone();

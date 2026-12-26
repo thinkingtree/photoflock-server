@@ -459,11 +459,10 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     // Removed: the token stops working at once, and enrolling again gets one that works no better until it's allowed.
     assert!(running.access.remove(DEVICE).unwrap());
     assert_eq!(code(&client.get(paths::INFO, Some(&token))), ErrorCode::Revoked);
-    let again = Enrolled::decode(&enrol(&client, &key, DEVICE).body).unwrap().token;
+    let again = enrol_as(&client, &key, DEVICE, "Sam's iPhone", Some(&token)).token;
     assert_eq!(code(&client.get(paths::INFO, Some(&again))), ErrorCode::Revoked);
-    for asking in running.access.list(None).devices {
-        assert!(asking.again && running.access.allow(&asking.id, AllowedHow::Page, None).unwrap());
-    }
+    let asking = running.access.list(None).devices;
+    assert!(asking.len() == 1 && asking[0].again && running.access.allow(&asking[0].id, AllowedHow::Page, None).unwrap());
     assert_eq!(client.get(paths::INFO, Some(&again)).code, 200);
 
     // Nothing the API did wrote among the photos.

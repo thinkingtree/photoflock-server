@@ -123,7 +123,7 @@ so:
 A library folder can be shared with people the Archive and the helper aren't for. So the library's key alone gets a
 device the home network: it reads there at once, and **waits** to be allowed for the rest.
 
-| | Waiting | Allowed |
+| | Waiting (one that was removed: no to all) | Allowed |
 |---|---|---|
 | Read at home (listings, thumbnails, previews, originals) | yes | yes |
 | Anything over remote access, or from a public address | no | yes |
@@ -145,18 +145,20 @@ the status page. Allowed without asking:
 - **devices connected before the helper asked** (0.16). Someone who shouldn't be there may be among them, so the helper
   says to look them over (`review`), on each device until it has been done there. Browsers signed in before sign in again;
 - **a device whose token's SHA-256 names a file in `/data/allow-devices/`**: whoever can write the helper's own files owns
-  it. An app that runs a server on its own machine can allow itself so. The file is removed once it's used.
+  it. An app that runs a server on its own machine can allow itself so. The file is removed once it's used. It allows a device that waits, not one that was removed.
 
 **Passing for another device.** Device IDs, names and kinds are a device's own words, and the library holds the Macs'
 IDs. Enrolling with the library's key under an ID in use therefore takes nothing from the device that has it: only an
 enrolment that carries that device's token (`Authorization: Bearer`, which the apps send when they hold one) takes its
-place. Another waits beside it, marked `replaces`; so do two that both wait under one ID. (A pairing code from an allowed
+place. Another waits beside it, marked `replaces`; so do two that both wait under one ID (marked `contested` too). (A pairing code from an allowed
 device does replace the device with its ID.) A name that reads the same as another's is marked `sameName`, and characters
 that don't show are dropped; lookalike letters from other alphabets aren't caught. A waiting device that enrols as
-anything but itself, unchanged, gets a new `id`, so what a person looked at is what they allow. At most 64 wait; past
+anything but itself, unchanged, gets a new `id`, so what a person looked at is what they allow. At most 64 wait, and
+at most 64 removed ones are listed as trying again; past
 that, those that never used their token go first (and after ten minutes anyway). When someone floods the list, or two wait under one ID,
 allow none of them and pair with a code instead, which clears those waiting under the device's ID. For an app that can't
-pair, remove them all and allow the one that tries again when the device is used.
+pair, allow the one that asked when the device was set up; if that isn't clear, remove them all: the device is listed again
+when it's used after a day.
 
 A device's old token works until its new one is used, so an answer lost on the way doesn't cost it its place.
 
@@ -167,7 +169,7 @@ it's known by.
 
 **When a removed device tries again**, it's listed as waiting, marked `again`, with when it first tried as `joinedAt`. It
 still reads nothing. Allowed, it goes on with the token it has; the app need do nothing. Removed once more, it isn't
-listed again for a day, since apps try every few minutes by themselves. So does a device removed while it was still waiting.
+listed again for a day, since apps try every few minutes by themselves. Nor is a device that was removed while it was still waiting.
 What counts as a try is a request with the removed device's own token, or enrolling with the library's key under its ID,
 which gets a token that reads nothing either, and using that. (The ID alone isn't proof: another passing for the device can ask in its name, as it can
 wait in its name above, and only the one allowed gets in.) A pairing code from an allowed device lets a removed device in at once, like a new one.

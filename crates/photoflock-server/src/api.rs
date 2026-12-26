@@ -4,7 +4,7 @@
 //! can change a photo or the library. A photo is served only when its folder's catalog lists it, and a `.photoflock`
 //! file only from inside that folder (never the enrolment key), so no request reaches anything outside them.
 
-use crate::access::{Access, Admitted, Known, Source};
+use crate::access::{Access, Admitted, Bearer, Known, Source};
 use crate::catalog::Catalog;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
 use crate::keys::{Issuer, Keys, PairingKeys};
@@ -551,24 +551,21 @@ impl Api {
         if !route {
             return error(ErrorCode::NotFound, "no such route");
         }
-        let known = match request.bearer().map(|token| self.access.device(token)) {
-            Some(Err(e)) => return error(ErrorCode::Busy, &format!("access list: {e}")),
-            Some(Ok(known)) => known,
-            None => None,
+        let bearer = match request.bearer().map_or(Ok(Bearer::Unknown), |token| self.access.bearer(token)) {
+            Err(e) => return error(ErrorCode::Busy, &format!("access list: {e}")),
+            Ok(bearer) => bearer,
         };
-        let Some(known) = known else {
-            // Told apart from an unknown token, which a device drops to enrol again: allowed later, it goes on with this one.
-            match request.bearer().map_or(Ok(false), |token| self.access.turned_away(token)) {
-                Err(e) => return error(ErrorCode::Busy, &format!("access list: {e}")),
-                Ok(true) => {
-                    return error(
-                        ErrorCode::Revoked,
-                        "this device's access was removed: allow it again on a device that's allowed, or on the server's status page",
-                    )
-                }
-                Ok(false) => {}
+        let known = match bearer {
+            Bearer::Known(known) => known,
+            Bearer::Removed => {
+                return error(
+                    ErrorCode::Revoked,
+                    "this device's access was removed: allow it again on a device that's allowed, or on the server's status page",
+                )
             }
-            return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer");
+            Bearer::Unknown => {
+                return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer")
+            }
         };
         // Away from home, only an allowed device: before anything else is answered, and never counted as one of the
         // devices remote access keeps places for.
