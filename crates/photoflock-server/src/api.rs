@@ -1,11 +1,12 @@
 //! The API devices use, over TLS (`tls.rs`): enrolment with the library key (or a one-time pairing key), then, with the
 //! device's own token, each served folder's listing, RAW previews and originals (`/v1/<folder>/...`), grid thumbnails
-//! and previews (`previews.rs`) by content, and the library's `.photoflock` files. Every route only reads: nothing here
-//! can change a photo or the library. A photo is served only when its folder's catalog lists it, and a `.photoflock`
+//! and previews (`previews.rs`) by content, and the library's `.photoflock` files. Nothing here can change a photo, and one
+//! route alone writes to the library: a device's own list of changes, filed for the Macs to carry out (`edits.rs`). A photo is served only when its folder's catalog lists it, and a `.photoflock`
 //! file only from inside that folder (never the enrolment key), so no request reaches anything outside them.
 
 use crate::access::{Access, Admitted, Bearer, Known, Source};
 use crate::catalog::Catalog;
+use crate::edits::Edits;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
 use crate::keys::{Issuer, Keys, PairingKeys};
 use crate::photos;
@@ -16,8 +17,8 @@ use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{
-    encode_previews, frame, AllowedHow, ApiError, DataEntry, DataPage, DeviceAction, EnrolRequest, Enrolled, ErrorCode, FileKind, Folder, Hello,
-    Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest, ThumbnailsRequest, PROTOCOLS,
+    encode_previews, frame, AllowedHow, ApiError, DataEntry, DataPage, DeviceAction, DeviceEdits, EditsRequest, EnrolRequest, Enrolled, ErrorCode,
+    FileKind, Folder, Hello, Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest, ThumbnailsRequest, PROTOCOLS,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -56,6 +57,7 @@ pub struct Api {
     /// Nil with previews off: every preview asked for is answered as missing.
     pub previews: Option<Arc<Previews>>,
     pub access: Arc<Access>,
+    pub edits: Arc<Edits>,
     pub keys: Arc<Keys>,
     pub pairing: PairingKeys,
     pub status: Arc<Status>,
@@ -283,6 +285,7 @@ impl Api {
             })
             .collect();
         let (waiting, review) = if known.grant.is_some() { self.access.to_decide(known.grant.as_deref()) } else { (0, false) };
+        let edits = known.grant.is_some() && self.access.may_edit(&known.device);
         let info = Info {
             helper: self.helper.clone(),
             name: self.name.clone(),
@@ -295,6 +298,7 @@ impl Api {
             approved: Some(known.grant.is_some()),
             waiting,
             review,
+            edits: Some(edits),
         };
         Response::json(200, &info.to_json())
     }
@@ -322,21 +326,37 @@ impl Api {
                 _ => error(ErrorCode::BadRequest, "devices are managed on the home network only"),
             };
         }
+        let answered = |done: rusqlite::Result<bool>| match done {
+            Ok(true) => None,
+            Ok(false) => Some(error(ErrorCode::NotFound, "that device changed or is gone: look at the list again")),
+            Err(e) => Some(error(ErrorCode::Busy, &format!("access list: {e}"))),
+        };
         let action = |act: &dyn Fn(&str) -> rusqlite::Result<bool>| match DeviceAction::decode(&request.body).map(|asked| act(&asked.id)) {
             Err(e) => Some(error(ErrorCode::BadRequest, &e.to_string())),
-            Ok(Ok(true)) => None,
-            Ok(Ok(false)) => Some(error(ErrorCode::NotFound, "that device changed or is gone: look at the list again")),
-            Ok(Err(e)) => Some(error(ErrorCode::Busy, &format!("access list: {e}"))),
+            Ok(done) => answered(done),
         };
         let refusal = match request.path.as_str() {
             paths::CONSOLE => return self.console(&grant),
             paths::PAIRING => return self.pairing(Issuer { grant, name }),
             paths::DEVICES_ALLOW => action(&|id| self.access.allow(id, AllowedHow::Device, Some(&name))),
             paths::DEVICES_REMOVE => action(&|id| self.access.remove(id)),
+            paths::DEVICES_EDITS => match DeviceEdits::decode(&request.body).map(|asked| self.access.set_edits(&asked.id, asked.edits)) {
+                Err(e) => Some(error(ErrorCode::BadRequest, &e.to_string())),
+                Ok(set) => answered(set),
+            },
             paths::DEVICES_REVIEWED => self.access.reviewed(Some(&grant)).err().map(|e| error(ErrorCode::Busy, &format!("access list: {e}"))),
             _ => None,
         };
         refusal.unwrap_or_else(|| Response::json(200, &self.access.list(Some(&grant)).to_json()))
+    }
+
+    /// The device's own list of changes, filed under the ID its token belongs to, whatever the request says.
+    fn file_edits(&self, known: &Known, request: &Request) -> Response {
+        match EditsRequest::decode(&request.body).map(|edits| self.edits.file(known, &edits)) {
+            Err(e) => error(ErrorCode::BadRequest, &e.to_string()),
+            Ok(Err(e)) => api_error(e),
+            Ok(Ok(filed)) => Response::json(200, &filed.to_json()),
+        }
     }
 
     fn listing(&self, served: &Served, request: &Request) -> Response {
@@ -545,6 +565,8 @@ impl Api {
                             | paths::DEVICES_ALLOW
                             | paths::DEVICES_REMOVE
                             | paths::DEVICES_REVIEWED
+                            | paths::DEVICES_EDITS
+                            | paths::EDITS
                     )
             ),
         };
@@ -597,6 +619,7 @@ impl Api {
             paths::THUMBNAILS => self.thumbnails(request),
             paths::PREVIEWS => self.previews(request),
             paths::REMOTE_PROOF => self.remote_proof(request),
+            paths::EDITS => self.file_edits(&known, request),
             _ => self.manage(known, request),
         }
     }
@@ -605,6 +628,17 @@ impl Api {
 impl Handler for Api {
     fn handle(&self, request: &Request) -> Response {
         self.answer(request, &|| {})
+    }
+
+    /// Only a list of changes is longer than the rest, and only from a device that may send one: checked before any of it
+    /// is read, so no one else can have the server hold it in memory.
+    fn body_limit(&self, request: &Request, most: usize) -> usize {
+        let sends =
+            |token| matches!(self.access.bearer(token), Ok(Bearer::Known(known)) if known.grant.is_some() && self.access.may_edit(&known.device));
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", paths::EDITS) if request.bearer().is_some_and(sends) => EditsRequest::LONGEST,
+            _ => most,
+        }
     }
 
     fn common_headers(&self) -> &'static str {
@@ -666,6 +700,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     };
     helper.status.security_code(flock_protocol::security_code(&identity.fingerprint));
     let remote_key = config.remote.as_ref().map(|_| crate::remote::secret_key(&config.data));
+    let edits = Arc::new(Edits::new(&helper.id, helper.library.clone(), access.clone(), helper.clock()));
     let api = Arc::new(Api {
         fingerprint: identity.fingerprint.clone(),
         remote_key: remote_key.as_ref().and_then(|key| key.as_ref().ok().cloned()),
@@ -676,6 +711,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         thumbnails,
         previews: helper.previews.clone(),
         access: access.clone(),
+        edits: edits.clone(),
         keys: keys.clone(),
         pairing: PairingKeys::new(helper.clock()),
         status: helper.status.clone(),
@@ -772,6 +808,13 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
             Ok(Some(what)) => log(what),
             Ok(None) => {}
             Err(e) => problem(format!("connection key: {e}")),
+        }
+        if !first {
+            match edits.retire() {
+                Ok(0) => {}
+                Ok(_) => log("withdrew what removed devices still asked for"),
+                Err(e) => problem(format!("removed devices' changes: {e}")),
+            }
         }
     };
     tick(true);

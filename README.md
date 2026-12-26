@@ -52,16 +52,17 @@ pass, whose time is unchanged. With the Inbox anywhere else (a NAS folder, the M
 disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status page says what's watched
 ([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
 
-Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), read-only, and the
+Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), to read, and the
 library's own photos and `.photoflock` too when the library is a folder on this machine's disks.
 
 The library's `.photoflock` is either a folder mounted at `/library/.photoflock` (a library that lives on the same
 machine), or a folder in Dropbox the helper reads and writes through Dropbox's API, with no local copy at all ("With
 Dropbox", below). Either way, everything the helper changes in `.photoflock` goes through one gate that allows only its
 own files: `devices/<helper-id>.json`, `facts/<helper-id>/`, `helpers/<helper-id>/` and `index/<id>.base/` (an
-Archive's, the library's, or another folder's).
+Archive's, the library's, or another folder's); and `edits/<device-id>.json`, the list of changes made on a phone, which
+it files for that phone ("Changes made on a phone", below).
 
-It never writes the photos, a Mac's `index/<id>/`, or any other device's files. The output is byte-compatible with the
+It never writes the photos, a Mac's `index/<id>/`, or any other device's files but those lists. The output is byte-compatible with the
 PhotoFlock app's Swift writers ("Conformance fixtures", below).
 
 See [docs/overview.md](docs/overview.md) for why the helper exists and how its pieces fit.
@@ -350,7 +351,7 @@ previews ("Previews", above).
 
 `GET /` is the page, `GET /api/status` the same as JSON, `GET /healthz` the health check. Those, and the page's own
 script and style, are all it serves: no request names a file, so none can read one. Its only actions manage the devices
-connected to the helper (below): allow a new one or one that wants to connect again, remove one, and replace the connection key now; and,
+connected to the helper (below): allow a new one or one that wants to connect again, remove one, stop or take changes made on a phone, and replace the connection key now; and,
 with the library in Dropbox, the connection to Dropbox (connect, choose the library's folder, disconnect). Anyone who
 can reach the page sees the status (paths, counts and device names, never a photo, and not whose Dropbox it is); the
 actions need a browser the owner signed in, and are refused from any other page.
@@ -386,7 +387,7 @@ port on the LAN.
 
 ## Connecting the apps
 
-The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), read-only: the Archive, and the
+The helper serves its folders to the PhotoFlock apps on its HTTPS API (port 8788), to read: the Archive, and the
 library's own photos with its `.photoflock` when this machine has them (the library's folder, or a library in
 Dropbox's mirror: only the photos paired with Dropbox's listing, and the mirror's copy of `.photoflock`, which can trail
 Dropbox by the mirror's sync), so a device that can't reach the library's storage reads it all here. For each: listings, grid thumbnails, previews, RAW previews and originals (with ranges). The protocol is the `flock-protocol` crate; its golden files
@@ -410,6 +411,10 @@ are in `conformance/protocol/`. [docs/connecting-apps.md](docs/connecting-apps.m
   device's code; those connected before 0.16 stay allowed, and the list asks to be looked over. Whoever can write the
   helper's own files can allow a device through `/data/allow-devices/`. The log's sign-in code always opens the status
   page, so the owner can't be shut out.
+- **Changes made on a phone.** An allowed phone can send the favorites, ratings, turns and marks for the Trash made on it. The helper puts them in
+  the library as a list of that phone's own and changes no photo: the Macs carry them out. The status page has a button for each phone to stop
+  taking its changes, and removing a phone withdraws those still waiting.
+  [docs/connecting-apps.md](docs/connecting-apps.md#changes-made-on-a-device) says how.
 - **The key is replaced daily** (`PHOTOFLOCK_KEY_ROTATION`). Apps already connected keep their tokens, so a
   replacement only matters for an app connecting for the first time. Its copy of `connect.json` can lag the helper's
   by however long sync takes, so the key before stays accepted for an hour (`PHOTOFLOCK_KEY_GRACE`), and an app whose

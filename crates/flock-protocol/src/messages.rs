@@ -432,6 +432,8 @@ pub enum ErrorCode {
     /// This device works on the home network, but someone must allow it before it's used away from home or manages the
     /// server. Written as `bad-request` with a `reason`, so an app made before it shows the message.
     NotApproved,
+    /// Changes from this device are switched off on the server (`Info.edits`). Written as `NotApproved` is.
+    EditsOff,
     /// The request itself was wrong.
     BadRequest,
     /// No such file, or none the helper serves.
@@ -441,7 +443,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 10] = [
+    pub const ALL: [ErrorCode; 11] = [
         ErrorCode::StaleKey,
         ErrorCode::Nonce,
         ErrorCode::Proof,
@@ -449,6 +451,7 @@ impl ErrorCode {
         ErrorCode::Revoked,
         ErrorCode::Token,
         ErrorCode::NotApproved,
+        ErrorCode::EditsOff,
         ErrorCode::BadRequest,
         ErrorCode::NotFound,
         ErrorCode::Busy,
@@ -463,6 +466,7 @@ impl ErrorCode {
             ErrorCode::Revoked => "revoked",
             ErrorCode::Token => "token",
             ErrorCode::NotApproved => "not-approved",
+            ErrorCode::EditsOff => "edits-off",
             ErrorCode::BadRequest => "bad-request",
             ErrorCode::NotFound => "not-found",
             ErrorCode::Busy => "busy",
@@ -476,9 +480,13 @@ impl ErrorCode {
     /// The HTTP status the helper answers it with.
     pub fn status(self) -> u16 {
         match self {
-            ErrorCode::StaleKey | ErrorCode::Nonce | ErrorCode::Proof | ErrorCode::AutoConnectOff | ErrorCode::Revoked | ErrorCode::NotApproved => {
-                403
-            }
+            ErrorCode::StaleKey
+            | ErrorCode::Nonce
+            | ErrorCode::Proof
+            | ErrorCode::AutoConnectOff
+            | ErrorCode::Revoked
+            | ErrorCode::NotApproved
+            | ErrorCode::EditsOff => 403,
             ErrorCode::Token => 401,
             ErrorCode::BadRequest => 400,
             ErrorCode::NotFound => 404,
@@ -500,7 +508,7 @@ impl ApiError {
     pub fn to_json(&self) -> Json {
         // An app that doesn't know the newer code still reads the error, and shows its message.
         let (error, reason) = match self.code {
-            ErrorCode::NotApproved => (ErrorCode::BadRequest, Some(self.code.as_str())),
+            ErrorCode::NotApproved | ErrorCode::EditsOff => (ErrorCode::BadRequest, Some(self.code.as_str())),
             code => (code, None),
         };
         ObjectBuilder::new().set("error", error.as_str()).set("message", self.message.as_str()).maybe("reason", reason).build()
@@ -579,6 +587,9 @@ pub struct Info {
     /// For an allowed device: devices connected before the server asked, which it allowed itself, haven't been looked
     /// over yet (`DeviceList.review`).
     pub review: bool,
+    /// Whether this device may send the changes made on it (`POST /v1/edits`): it's allowed, and they aren't switched off
+    /// for it. None from a server that takes none.
+    pub edits: Option<bool>,
 }
 
 /// How far the helper is through reading a served folder (`Info.reading`).
@@ -610,6 +621,7 @@ impl Info {
         ObjectBuilder::new()
             .maybe("approved", self.approved)
             .set("device", self.device.as_str())
+            .maybe("edits", self.edits)
             .set("folders", Json::Array(self.folders.iter().map(ServedFolder::to_json).collect()))
             .set("helper", self.helper.as_str())
             .maybe("indexedAt", self.indexed_at)
@@ -637,6 +649,7 @@ impl Info {
             approved: json.get("approved").and_then(Json::as_bool),
             waiting: json.get("waiting").and_then(Json::as_i64).unwrap_or(0),
             review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
+            edits: json.get("edits").and_then(Json::as_bool),
         })
     }
 
@@ -725,6 +738,8 @@ pub struct DeviceEntry {
     pub again: bool,
     /// Another that's waiting says it's the same device (`replaces` is set too): one of them may be passing for it.
     pub contested: bool,
+    /// Allowed: whether it may make changes (`DeviceEdits`). None from a server that takes none.
+    pub edits: Option<bool>,
 }
 
 impl DeviceEntry {
@@ -733,6 +748,7 @@ impl DeviceEntry {
             .maybe("again", self.again.then_some(true))
             .maybe("by", self.by.as_deref())
             .maybe("contested", self.contested.then_some(true))
+            .maybe("edits", self.edits)
             .maybe("how", self.how.map(AllowedHow::as_str))
             .set("id", self.id.as_str())
             .set("joinedAt", self.joined_at)
@@ -761,6 +777,7 @@ impl DeviceEntry {
             replaces: flag("replaces"),
             again: flag("again"),
             contested: flag("contested"),
+            edits: json.get("edits").and_then(Json::as_bool),
         }))
     }
 }
@@ -811,6 +828,99 @@ impl DeviceAction {
     }
     pub fn decode(bytes: &[u8]) -> Result<DeviceAction> {
         Ok(DeviceAction { id: string(&parse(bytes)?, "id")? })
+    }
+}
+
+/// The body of `POST /v1/devices/edits`: whether an allowed device (`DeviceEntry.id`) may make changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEdits {
+    pub id: String,
+    pub edits: bool,
+}
+
+impl DeviceEdits {
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new().set("edits", self.edits).set("id", self.id.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DeviceEdits> {
+        let json = parse(bytes)?;
+        Ok(DeviceEdits { id: string(&json, "id")?, edits: json.get("edits").and_then(Json::as_bool).ok_or_else(|| missing("edits"))? })
+    }
+}
+
+/// `POST /v1/edits`: every change made on the device that still counts, in place of the list it sent before. The server
+/// files it as `edits/<device-id>.json` (`docs/format/phone-edits.md`) and leaves what becomes of it to the Macs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditsRequest {
+    /// The revision of the list this one was made from: what the last answer said, 0 before any.
+    pub base: i64,
+    /// The changes, as the file has them.
+    pub changes: Json,
+    /// The library they're for, by its ID.
+    pub library: String,
+}
+
+impl EditsRequest {
+    /// The longest body the server reads.
+    pub const LONGEST: usize = flock_format::phone_edits::LONGEST_FILE;
+
+    pub fn to_json(&self) -> Json {
+        ObjectBuilder::new()
+            .set("base", self.base)
+            .set("changes", self.changes.clone())
+            .set("library", self.library.as_str())
+            .set("version", flock_format::phone_edits::VERSION)
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<EditsRequest> {
+        let json = parse(bytes)?;
+        if int(&json, "version")? != flock_format::phone_edits::VERSION {
+            return Err(ProtocolError("a version of the list this server doesn't know: update the server".into()));
+        }
+        Ok(EditsRequest {
+            base: int(&json, "base")?,
+            library: string(&json, "library")?,
+            changes: json.get("changes").cloned().ok_or_else(|| missing("changes"))?,
+        })
+    }
+}
+
+/// The answer to `EditsRequest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditsFiled {
+    /// Whether the list was filed. If not, `base` wasn't the revision there is: send the list again, as it is by now, from
+    /// `revision`.
+    pub filed: bool,
+    pub revision: i64,
+    /// The `changedAt` of each change filed with another than it was sent with, by its ID: the device takes it for its own.
+    pub dates: std::collections::BTreeMap<String, String>,
+}
+
+impl EditsFiled {
+    /// `sent` and `written` are the same changes, in the same order (`written` empty when nothing was filed).
+    pub fn new(filed: bool, revision: i64, sent: &Json, written: &[Json]) -> EditsFiled {
+        let sent = sent.as_array().map(Vec::as_slice).unwrap_or_default();
+        let date = |change: &Json| optional_string(change, "changedAt");
+        let dates = sent.iter().zip(written).filter(|(sent, written)| date(sent) != date(written));
+        let dates = dates.filter_map(|(_, written)| Some((optional_string(written, "id")?, date(written)?))).collect();
+        EditsFiled { filed, revision, dates }
+    }
+    pub fn to_json(&self) -> Json {
+        let dates: std::collections::BTreeMap<String, Json> = self.dates.iter().map(|(id, date)| (id.clone(), date.as_str().into())).collect();
+        ObjectBuilder::new()
+            .maybe("dates", (!dates.is_empty()).then_some(Json::Object(dates)))
+            .set("filed", self.filed)
+            .set("revision", self.revision)
+            .build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<EditsFiled> {
+        let json = parse(bytes)?;
+        let dates = json.get("dates").and_then(Json::as_object);
+        Ok(EditsFiled {
+            filed: json.get("filed").and_then(Json::as_bool).ok_or_else(|| missing("filed"))?,
+            revision: int(&json, "revision")?,
+            dates: dates.into_iter().flatten().filter_map(|(id, date)| Some((id.clone(), date.as_str()?.to_string()))).collect(),
+        })
     }
 }
 

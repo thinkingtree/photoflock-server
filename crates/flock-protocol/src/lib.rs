@@ -120,7 +120,11 @@ pub mod paths {
     pub const DEVICES_ALLOW: &str = "/v1/devices/allow";
     pub const DEVICES_REMOVE: &str = "/v1/devices/remove";
     pub const DEVICES_REVIEWED: &str = "/v1/devices/reviewed";
+    /// Whether a device may make changes (`DeviceEdits`).
+    pub const DEVICES_EDITS: &str = "/v1/devices/edits";
     pub const INFO: &str = "/v1/info";
+    /// The device's own list of the changes made on it (`EditsRequest`).
+    pub const EDITS: &str = "/v1/edits";
     /// `POST /v1/thumbnails`: grid thumbnails by content (`ThumbnailsRequest`), whichever folder holds the photo.
     pub const THUMBNAILS: &str = "/v1/thumbnails";
     /// `POST /v1/previews`: previews by content (`PreviewsRequest`), whichever folder holds the photo.

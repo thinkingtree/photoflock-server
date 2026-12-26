@@ -336,7 +336,8 @@ fn store_error(error: ClientError) -> StoreError {
             | ErrorCode::AutoConnectOff
             | ErrorCode::Revoked
             | ErrorCode::Token
-            | ErrorCode::NotApproved => StoreError::Unauthorized(error.to_string()),
+            | ErrorCode::NotApproved
+            | ErrorCode::EditsOff => StoreError::Unauthorized(error.to_string()),
             ErrorCode::Busy => StoreError::Unavailable(error.to_string()),
             ErrorCode::BadRequest | ErrorCode::NotFound => StoreError::Refused(error.to_string()),
         },

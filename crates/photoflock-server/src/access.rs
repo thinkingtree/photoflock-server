@@ -21,7 +21,7 @@ use flock_store::Clock;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// How long a nonce may be used for.
@@ -132,6 +132,8 @@ pub struct Access {
     allow_folder: PathBuf,
     /// An allowed device's token was used (the fact `used`): see `enrol`'s first device.
     used: AtomicBool,
+    /// Counts the devices removed while this runs (`removals`).
+    removals: AtomicU64,
 }
 
 /// Characters that show nothing or reorder what's around them: two names that look the same could differ by them.
@@ -199,7 +201,7 @@ impl Access {
              CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY) WITHOUT ROWID;",
         )?;
         let change = db.transaction()?;
-        for column in ["kind", "how", "by_name", "grant_id", "granted_sha256", "previous_sha256"] {
+        for column in ["kind", "how", "by_name", "grant_id", "granted_sha256", "previous_sha256", "edits"] {
             let known: bool = change.query_row("SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1", params![column], |r| r.get(0))?;
             if !known {
                 change.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} TEXT"))?;
@@ -219,7 +221,14 @@ impl Access {
         let used = change.query_row("SELECT EXISTS(SELECT 1 FROM facts WHERE name='used')", [], |r| r.get(0))?;
         change.commit()?;
         let allow_folder = path.parent().unwrap_or(Path::new("")).join(ALLOW_FOLDER);
-        Ok(Access { db: Mutex::new(db), nonces: Mutex::new((0, HashMap::new())), clock, allow_folder, used: AtomicBool::new(used) })
+        Ok(Access {
+            db: Mutex::new(db),
+            nonces: Mutex::new((0, HashMap::new())),
+            clock,
+            allow_folder,
+            used: AtomicBool::new(used),
+            removals: AtomicU64::new(0),
+        })
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -381,8 +390,8 @@ impl Access {
             change.execute("DELETE FROM asking WHERE device=?1", params![request.device]).map_err(busy)?;
             change
                 .execute(
-                    "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256)
-                     VALUES(?1,?2,?3,?4,?9,?5,NULL,?6,?7,?8,?4)",
+                    "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,edits)
+                     VALUES(?1,?2,?3,?4,?9,?5,NULL,?6,?7,?8,?4,(SELECT edits FROM devices WHERE device=?1))",
                     params![request.device, name, kind, hash, now, how.as_str(), by, fresh, retry.unwrap_or(now)],
                 )
                 .map_err(busy)?;
@@ -475,6 +484,31 @@ impl Access {
         Ok(Bearer::Known(known))
     }
 
+    /// Whether changes made on an allowed device are taken (`edits.rs`): yes, unless someone switched them off for it.
+    pub fn may_edit(&self, device: &str) -> bool {
+        self.db()
+            .query_row("SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL AND edits IS NOT 'off'", params![device], |_| Ok(()))
+            .is_ok()
+    }
+
+    /// Switches changes from an allowed device on or off; false when there's none with that ID. Off stays off when the device
+    /// enrols again, or is removed and allowed again.
+    pub fn set_edits(&self, device: &str, edits: bool) -> rusqlite::Result<bool> {
+        let set =
+            self.db().execute("UPDATE devices SET edits=iif(?2, NULL, 'off') WHERE device=?1 AND revoked_at IS NULL", params![device, edits])?;
+        Ok(set > 0)
+    }
+
+    /// Whether someone removed the device with this ID, and it hasn't been allowed since. Not one this server never knew.
+    pub fn is_removed(&self, device: &str) -> rusqlite::Result<bool> {
+        self.db().query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NOT NULL)", params![device], |r| r.get(0))
+    }
+
+    /// Changes whenever a device is removed.
+    pub fn removals(&self) -> u64 {
+        self.removals.load(Ordering::SeqCst)
+    }
+
     /// Whether an allowing (`Known.grant`) still stands.
     pub fn holds(&self, grant: &str) -> bool {
         self.db().query_row("SELECT 1 FROM devices WHERE grant_id=?1 AND revoked_at IS NULL", params![grant], |_| Ok(())).is_ok()
@@ -529,6 +563,7 @@ impl Access {
         }
         keep_removed(&change)?;
         change.commit()?;
+        self.removals.fetch_add(1, Ordering::SeqCst);
         Ok(removed > 0)
     }
 
@@ -559,10 +594,10 @@ impl Access {
                  SELECT id, name, kind, since, seen_at, 'waiting', NULL, NULL,
                         EXISTS(SELECT 1 FROM devices d WHERE d.device=pending.device AND d.revoked_at IS NULL)
                             OR EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), again,
-                        EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), 0 AS place
+                        EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), NULL, 0 AS place
                  FROM pending
                  UNION ALL
-                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, 1 FROM devices WHERE revoked_at IS NULL
+                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, edits IS NOT 'off', 1 FROM devices WHERE revoked_at IS NULL
                  ORDER BY place, 4 DESC, 1"
             ))?;
             let rows = statement.query_map([], |r| {
@@ -579,6 +614,7 @@ impl Access {
                     replaces: r.get(8)?,
                     again: r.get(9)?,
                     contested: r.get(10)?,
+                    edits: r.get(11)?,
                 })
             })?;
             rows.collect()
@@ -615,9 +651,10 @@ fn to_look_over(db: &Connection, device: &str) -> bool {
 fn allow(db: &mut Connection, id: &str, how: AllowedHow, by: Option<&str>, now: i64) -> rusqlite::Result<bool> {
     let change = db.transaction()?;
     let allowed = change.execute(
-        &format!("INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256)
-         SELECT device, name, kind, token_sha256, enrolled_at, ?4, NULL, ?2, ?3, lower(hex(randomblob(16))), token_sha256, previous_sha256
-         FROM {PENDING} WHERE id=?1"),
+        &format!("INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256,edits)
+         SELECT device, name, kind, token_sha256, enrolled_at, ?4, NULL, ?2, ?3, lower(hex(randomblob(16))), token_sha256, previous_sha256,
+                (SELECT edits FROM devices was WHERE was.device=pending.device)
+         FROM {PENDING} pending WHERE id=?1"),
         params![id, how.as_str(), by, now],
     )?;
     if allowed > 0 {

@@ -218,16 +218,22 @@ function renderConnect(s) {
     if (d.state === "waiting") tr.children[3].className = "wait";
     const td = document.createElement("td");
     if (c.canManage && d.id) {
-      const button = (title, question, path) => {
+      const button = (title, question, path, more = {}) => {
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = title;
         button.setAttribute("aria-label", `${title}: ${d.name}`);
-        button.addEventListener("click", () => { if (confirm(question)) act(path, { device: d.id }); });
+        button.addEventListener("click", () => { if (confirm(question)) act(path, { device: d.id, ...more }); });
         td.append(button, " ");
       };
       if (d.state === "waiting") {
         button("Allow", `Allow ${d.name}? It will be able to see your photos at home and away, change this server's settings and allow other devices.${warning(d)}`, "/api/devices/allow");
+      }
+      if (d.edits !== undefined && PHONES.includes(d.kind)) {
+        button(d.edits ? "Stop changes" : "Allow changes", d.edits
+          ? `Stop taking changes from ${d.name}? Favorites, ratings, rotations and photos marked for the Trash on it no longer reach your Macs. What it already sent stays.`
+          : `Take changes from ${d.name}? Favorites and ratings made on it show on your Macs, and rotations and photos marked for the Trash wait there for you to apply.`,
+          "/api/devices/edits", { edits: !d.edits });
       }
       const others = " Anyone the library is still shared with can connect another device at home, which then waits here.";
       button("Remove", d.state === "waiting"
@@ -239,6 +245,7 @@ function renderConnect(s) {
   }));
 }
 
+const PHONES = ["iphone", "ipad", "android"];
 const KINDS = { mac: "Mac", iphone: "iPhone", ipad: "iPad", windows: "Windows PC", android: "Android" };
 
 // Where a device stands. Its name and kind are its own words, so another with the same name is said.
@@ -249,7 +256,7 @@ function standing(d) {
     first: "the first device to connect", before: "connected before this server asked", paired: d.by ? `paired by ${d.by}` : "paired",
     device: d.by ? `allowed by ${d.by}` : "allowed on another device", page: "allowed on this page", machine: "allowed on this machine",
   }[d.how];
-  return `allowed${how ? ` (${how})` : ""}`;
+  return `allowed${how ? ` (${how})` : ""}${d.edits === false ? ", but can't make changes" : ""}`;
 }
 function warning(d) {
   if (d.contested) return " Two are asking as the same device, so one may not be yours. If you're not sure which is, remove both, and pair that device with a new code.";

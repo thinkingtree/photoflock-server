@@ -379,6 +379,11 @@ fn devices_are_managed_only_from_a_signed_in_browser_on_the_page() {
     assert_eq!(post(&managed, "/api/devices/remove", &[("Host", "evil.example"), auth, json_type], body).code, 421);
     assert_eq!(post(&managed, "/api/devices/remove", &[host, auth, json_type], r#"{"device":"nobody"}"#).code, 404);
     assert_eq!(access.list(None).devices[0].state, flock_protocol::DeviceState::Allowed);
+    let off = r#"{"device":"phone-1","edits":false}"#;
+    assert_eq!(post(&managed, "/api/devices/edits", &[host, json_type], off).code, 401);
+    assert_eq!(post(&managed, "/api/devices/edits", &[host, auth, json_type], r#"{"device":"phone-1"}"#).code, 400);
+    assert_eq!(post(&managed, "/api/devices/edits", &[host, auth, json_type], off).code, 200);
+    assert_eq!(access.list(None).devices[0].edits, Some(false));
     let done = post(&managed, "/api/devices/remove", &[host, auth, json_type, ("Origin", "http://192.168.1.10:8787")], body);
     assert_eq!(done.code, 200);
     assert!(access.list(None).devices.is_empty());

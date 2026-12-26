@@ -31,6 +31,8 @@ inside it. Paths below are relative to `.photoflock/`.
   activity/<yyyy-mm>/<device>-<uuid>.json  hints of what a Mac changed                 envelope, kind activity
   batches/<device-id>.json          a Mac's sorting batch claims                       envelope, kind batches
   helpers/<helper-id>/connect.json  a helper's enrolment key                           envelope, kind helper-connect
+  edits/<device-id>.json            the changes made on one phone                     envelope, kind photoEdits
+  edit-outcomes/<device-id>.json    what one Mac did with phones' changes              envelope, kind photoEditOutcomes
   facts/<device-id>/                one device's published facts (manifested)
     manifest.json
     NNNNNN.pack                     scan result packs (SQLite)
@@ -63,6 +65,8 @@ lowercase hex digits of the SHA-256 of the file's own bytes. Each is described o
 | `orders/`, `*.print/`, `snapshots/`, `project-covers/`, `designs/` | Macs | Macs |
 | `activity/`, `batches/`, `lease.json` | Macs | Macs |
 | `helpers/<id>/` | that helper only | Macs, phones |
+| `edits/<id>.json` | a helper, for that phone only | Macs, phones |
+| `edit-outcomes/<id>.json` | that Mac only | Macs, phones |
 | `facts/<id>/` | that device only | Macs |
 | `index/settings-lease.json` | Macs, one at a time | Macs |
 | `index/<id>/` | one Mac at a time, under its lease | phones |
@@ -105,7 +109,7 @@ There are four kinds of file, each with its own rules:
 
 When the Mac app reads settings it lists `.photoflock` and its direct subfolders only (one level down), reads only
 regular `*.json` files, skips hidden names and symbolic links, and never lists these folders as settings: `trash`,
-`snapshots`, `orders`, `project-covers`, `batches`, `card-covers` (retired, no longer written), `facts`, `index`,
+`snapshots`, `orders`, `project-covers`, `batches`, `edits`, `edit-outcomes`, `card-covers` (retired, no longer written), `facts`, `index`,
 `helpers`, and any folder whose name ends in `.print`. `activity/` and `lease.json` are not settings either.
 
 A file's kind comes from its path: `library.json`, `collection.json` and `templates.json` at the top level, and the

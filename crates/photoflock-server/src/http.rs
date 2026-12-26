@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 /// The longest request head read.
 pub const HEAD_LIMIT: usize = 8 * 1024;
 
+/// How long a body longer than `Limits.body` has to arrive (`Handler::body_limit`).
+pub const LONG_BODY: Duration = Duration::from_secs(90);
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Connections served at once.
@@ -160,6 +163,11 @@ fn reason(code: u16) -> &'static str {
 /// What answers requests.
 pub trait Handler: Send + Sync + 'static {
     fn handle(&self, request: &Request) -> Response;
+    /// The longest body to read for a request, by its head: `most` for nearly all. Past `Limits.body`, the body gets
+    /// `LONG_BODY` to arrive, so only for a request whose head says who sent it.
+    fn body_limit(&self, _request: &Request, most: usize) -> usize {
+        most
+    }
     /// Headers every answer carries.
     fn common_headers(&self) -> &'static str {
         ""
@@ -252,7 +260,7 @@ enum Head {
 }
 
 /// Reads a request: waiting for it to start until `wait`, then its head and body within the head deadline.
-fn read_head<S: Connection>(reader: &mut BufReader<S>, limits: &Limits, wait: Duration) -> io::Result<Head> {
+fn read_head<S: Connection>(reader: &mut BufReader<S>, handler: &dyn Handler, limits: &Limits, wait: Duration) -> io::Result<Head> {
     let deadline = reader.get_ref().deadline().clone();
     deadline.set(Some(Instant::now() + wait));
     match reader.fill_buf() {
@@ -309,7 +317,10 @@ fn read_head<S: Connection>(reader: &mut BufReader<S>, limits: &Limits, wait: Du
         },
     };
     if length > limits.body {
-        return Ok(Head::Bad(413));
+        if length > handler.body_limit(&request, limits.body) {
+            return Ok(Head::Bad(413));
+        }
+        deadline.set(Some(Instant::now() + LONG_BODY));
     }
     if length > 0 {
         if expects_continue {
@@ -361,7 +372,7 @@ pub fn serve_connection<S: Connection>(stream: S, handler: &dyn Handler, limits:
     let mut reader = BufReader::with_capacity(16 * 1024, stream);
     let mut wait = limits.head_deadline;
     loop {
-        match read_head(&mut reader, limits, wait)? {
+        match read_head(&mut reader, handler, limits, wait)? {
             Head::Closed => return Ok(()),
             Head::Bad(code) => {
                 let response = Response::text(code, "bad request\n");

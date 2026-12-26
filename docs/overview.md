@@ -56,8 +56,10 @@ and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
   which keeps its own access to the share for anything that changes photos.
 - **Only its own files in `.photoflock`.** Every write goes through one gate (`ScopedStore` in `flock-store`, allowed
   paths in `library::writable`) that refuses anything but the helper's device file, `facts/<helper-id>/`,
-  `helpers/<helper-id>/` and base layers `index/<id>.base/`. It wraps a mounted folder and Dropbox alike, beneath
+  `helpers/<helper-id>/`, base layers `index/<id>.base/` and phones' lists of changes `edits/<device-id>.json`. It wraps a mounted folder and Dropbox alike, beneath
   every writer, so no code path can reach past it.
+- **It files changes, and makes none.** An allowed device can have its own list of changes put in the library
+  ([connecting-apps.md](connecting-apps.md#changes-made-on-a-device)). What a change asks for is a Mac's to judge and carry out.
 - **Never a Mac's index.** A Mac writes `index/<id>/`; the helper writes `index/<id>.base/` beside it. The helper
   can't produce people, scans, captions or events, so taking over a Mac's index would either drop them from the phone
   or require merging another writer's rows. Separate files mean there's no lease to contend for between a Mac and a

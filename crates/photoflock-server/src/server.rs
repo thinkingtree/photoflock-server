@@ -249,7 +249,7 @@ impl Server {
         }
     }
 
-    /// `POST /api/devices/allow`, `/remove` (`{"device"}`, its `DeviceEntry.id`), `/reviewed`; `/api/key/rotate`.
+    /// `POST /api/devices/allow`, `/remove` (`{"device"}`, its `DeviceEntry.id`), `/edits` (`{"device", "edits"}`), `/reviewed`; `/api/key/rotate`.
     fn act(&self, request: &Request) -> Response {
         if let Some(refusal) = self.refuse(request) {
             return refusal;
@@ -259,11 +259,15 @@ impl Server {
         let done = match (request.path.as_str(), device) {
             ("/api/devices/allow", Some(device)) => access.allow(&device, AllowedHow::Page, None).map_err(|e| e.to_string()),
             ("/api/devices/remove", Some(device)) => access.remove(&device).map_err(|e| e.to_string()),
+            ("/api/devices/edits", Some(device)) => match Json::parse(&request.body).ok().and_then(|j| j.get("edits").and_then(Json::as_bool)) {
+                Some(edits) => access.set_edits(&device, edits).map_err(|e| e.to_string()),
+                None => return Response::text(400, "on or off?\n"),
+            },
             ("/api/devices/reviewed", _) => {
                 access.reviewed(self.session(request).and_then(|s| s.grant).as_deref()).map(|_| true).map_err(|e| e.to_string())
             }
             ("/api/key/rotate", _) => keys.rotate_now().map(|_| true),
-            ("/api/devices/allow" | "/api/devices/remove", None) => return Response::text(400, "which device?\n"),
+            ("/api/devices/allow" | "/api/devices/remove" | "/api/devices/edits", None) => return Response::text(400, "which device?\n"),
             _ => return Response::text(404, "not found\n"),
         };
         match done {

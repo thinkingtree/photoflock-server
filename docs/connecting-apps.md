@@ -1,8 +1,9 @@
 # Connecting the apps
 
-The helper serves its folders to the PhotoFlock apps on an HTTPS API (port 8788 by default), read-only: listings,
+The helper serves its folders to the PhotoFlock apps on an HTTPS API (port 8788 by default), to read: listings,
 grid thumbnails, previews, RAW previews and originals, with byte ranges, and a library's `.photoflock` when it serves
-the library. The same API is served over iroh for apps away from
+the library. The one thing an app can have written is the list of changes made on its own device
+([below](#changes-made-on-a-device)). The same API is served over iroh for apps away from
 home ([remote-access.md](remote-access.md)). This note covers how an app finds the helper, how it proves it may use
 it, and what each app takes from it. Settings are in the README's "Connecting the apps".
 
@@ -127,6 +128,7 @@ device the home network: it reads there at once, and **waits** to be allowed for
 |---|---|---|
 | Read at home (listings, thumbnails, previews, originals) | yes | yes |
 | Anything over remote access, or from a public address | no | yes |
+| Send the changes made on it, at home or away | no | yes, unless switched off for it |
 | Open the status page signed in, make pairing codes, list, allow or remove devices | no | yes, at home |
 
 A waiting device is answered `403` with `{"error":"bad-request","reason":"not-approved","message":…}`. The reason is
@@ -187,6 +189,44 @@ forward that makes devices away from home look like local ones gives them what l
 
 **An app made before this** connects and reads at home as before, and shows the message when it's refused. It doesn't
 send its token when it enrols again to change its name, so a renamed one waits until it's allowed again.
+
+## Changes made on a device
+
+A phone can mark favorites and ratings, turn photos and mark them for the Trash. The helper carries none of it out: it files
+the device's list of changes in the library, as `edits/<device-id>.json`, and the Macs read it there, make the changes and
+say what became of them in `edit-outcomes/`. [Changes made on phones](format/phone-edits.md) specifies both files and who
+does what with them. So the photos stay read-only to the helper, and nothing depends on a queue only it could read.
+
+`POST /v1/edits`, with the device's token, at home or away:
+
+| Key | Meaning |
+|---|---|
+| `version` | 1, the list's `version` in the file. Another is refused. |
+| `library` | The ID of the library the changes are for (`library.json`'s). When the helper writes to another, the answer is `not-found`. |
+| `base` | The `revision` of the list this one was made from: the last answer's, or 0. |
+| `changes` | The whole list, as the file has it: at most 5,000 changes and 4 MiB. |
+
+The answer is `{"filed": true, "revision": 13}`, with `dates` when a change was filed with another `changedAt` than it was sent
+with (its clock was ahead): the new ones by the change's `id`, which the device takes for its own.
+
+- **`"filed": false`** means `base` isn't the revision there is, given as `revision`. The device sends its list again, as it is by now, from
+  that one. A request delayed on its way is told the same, and so never brings back a change withdrawn since. The same list sent
+  twice is filed once, and answered as filed both times.
+- **What the helper checks** is form: IDs, dates, plain paths, the values each kind can have, one change of a kind for a photo. A list
+  with anything wrong is refused whole (`bad-request`, with what and where). It doesn't look whether the photo exists. A kind of
+  change it doesn't know is filed as it is.
+- **Under whose name.** The file is the one of the device the token belongs to, with the name the helper knows it by. Nothing in the request names a
+  device, so one can't write another's list.
+- **Who may.** A device that's allowed. `Info.edits` says whether this one may; it's absent from a helper that takes no changes. A body
+  longer than the 64 KB of other requests is read only from such a device.
+- **Switched off for one device**, on the status page or by an allowed device at home (`POST /v1/devices/edits` with `{"id", "edits"}`,
+  answered with the list, where `edits` says it for each allowed device). It's then answered `403` with `{"error":"bad-request","reason":"edits-off",…}`, and
+  still reads. What it sent before stays in the library, for a Mac to carry out or take out. Off stays off when the device enrols
+  again, or is removed and allowed again.
+- **Removing a device** withdraws what it still asked for: within a minute the helper empties its list, and deletes it 30 days later, so Macs
+  that were away see it withdrawn. Only lists this helper filed.
+
+A device that uses more than one helper sends its list to the one with the library.
 
 ## Pairing a device that can't read the library
 
@@ -276,4 +316,3 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
 - The apps' ranged reads sending `If-Range` (the server honours it, and `flock-client` sends it), so a file changed
   between two ranges isn't stitched together.
 - Previews of Camera Uploads and other folders read only through the cloud.
-- Writing through the API: a device that reads the library through a helper can't change it yet.

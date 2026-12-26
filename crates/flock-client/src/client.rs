@@ -5,8 +5,8 @@ use crate::transport::{Exchanged, Request, Transport};
 use crate::{ClientError, Result};
 use flock_protocol::http1::{Answer, ExchangeError};
 use flock_protocol::messages::{
-    decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EnrolRequest, Enrolled, ErrorCode, Hello, Info, ListingEntry,
-    ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ThumbnailsRequest,
+    decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EditsFiled, EditsRequest, EnrolRequest, Enrolled, ErrorCode, Hello,
+    Info, ListingEntry, ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ThumbnailsRequest,
 };
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{frame, match_protocols, Folder, ProtocolMatch, PROTOCOLS};
@@ -323,6 +323,12 @@ impl Client {
                 Ok(Original { data: answer.body[start..end].to_vec(), total })
             }
         }
+    }
+
+    /// Has the server file this device's list of changes in place of the one before (`Info.edits` says whether it may).
+    /// Look at `filed` in the answer: when it's false, send the list again from the `revision` it has.
+    pub fn file_edits(&self, edits: &EditsRequest) -> Result<EditsFiled> {
+        decode(EditsFiled::decode(&self.authorized(Request::new("POST", paths::EDITS).json(&edits.to_json()))?.body))
     }
 
     /// A one-time key for another device to enrol with, asked for on the home network only.
