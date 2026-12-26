@@ -1,4 +1,5 @@
-//! The setup instructions name this version, so bumping it without them fails here.
+//! The setup instructions name this version, so bumping it without them fails here. They then name an image that can't be
+//! pulled until it's published: tag the version and publish its image right after a bump is merged.
 
 use photoflock_server::VERSION;
 
