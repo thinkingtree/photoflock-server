@@ -100,6 +100,7 @@ impl Client {
     }
 
     /// Enrols with the one-time key in a pairing code another device showed; from anywhere.
+    /// Only with the helper the code names first: each of its `others` has a client of its own to pair.
     pub fn pair(&self, code: &PairingCode) -> Result<String> {
         let _enrolling = lock(&self.enrolling);
         self.enrol_with(&code.connect_key())

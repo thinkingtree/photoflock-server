@@ -1048,27 +1048,57 @@ pub struct PairingCode {
     pub name: String,
     pub connection: Connection,
     pub key: PairingKey,
+    /// The owner's other helpers, each with a key of its own: for a library and an Archive served by different ones. A
+    /// device enrols with this helper first and then with each of these. None of them names others, and a reader that
+    /// doesn't know the field pairs with this helper alone. Only the first `PAIRING_CODE_OTHERS` are written or read.
+    pub others: Vec<PairingCode>,
 }
+
+/// The most `PairingCode::others` in a code: with remote access each helper takes about 750 characters, and a QR code that a
+/// phone reads easily holds about 2,300 (2,331 at error correction M).
+pub const PAIRING_CODE_OTHERS: usize = 1;
 
 /// The start of a pairing code's text.
 pub const PAIRING_CODE_PREFIX: &str = "photoflock-pair:";
 
 impl PairingCode {
     pub fn to_json(&self) -> Json {
+        let mut code = self.own_json();
+        if !self.others.is_empty() {
+            code = code.set("others", Json::Array(self.others.iter().take(PAIRING_CODE_OTHERS).map(|other| other.own_json().build()).collect()));
+        }
+        code.build()
+    }
+
+    /// Without `others`.
+    fn own_json(&self) -> ObjectBuilder {
         ObjectBuilder::new()
             .set("connection", self.connection.to_json())
             .set("helper", self.helper.as_str())
             .set("key", self.key.to_json())
             .set("name", self.name.as_str())
-            .build()
     }
 
     pub fn from_json(json: &Json) -> Result<PairingCode> {
+        let mut code = PairingCode::own_from_json(json)?;
+        // One this build can't read, or that names a helper already named, is left out: the rest still pair.
+        for other in json.get("others").and_then(Json::as_array).into_iter().flatten().filter_map(|other| PairingCode::own_from_json(other).ok()) {
+            if code.others.len() < PAIRING_CODE_OTHERS && other.helper != code.helper && code.others.iter().all(|known| known.helper != other.helper)
+            {
+                code.others.push(other);
+            }
+        }
+        Ok(code)
+    }
+
+    /// Without `others`.
+    fn own_from_json(json: &Json) -> Result<PairingCode> {
         Ok(PairingCode {
             helper: string(json, "helper")?,
             name: string(json, "name")?,
             connection: Connection::from_json(json.get("connection").ok_or_else(|| missing("connection"))?)?,
             key: PairingKey::from_json(json.get("key").ok_or_else(|| missing("key"))?)?,
+            others: Vec::new(),
         })
     }
 
