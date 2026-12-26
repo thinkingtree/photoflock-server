@@ -873,15 +873,20 @@ impl EditsRequest {
             .build()
     }
     pub fn decode(bytes: &[u8]) -> Result<EditsRequest> {
-        let json = parse(bytes)?;
+        let mut json = parse(bytes)?;
         if int(&json, "version")? != flock_format::phone_edits::VERSION {
             return Err(ProtocolError("a version of the list this server doesn't know: update the server".into()));
         }
-        Ok(EditsRequest {
-            base: int(&json, "base")?,
-            library: string(&json, "library")?,
-            changes: json.get("changes").cloned().ok_or_else(|| missing("changes"))?,
-        })
+        // Moved, not copied: it can be long. One with too many goes no further.
+        let changes = match &mut json {
+            Json::Object(object) => object.remove("changes"),
+            _ => None,
+        };
+        let changes = changes.ok_or_else(|| missing("changes"))?;
+        if changes.as_array().is_some_and(|changes| changes.len() > flock_format::phone_edits::MOST_CHANGES) {
+            return Err(ProtocolError(format!("more than {} changes", flock_format::phone_edits::MOST_CHANGES)));
+        }
+        Ok(EditsRequest { base: int(&json, "base")?, library: string(&json, "library")?, changes })
     }
 }
 

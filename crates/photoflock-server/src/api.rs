@@ -33,8 +33,14 @@ const RAW_PREVIEWS_AT_ONCE: usize = 2;
 /// `/v1/previews` answered at once: each holds up to `PreviewsRequest::MAX` previews in memory.
 const PREVIEW_BATCHES_AT_ONCE: usize = 4;
 
-pub const LIMITS: http::Limits =
-    http::Limits { connections: 32, head_deadline: Duration::from_secs(10), idle: Duration::from_secs(60), body: 64 * 1024, keep_alive: true };
+pub const LIMITS: http::Limits = http::Limits {
+    connections: 32,
+    head_deadline: Duration::from_secs(10),
+    idle: Duration::from_secs(60),
+    body: 64 * 1024,
+    long_body: Duration::from_secs(90),
+    keep_alive: true,
+};
 
 /// A folder the API serves: where it is, and its catalog, which lists what may be served from it.
 pub struct Served {
@@ -352,10 +358,9 @@ impl Api {
 
     /// The device's own list of changes, filed under the ID its token belongs to, whatever the request says.
     fn file_edits(&self, known: &Known, request: &Request) -> Response {
-        match EditsRequest::decode(&request.body).map(|edits| self.edits.file(known, &edits)) {
-            Err(e) => error(ErrorCode::BadRequest, &e.to_string()),
-            Ok(Err(e)) => api_error(e),
-            Ok(Ok(filed)) => Response::json(200, &filed.to_json()),
+        match self.edits.file(known, &request.body) {
+            Err(e) => api_error(e),
+            Ok(filed) => Response::json(200, &filed.to_json()),
         }
     }
 
@@ -530,6 +535,35 @@ impl Api {
 }
 
 impl Api {
+    /// The device a request's token belongs to, or the answer to one that has none here, or may not ask from where it is.
+    fn caller(&self, request: &Request) -> Result<Known, Response> {
+        let bearer = match request.bearer().map_or(Ok(Bearer::Unknown), |token| self.access.bearer(token)) {
+            Err(e) => return Err(error(ErrorCode::Busy, &format!("access list: {e}"))),
+            Ok(bearer) => bearer,
+        };
+        let known = match bearer {
+            Bearer::Known(known) => known,
+            Bearer::Removed => {
+                return Err(error(
+                    ErrorCode::Revoked,
+                    "this device's access was removed: allow it again on a device that's allowed, or on the server's status page",
+                ))
+            }
+            Bearer::Unknown => {
+                return Err(error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer"))
+            }
+        };
+        // Away from home, only an allowed device: before anything else is answered, and never counted as one of the
+        // devices remote access keeps places for.
+        if known.grant.is_none() && !request.peer.is_some_and(is_local) {
+            return Err(error(
+                ErrorCode::NotApproved,
+                "this device works at home, but isn't allowed away from home yet: allow it on a device that is, or on the server's status page",
+            ));
+        }
+        Ok(known)
+    }
+
     /// Answers a request, calling `device` as soon as it has shown it came from an enrolled device: a token the helper
     /// knows (before the work it asked for, however long that takes), or an enrolment that just made one. Remote access
     /// (`remote.rs`) tells strangers from devices by it, so it's decided by the same token check that guards the
@@ -573,30 +607,10 @@ impl Api {
         if !route {
             return error(ErrorCode::NotFound, "no such route");
         }
-        let bearer = match request.bearer().map_or(Ok(Bearer::Unknown), |token| self.access.bearer(token)) {
-            Err(e) => return error(ErrorCode::Busy, &format!("access list: {e}")),
-            Ok(bearer) => bearer,
+        let known = match self.caller(request) {
+            Ok(known) => known,
+            Err(refusal) => return refusal,
         };
-        let known = match bearer {
-            Bearer::Known(known) => known,
-            Bearer::Removed => {
-                return error(
-                    ErrorCode::Revoked,
-                    "this device's access was removed: allow it again on a device that's allowed, or on the server's status page",
-                )
-            }
-            Bearer::Unknown => {
-                return error(ErrorCode::Token, "enrol first, or again: this token isn't one the helper knows").with("WWW-Authenticate", "Bearer")
-            }
-        };
-        // Away from home, only an allowed device: before anything else is answered, and never counted as one of the
-        // devices remote access keeps places for.
-        if known.grant.is_none() && !request.peer.is_some_and(is_local) {
-            return error(
-                ErrorCode::NotApproved,
-                "this device works at home, but isn't allowed away from home yet: allow it on a device that is, or on the server's status page",
-            );
-        }
         device();
         if let Some((folder, route)) = folder_route {
             let Some(served) = self.served(folder) else {
@@ -632,13 +646,12 @@ impl Handler for Api {
 
     /// Only a list of changes is longer than the rest, and only from a device that may send one: checked before any of it
     /// is read, so no one else can have the server hold it in memory.
-    fn body_limit(&self, request: &Request, most: usize) -> usize {
-        let sends =
-            |token| matches!(self.access.bearer(token), Ok(Bearer::Known(known)) if known.grant.is_some() && self.access.may_edit(&known.device));
-        match (request.method.as_str(), request.path.as_str()) {
-            ("POST", paths::EDITS) if request.bearer().is_some_and(sends) => EditsRequest::LONGEST,
-            _ => most,
+    fn body_limit(&self, request: &Request, most: usize) -> Result<usize, Response> {
+        if (request.method.as_str(), request.path.as_str()) != ("POST", paths::EDITS) {
+            return Ok(most);
         }
+        self.edits.permits(&self.caller(request)?).map_err(api_error)?;
+        Ok(EditsRequest::LONGEST)
     }
 
     fn common_headers(&self) -> &'static str {
@@ -788,6 +801,8 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let recorded = std::sync::atomic::AtomicU64::new(0);
     // `first`: the tick made as the helper starts, before the status page is up, which asks nothing of Dropbox (the
     // pass that follows, and the next tick, find the library).
+    // What last kept removed devices' changes from being withdrawn: said once, not every minute.
+    let kept = Mutex::new(None);
     let tick = move |first: bool| {
         if let (Some(link), false) = (&link, first) {
             link.retry();
@@ -810,10 +825,14 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
             Err(e) => problem(format!("connection key: {e}")),
         }
         if !first {
-            match edits.retire() {
-                Ok(0) => {}
-                Ok(_) => log("withdrew what removed devices still asked for"),
-                Err(e) => problem(format!("removed devices' changes: {e}")),
+            let retired = edits.retire();
+            if retired.as_ref().is_ok_and(|changed| *changed > 0) {
+                log("withdrew what removed devices still asked for");
+            }
+            let failed = retired.err();
+            let before = std::mem::replace(&mut *crate::db::lock(&kept), failed.clone());
+            if let Some(e) = failed.as_ref().filter(|_| failed != before) {
+                problem(format!("removed devices' changes: {e}"));
             }
         }
     };

@@ -31,8 +31,14 @@ const PAGE: &str = include_str!("page/index.html");
 const SCRIPT: &str = include_str!("page/app.js");
 const STYLE: &str = include_str!("page/app.css");
 
-const LIMITS: http::Limits =
-    http::Limits { connections: 16, head_deadline: Duration::from_secs(10), idle: Duration::from_secs(10), body: 4 * 1024, keep_alive: false };
+const LIMITS: http::Limits = http::Limits {
+    connections: 16,
+    head_deadline: Duration::from_secs(10),
+    idle: Duration::from_secs(10),
+    body: 4 * 1024,
+    long_body: Duration::from_secs(10),
+    keep_alive: false,
+};
 
 pub struct Server {
     pub status: Arc<Status>,

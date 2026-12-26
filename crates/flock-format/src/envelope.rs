@@ -73,6 +73,11 @@ impl Envelope {
         text.into_bytes()
     }
 
+    /// Whether a newer version wrote it than one that knows its kind's value up to `version`: never to be written over.
+    pub fn is_newer_than(&self, version: i64) -> bool {
+        self.format > CURRENT_FORMAT || self.value.get("version").and_then(Json::as_f64).is_some_and(|v| v > version as f64)
+    }
+
     pub fn decode(data: &[u8]) -> Result<Envelope, FormatError> {
         Self::from_json(&Json::parse(data).map_err(|_| FormatError::Malformed("envelope JSON"))?)
     }

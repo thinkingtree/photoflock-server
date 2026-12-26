@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 /// The longest request head read.
 pub const HEAD_LIMIT: usize = 8 * 1024;
 
-/// How long a body longer than `Limits.body` has to arrive (`Handler::body_limit`).
-pub const LONG_BODY: Duration = Duration::from_secs(90);
+/// How much is taken in, and thrown away, of a body already refused.
+const REFUSED_BODY: usize = 8 << 20;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -28,6 +28,8 @@ pub struct Limits {
     pub idle: Duration,
     /// The largest request body read.
     pub body: usize,
+    /// How long a body longer than that has to arrive, where the handler lets one be (`Handler::body_limit`).
+    pub long_body: Duration,
     pub keep_alive: bool,
 }
 
@@ -163,10 +165,11 @@ fn reason(code: u16) -> &'static str {
 /// What answers requests.
 pub trait Handler: Send + Sync + 'static {
     fn handle(&self, request: &Request) -> Response;
-    /// The longest body to read for a request, by its head: `most` for nearly all. Past `Limits.body`, the body gets
-    /// `LONG_BODY` to arrive, so only for a request whose head says who sent it.
-    fn body_limit(&self, _request: &Request, most: usize) -> usize {
-        most
+    /// The longest body to read for a request with one longer than `most` (`Limits.body`), by its head: `most` for nearly
+    /// all. A longer one gets `Limits.long_body` to arrive, so only for a request whose head says who sent it. Or the answer to give
+    /// with none of it read.
+    fn body_limit(&self, _request: &Request, most: usize) -> Result<usize, Response> {
+        Ok(most)
     }
     /// Headers every answer carries.
     fn common_headers(&self) -> &'static str {
@@ -257,6 +260,8 @@ enum Head {
     /// The client closed the connection, or sat idle too long, between requests.
     Closed,
     Bad(u16),
+    /// Answered by its head alone, with a body this long still to come.
+    Refused(Response, usize),
 }
 
 /// Reads a request: waiting for it to start until `wait`, then its head and body within the head deadline.
@@ -317,10 +322,12 @@ fn read_head<S: Connection>(reader: &mut BufReader<S>, handler: &dyn Handler, li
         },
     };
     if length > limits.body {
-        if length > handler.body_limit(&request, limits.body) {
-            return Ok(Head::Bad(413));
+        match handler.body_limit(&request, limits.body) {
+            Ok(most) if length > most => return Ok(Head::Bad(413)),
+            Ok(_) => {}
+            Err(response) => return Ok(Head::Refused(response, if expects_continue { 0 } else { length })),
         }
-        deadline.set(Some(Instant::now() + LONG_BODY));
+        deadline.set(Some(Instant::now() + limits.long_body));
     }
     if length > 0 {
         if expects_continue {
@@ -377,6 +384,12 @@ pub fn serve_connection<S: Connection>(stream: S, handler: &dyn Handler, limits:
             Head::Bad(code) => {
                 let response = Response::text(code, "bad request\n");
                 return write_response(reader.get_mut(), response, false, false, handler.common_headers());
+            }
+            Head::Refused(response, coming) => {
+                write_response(reader.get_mut(), response, false, false, handler.common_headers())?;
+                // Thrown away as it comes, until the head's deadline: closed on, a client still sending might never read why.
+                let _ = io::copy(&mut reader.take(coming.min(REFUSED_BODY) as u64), &mut io::sink());
+                return Ok(());
             }
             Head::Request(request, keep_alive) => {
                 let response = handler.handle(&request);
@@ -595,10 +608,23 @@ mod tests {
         fn handle(&self, _: &Request) -> Response {
             Response::text(200, "hi\n")
         }
+        fn body_limit(&self, request: &Request, most: usize) -> Result<usize, Response> {
+            match request.path.as_str() {
+                "/long" => Ok(4096),
+                "/refused" => Err(Response::text(403, "not you\n")),
+                _ => Ok(most),
+            }
+        }
     }
 
-    const QUICK: Limits =
-        Limits { connections: 8, head_deadline: Duration::from_millis(300), idle: Duration::from_millis(600), body: 1024, keep_alive: true };
+    const QUICK: Limits = Limits {
+        connections: 8,
+        head_deadline: Duration::from_millis(300),
+        idle: Duration::from_millis(600),
+        body: 1024,
+        long_body: Duration::from_millis(600),
+        keep_alive: true,
+    };
 
     fn serve() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -633,6 +659,28 @@ mod tests {
         // Nothing at all: the first request gets the head deadline, not the idle time.
         let silent = held(address, b"", Duration::ZERO);
         assert!(silent < Duration::from_millis(550), "{silent:?}");
+    }
+
+    #[test]
+    fn a_long_body_is_the_handlers_to_allow_and_has_a_deadline_of_its_own() {
+        let address = serve();
+        let ask = |path: &str, length: usize, sent: usize| {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let started = Instant::now();
+            socket.write_all(format!("POST {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n").as_bytes()).unwrap();
+            let _ = socket.write_all(&vec![b'x'; sent]);
+            let mut answer = Vec::new();
+            let _ = socket.read_to_end(&mut answer);
+            (String::from_utf8_lossy(&answer).split(' ').nth(1).unwrap_or("").to_string(), started.elapsed())
+        };
+        assert_eq!(ask("/long", 4096, 4096).0, "200");
+        assert_eq!(ask("/", 4096, 0).0, "413");
+        assert_eq!(ask("/long", 4097, 0).0, "413");
+        // Told why, though it sends all of its body first.
+        assert_eq!(ask("/refused", 4 << 20, 4 << 20).0, "403");
+        let (answer, held) = ask("/long", 4096, 100);
+        assert!(answer.is_empty() && held > Duration::from_millis(450) && held < Duration::from_secs(3), "{answer} {held:?}");
     }
 
     #[test]

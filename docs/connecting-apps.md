@@ -218,12 +218,13 @@ with (its clock was ahead): the new ones by the change's `id`, which the device 
 - **Under whose name.** The file is the one of the device the token belongs to, with the name the helper knows it by. Nothing in the request names a
   device, so one can't write another's list.
 - **Who may.** A device that's allowed. `Info.edits` says whether this one may; it's absent from a helper that takes no changes. A body
-  longer than the 64 KB of other requests is read only from such a device.
+  longer than the 64 KB of other requests is read only from such a device; any other gets its answer without it.
+- **One at a time.** While a device's list is being filed, another request with one is answered `busy`: send it a little later.
 - **Switched off for one device**, on the status page or by an allowed device at home (`POST /v1/devices/edits` with `{"id", "edits"}`,
   answered with the list, where `edits` says it for each allowed device). It's then answered `403` with `{"error":"bad-request","reason":"edits-off",…}`, and
   still reads. What it sent before stays in the library, for a Mac to carry out or take out. Off stays off when the device enrols
   again, or is removed and allowed again.
-- **Removing a device** withdraws what it still asked for: within a minute the helper empties its list, and deletes it 30 days later, so Macs
+- **Removing a device** withdraws what it still asked for: within a minute or so (as soon as no list is on its way) the helper empties its list, and deletes it 30 days later, so Macs
   that were away see it withdrawn. Only lists this helper filed.
 
 A device that uses more than one helper sends its list to the one with the library.

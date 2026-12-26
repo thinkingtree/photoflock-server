@@ -45,7 +45,7 @@ hyphens). One phone's whole list, replaced each time. A PhotoFlock server writes
         "root": "library"
       }
     ],
-    "name": "Sam's iPhone",
+    "name": "Kitchen phone",
     "version": 1
   }
 }

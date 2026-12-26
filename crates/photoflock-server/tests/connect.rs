@@ -1815,14 +1815,14 @@ fn only_a_device_that_may_send_changes_has_a_long_body_read() {
     let long = edits(0, (0..MOST).map(|n| rating(n, 3)).collect()).to_json();
     assert!(long.to_compact().len() > 512 * 1024);
     assert_eq!(client.post(paths::EDITS, Some(&mac.token), &long).code, 200);
-    // Refused by its head. The connection may close on what's still being sent.
-    let refused = |target: &str, token: Option<&str>| {
-        let sent = client.send("POST", target, token, &[], long.to_compact().as_bytes());
-        assert!(sent.as_ref().map_or(true, |answer| answer.code == 413), "{target}: {:?}", sent.map(|a| a.code));
-    };
-    refused(paths::EDITS, None);
-    refused(paths::EDITS, Some(&phone.token));
-    refused(paths::THUMBNAILS, Some(&mac.token));
+    // Refused by its head, with the reason a short one gets.
+    assert_eq!(code(&client.post(paths::EDITS, None, &long)), ErrorCode::Token);
+    assert_eq!(code(&client.post(paths::EDITS, Some(&phone.token), &long)), ErrorCode::NotApproved);
+    client.post(paths::DEVICES_EDITS, Some(&mac.token), &DeviceEdits { id: MAC.into(), edits: false }.to_json());
+    assert_eq!(code(&client.post(paths::EDITS, Some(&mac.token), &long)), ErrorCode::EditsOff);
+    // No other request has a long one. The connection may close on what's still being sent.
+    let sent = client.send("POST", paths::THUMBNAILS, Some(&mac.token), &[], long.to_compact().as_bytes());
+    assert!(sent.as_ref().map_or(true, |answer| answer.code == 413), "{:?}", sent.map(|a| a.code));
     assert!(helper.store.data(&format!("edits/{DEVICE}.json")).unwrap().is_none());
 }
 

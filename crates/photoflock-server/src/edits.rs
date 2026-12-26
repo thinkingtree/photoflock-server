@@ -9,9 +9,11 @@ use flock_format::json::Json;
 use flock_format::phone_edits::{self, checked_changes, edits_envelope, edits_path, EDITS_FOLDER, LONGEST_FILE};
 use flock_protocol::{ApiError, EditsFiled, EditsRequest, ErrorCode};
 use flock_store::{Clock, Store, StoreError};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError};
 
+/// The newest `version` of `library.json`'s value this reads.
+const LIBRARY_VERSION: i64 = 1;
 /// How long a removed device's emptied list stays, for Macs that were away to see it withdrawn.
 const EMPTIED_KEPT: i64 = 30 * 24 * 60 * 60;
 /// How often the lists are looked over for ones to delete, with no device removed meanwhile.
@@ -22,11 +24,27 @@ pub struct Edits {
     library: Arc<Library>,
     access: Arc<Access>,
     clock: Clock,
-    /// Held while a list is read and written, so two requests, or one and its device's removal, never cross.
-    writing: Mutex<()>,
+    /// Read while a device's list is filed, written while removed devices' are withdrawn: a removal is seen by one or the
+    /// other.
+    withdrawing: RwLock<()>,
+    /// The devices whose lists are being filed: one request at a time for each.
+    filing: Mutex<HashSet<String>>,
+    /// Held while a list is parsed, which takes many times its length: one at a time.
+    parsing: Mutex<()>,
     /// What `retire` last went through: the devices removed, and the library, then; and when.
-    retired: Mutex<Option<(u64, u64)>>,
-    retired_at: AtomicI64,
+    retired: Mutex<Option<(u64, u64, i64)>>,
+}
+
+/// A device's turn to file, given back when dropped.
+struct Turn<'a> {
+    edits: &'a Edits,
+    device: String,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        crate::db::lock(&self.edits.filing).remove(&self.device);
+    }
 }
 
 /// What's at a device's path.
@@ -43,7 +61,33 @@ fn unavailable(e: StoreError) -> ApiError {
 
 impl Edits {
     pub fn new(helper: &str, library: Arc<Library>, access: Arc<Access>, clock: Clock) -> Edits {
-        Edits { helper: helper.into(), library, access, clock, writing: Mutex::new(()), retired: Mutex::new(None), retired_at: AtomicI64::new(0) }
+        Edits {
+            helper: helper.into(),
+            library,
+            access,
+            clock,
+            withdrawing: RwLock::default(),
+            filing: Mutex::default(),
+            parsing: Mutex::default(),
+            retired: Mutex::default(),
+        }
+    }
+
+    /// Whether a device may have its changes filed, as it stands now.
+    pub fn permits(&self, known: &Known) -> Result<(), ApiError> {
+        if !known.grant.as_deref().is_some_and(|grant| self.access.holds(grant)) {
+            return Err(ApiError::new(ErrorCode::NotApproved, "this device isn't allowed to make changes: allow it first"));
+        }
+        if !self.access.may_edit(&known.device) {
+            return Err(ApiError::new(ErrorCode::EditsOff, "changes from this device are switched off on the server"));
+        }
+        Ok(())
+    }
+
+    /// Nil while another request files a list for the device, or for one whose ID differs in letter case alone.
+    fn turn(&self, device: &str) -> Option<Turn<'_>> {
+        let device = device.to_ascii_lowercase();
+        crate::db::lock(&self.filing).insert(device.clone()).then(|| Turn { edits: self, device })
     }
 
     fn filed(store: &dyn Store, device: &str) -> flock_store::Result<Filed> {
@@ -54,29 +98,29 @@ impl Edits {
     /// Files a device's whole list in place of the one before. Only when it was made knowing that one (`base`, its
     /// revision): a request that was delayed, or sent twice, then never brings back what was withdrawn since. Otherwise
     /// it's answered with the revision there is, for the device to send its list again.
-    pub fn file(&self, known: &Known, request: &EditsRequest) -> Result<EditsFiled, ApiError> {
+    pub fn file(&self, known: &Known, body: &[u8]) -> Result<EditsFiled, ApiError> {
         let refused = |message: &str| ApiError::new(ErrorCode::BadRequest, message);
+        let request = {
+            let _parsing = crate::db::lock(&self.parsing);
+            EditsRequest::decode(body).map_err(|e| refused(&e.to_string()))?
+        };
         let store = self.library.pinned().ok_or_else(|| ApiError::new(ErrorCode::Busy, "the library isn't connected"))?;
         let store = store.as_ref();
-        let _writing = crate::db::lock(&self.writing);
-        // As it stands now: it may have been removed, or switched off, while this waited.
-        match &known.grant {
-            Some(grant) if self.access.holds(grant) => {}
-            _ => return Err(ApiError::new(ErrorCode::NotApproved, "this device isn't allowed to make changes: allow it first")),
-        }
-        if !self.access.may_edit(&known.device) {
-            return Err(ApiError::new(ErrorCode::EditsOff, "changes from this device are switched off on the server"));
-        }
+        let _turn = self.turn(&known.device).ok_or_else(|| ApiError::new(ErrorCode::Busy, "a list from this device is being filed already"))?;
+        let _filing = self.withdrawing.read().unwrap_or_else(PoisonError::into_inner);
+        self.permits(known)?;
         let library = flock_store::devices::library_file(store).map_err(unavailable)?;
         let library = library.ok_or_else(|| ApiError::new(ErrorCode::Busy, "the library has no library.json"))?;
-        if phone_edits::is_newer(&library) {
+        if library.is_newer_than(LIBRARY_VERSION) {
             return Err(refused("a newer PhotoFlock wrote this library: update the server"));
         }
         if flock_format::library::library_id(&library) != Some(request.library.as_str()) {
             return Err(ApiError::new(ErrorCode::NotFound, "the server writes to another library than the one these changes are for"));
         }
         let filed = match Self::filed(store, &known.device).map_err(unavailable)? {
-            Filed::List(list) if phone_edits::is_newer(&list) => return Err(refused("a newer server wrote this device's list: update this one")),
+            Filed::List(list) if list.is_newer_than(phone_edits::VERSION) => {
+                return Err(refused("a newer server wrote this device's list: update this one"))
+            }
             Filed::List(list) if list.id == known.device => Some(list),
             // A disk that ignores letter case opened another device's list.
             Filed::List(list) if list.id.eq_ignore_ascii_case(&known.device) => {
@@ -115,41 +159,51 @@ impl Edits {
 
     /// Withdraws what removed devices still ask for: their lists are emptied, and deleted a month later. Only lists this
     /// server wrote, of devices someone removed on it. Does nothing when no device was removed since the last time, but
-    /// for once a day; one that fails is tried again at the next call. Returns how many lists it changed.
+    /// for once a day; one that fails keeps no other from it, and is tried again at the next call. So is all of it while a
+    /// list is being filed, which this doesn't wait for. Returns how many lists it changed.
     pub fn retire(&self) -> Result<usize, String> {
         let now = (self.clock)();
-        let at = (self.access.removals(), self.library.generation());
-        let done = *crate::db::lock(&self.retired) == Some(at) && now - self.retired_at.load(Ordering::SeqCst) < LOOKED_OVER;
+        let (removals, library) = (self.access.removals(), self.library.generation());
+        let done = crate::db::lock(&self.retired).is_some_and(|(r, l, at)| (r, l) == (removals, library) && now - at < LOOKED_OVER);
         let Some(store) = self.library.pinned().filter(|_| !done) else { return Ok(0) };
-        let store = store.as_ref();
-        let mut changed = 0;
+        let _withdrawing = match self.withdrawing.try_write() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(0),
+        };
+        let (mut changed, mut failed) = (0, None);
         for name in store.names(EDITS_FOLDER).map_err(|e| e.to_string())? {
-            let Some(device) = name.strip_suffix(".json").filter(|id| phone_edits::is_edits_device(id)) else { continue };
-            if !self.access.is_removed(device).map_err(|e| e.to_string())? {
-                continue;
+            match name.strip_suffix(".json").filter(|id| phone_edits::is_edits_device(id)).map(|device| self.withdraw(store.as_ref(), device, now)) {
+                Some(Ok(true)) => changed += 1,
+                Some(Err(e)) => failed = failed.or(Some(format!("{name}: {e}"))),
+                Some(Ok(false)) | None => {}
             }
-            let _writing = crate::db::lock(&self.writing);
-            // Allowed again while this waited.
-            if !self.access.is_removed(device).map_err(|e| e.to_string())? {
-                continue;
-            }
-            let Filed::List(list) = Self::filed(store, device).map_err(|e| e.to_string())? else { continue };
-            if list.id != device || list.modified_by != self.helper || phone_edits::is_newer(&list) {
-                continue;
-            }
-            if list.value.get("changes").and_then(Json::as_array).is_none_or(|changes| !changes.is_empty()) {
-                let name = list.value.get("name").and_then(Json::as_str).unwrap_or("");
-                let emptied = edits_envelope(device, name, Vec::new(), Some(&list), now, &self.helper);
-                store.write(&edits_path(device), &emptied.encode()).map_err(|e| e.to_string())?;
-            } else if now - list.modified_at >= EMPTIED_KEPT {
-                store.remove(&edits_path(device)).map_err(|e| e.to_string())?;
-            } else {
-                continue;
-            }
-            changed += 1;
         }
-        self.retired_at.store(now, Ordering::SeqCst);
-        *crate::db::lock(&self.retired) = Some(at);
+        if let Some(failed) = failed {
+            return Err(failed);
+        }
+        *crate::db::lock(&self.retired) = Some((removals, library, now));
         Ok(changed)
+    }
+
+    /// Takes a removed device's list one step further, if there's one to take.
+    fn withdraw(&self, store: &dyn Store, device: &str, now: i64) -> Result<bool, String> {
+        if !self.access.is_removed(device).map_err(|e| e.to_string())? {
+            return Ok(false);
+        }
+        let Filed::List(list) = Self::filed(store, device).map_err(|e| e.to_string())? else { return Ok(false) };
+        if list.id != device || list.modified_by != self.helper || list.is_newer_than(phone_edits::VERSION) {
+            return Ok(false);
+        }
+        if list.value.get("changes").and_then(Json::as_array).is_none_or(|changes| !changes.is_empty()) {
+            let name = list.value.get("name").and_then(Json::as_str).unwrap_or("");
+            let emptied = edits_envelope(device, name, Vec::new(), Some(&list), now, &self.helper);
+            store.write(&edits_path(device), &emptied.encode()).map_err(|e| e.to_string())?;
+        } else if now - list.modified_at >= EMPTIED_KEPT {
+            store.remove(&edits_path(device)).map_err(|e| e.to_string())?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 }

@@ -203,7 +203,7 @@ impl Handler for Vouching {
     fn handle(&self, request: &http::Request) -> http::Response {
         self.api.answer(request, &|| self.vouched.store(true, std::sync::atomic::Ordering::SeqCst))
     }
-    fn body_limit(&self, request: &http::Request, most: usize) -> usize {
+    fn body_limit(&self, request: &http::Request, most: usize) -> Result<usize, http::Response> {
         self.api.body_limit(request, most)
     }
     fn common_headers(&self) -> &'static str {

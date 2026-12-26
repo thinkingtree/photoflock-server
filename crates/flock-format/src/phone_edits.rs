@@ -1,7 +1,7 @@
 //! `edits/<device-id>.json`: the changes made on one phone, for the Macs to carry out (`docs/format/phone-edits.md`).
 //! Here is the form of the list a device sends, and the file it's filed as. What a change asks for is the Macs' to judge.
 
-use crate::envelope::{Envelope, CURRENT_FORMAT};
+use crate::envelope::Envelope;
 use crate::json::{Json, ObjectBuilder};
 use crate::time::{iso8601, parse_iso8601};
 use std::collections::{BTreeMap, HashSet};
@@ -114,11 +114,6 @@ pub fn edits_envelope(device: &str, name: &str, changes: Vec<Json>, filed: Optio
     let name: String = name.chars().take(80).collect();
     let value = ObjectBuilder::new().set("changes", Json::Array(changes)).set("name", name).set("version", VERSION).build();
     Envelope::new(EDITS_KIND, device, filed.map_or(0, |f| f.revision) + 1, now, by, value)
-}
-
-/// Whether a newer version wrote it than this one reads, by its envelope or its value: never to be written over.
-pub fn is_newer(envelope: &Envelope) -> bool {
-    envelope.format > CURRENT_FORMAT || envelope.value.get("version").and_then(Json::as_f64).is_some_and(|v| v > VERSION as f64)
 }
 
 #[cfg(test)]

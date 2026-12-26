@@ -229,7 +229,7 @@ function renderConnect(s) {
       if (d.state === "waiting") {
         button("Allow", `Allow ${d.name}? It will be able to see your photos at home and away, change this server's settings and allow other devices.${warning(d)}`, "/api/devices/allow");
       }
-      if (d.edits !== undefined && PHONES.includes(d.kind)) {
+      if (d.edits !== undefined && !COMPUTERS.includes(d.kind)) {
         button(d.edits ? "Stop changes" : "Allow changes", d.edits
           ? `Stop taking changes from ${d.name}? Favorites, ratings, rotations and photos marked for the Trash on it no longer reach your Macs. What it already sent stays.`
           : `Take changes from ${d.name}? Favorites and ratings made on it show on your Macs, and rotations and photos marked for the Trash wait there for you to apply.`,
@@ -245,7 +245,8 @@ function renderConnect(s) {
   }));
 }
 
-const PHONES = ["iphone", "ipad", "android"];
+// They send no changes this way. One of no known kind may.
+const COMPUTERS = ["mac", "windows"];
 const KINDS = { mac: "Mac", iphone: "iPhone", ipad: "iPad", windows: "Windows PC", android: "Android" };
 
 // Where a device stands. Its name and kind are its own words, so another with the same name is said.

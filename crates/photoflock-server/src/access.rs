@@ -15,6 +15,7 @@
 
 use crate::http::Peer;
 use flock_format::hashes::sha256_hex;
+use flock_format::phone_edits::is_edits_device;
 use flock_protocol::hmac::{bound_enrol_proof, enrol_proof, same};
 use flock_protocol::{AllowedHow, ApiError, DeviceEntry, DeviceList, DeviceState, EnrolRequest, ErrorCode, DEVICE_KINDS};
 use flock_store::Clock;
@@ -172,10 +173,6 @@ fn kind_of(request: &EnrolRequest) -> Option<&'static str> {
 }
 
 /// Device IDs are what the apps make: UUIDs, or hex.
-fn valid_device(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
 impl Access {
     /// Opens the list. One from before devices were allowed one by one keeps every device it has as allowed
     /// (`AllowedHow::Before`). `devices` holds the allowed and the IDs refused (`revoked_at`), as that version knew it;
@@ -201,7 +198,7 @@ impl Access {
              CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY) WITHOUT ROWID;",
         )?;
         let change = db.transaction()?;
-        for column in ["kind", "how", "by_name", "grant_id", "granted_sha256", "previous_sha256", "edits"] {
+        for column in ["kind", "how", "by_name", "grant_id", "granted_sha256", "previous_sha256"] {
             let known: bool = change.query_row("SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name=?1", params![column], |r| r.get(0))?;
             if !known {
                 change.execute_batch(&format!("ALTER TABLE devices ADD COLUMN {column} TEXT"))?;
@@ -285,7 +282,7 @@ impl Access {
         current: Option<&str>,
         secret: impl Fn(&str) -> Option<([u8; 32], Source)>,
     ) -> Result<Admitted, ApiError> {
-        if !valid_device(&request.device) {
+        if !is_edits_device(&request.device) {
             return Err(ApiError::new(ErrorCode::BadRequest, "not a device ID"));
         }
         // The nonce is used up whatever follows, so a proof can't be tried twice against it.
@@ -390,8 +387,8 @@ impl Access {
             change.execute("DELETE FROM asking WHERE device=?1", params![request.device]).map_err(busy)?;
             change
                 .execute(
-                    "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,edits)
-                     VALUES(?1,?2,?3,?4,?9,?5,NULL,?6,?7,?8,?4,(SELECT edits FROM devices WHERE device=?1))",
+                    "INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256)
+                     VALUES(?1,?2,?3,?4,?9,?5,NULL,?6,?7,?8,?4)",
                     params![request.device, name, kind, hash, now, how.as_str(), by, fresh, retry.unwrap_or(now)],
                 )
                 .map_err(busy)?;
@@ -486,17 +483,28 @@ impl Access {
 
     /// Whether changes made on an allowed device are taken (`edits.rs`): yes, unless someone switched them off for it.
     pub fn may_edit(&self, device: &str) -> bool {
-        self.db()
-            .query_row("SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL AND edits IS NOT 'off'", params![device], |_| Ok(()))
-            .is_ok()
+        let allowed =
+            "SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM facts WHERE name='edits-off:' || ?1)";
+        self.db().query_row(allowed, params![device], |_| Ok(())).is_ok()
     }
 
-    /// Switches changes from an allowed device on or off; false when there's none with that ID. Off stays off when the device
-    /// enrols again, or is removed and allowed again.
+    /// Switches changes from an allowed device on or off; false when there's none with that ID. Off is kept apart from its row,
+    /// so it stays off when the device enrols again, or is removed and allowed again, by an older server too.
     pub fn set_edits(&self, device: &str, edits: bool) -> rusqlite::Result<bool> {
-        let set =
-            self.db().execute("UPDATE devices SET edits=iif(?2, NULL, 'off') WHERE device=?1 AND revoked_at IS NULL", params![device, edits])?;
-        Ok(set > 0)
+        let mut db = self.db();
+        let change = db.transaction()?;
+        let allowed =
+            change.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE device=?1 AND revoked_at IS NULL)", params![device], |r| r.get(0))?;
+        if allowed {
+            let set = if edits {
+                "DELETE FROM facts WHERE name='edits-off:' || ?1"
+            } else {
+                "INSERT OR IGNORE INTO facts(name) VALUES('edits-off:' || ?1)"
+            };
+            change.execute(set, params![device])?;
+        }
+        change.commit()?;
+        Ok(allowed)
     }
 
     /// Whether someone removed the device with this ID, and it hasn't been allowed since. Not one this server never knew.
@@ -597,7 +605,7 @@ impl Access {
                         EXISTS(SELECT 1 FROM pending other WHERE other.device=pending.device AND other.id<>pending.id), NULL, 0 AS place
                  FROM pending
                  UNION ALL
-                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, edits IS NOT 'off', 1 FROM devices WHERE revoked_at IS NULL
+                 SELECT device, name, kind, enrolled_at, seen_at, 'allowed', how, by_name, 0, 0, 0, NOT EXISTS(SELECT 1 FROM facts WHERE facts.name='edits-off:' || device), 1 FROM devices WHERE revoked_at IS NULL
                  ORDER BY place, 4 DESC, 1"
             ))?;
             let rows = statement.query_map([], |r| {
@@ -651,10 +659,9 @@ fn to_look_over(db: &Connection, device: &str) -> bool {
 fn allow(db: &mut Connection, id: &str, how: AllowedHow, by: Option<&str>, now: i64) -> rusqlite::Result<bool> {
     let change = db.transaction()?;
     let allowed = change.execute(
-        &format!("INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256,edits)
-         SELECT device, name, kind, token_sha256, enrolled_at, ?4, NULL, ?2, ?3, lower(hex(randomblob(16))), token_sha256, previous_sha256,
-                (SELECT edits FROM devices was WHERE was.device=pending.device)
-         FROM {PENDING} pending WHERE id=?1"),
+        &format!("INSERT OR REPLACE INTO devices(device,name,kind,token_sha256,enrolled_at,seen_at,revoked_at,how,by_name,grant_id,granted_sha256,previous_sha256)
+         SELECT device, name, kind, token_sha256, enrolled_at, ?4, NULL, ?2, ?3, lower(hex(randomblob(16))), token_sha256, previous_sha256
+         FROM {PENDING} WHERE id=?1"),
         params![id, how.as_str(), by, now],
     )?;
     if allowed > 0 {
