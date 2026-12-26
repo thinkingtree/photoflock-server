@@ -591,7 +591,7 @@ impl Access {
         for device in &mut devices {
             device.same_name = names.get(&same_name(&device.name)).is_some_and(|n| *n > 1);
         }
-        DeviceList { devices, review: to_review(&db, viewer) }
+        DeviceList { devices, review: to_review(&db, viewer), asks_again: true, holds_removed: false }
     }
 }
 

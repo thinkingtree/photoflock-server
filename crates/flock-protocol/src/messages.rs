@@ -772,6 +772,11 @@ pub struct DeviceList {
     pub devices: Vec<DeviceEntry>,
     /// Some were allowed only because they were connected before the server asked, and no one has looked them over.
     pub review: bool,
+    /// A removed device that tries to connect again is listed (`DeviceEntry.again`). Not by a server before 0.17: it refuses
+    /// one until its status page lets it connect again.
+    pub asks_again: bool,
+    /// Such an older server holds some it refuses. Read only: they aren't among `devices`.
+    pub holds_removed: bool,
 }
 
 impl DeviceList {
@@ -779,6 +784,7 @@ impl DeviceList {
         ObjectBuilder::new()
             .set("devices", Json::Array(self.devices.iter().map(DeviceEntry::to_json).collect()))
             .maybe("review", self.review.then_some(true))
+            .maybe("asksAgain", self.asks_again.then_some(true))
             .build()
     }
     pub fn decode(bytes: &[u8]) -> Result<DeviceList> {
@@ -787,6 +793,8 @@ impl DeviceList {
         Ok(DeviceList {
             devices: devices.iter().filter_map(|d| DeviceEntry::from_json(d).transpose()).collect::<Result<_>>()?,
             review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
+            asks_again: json.get("asksAgain").and_then(Json::as_bool).unwrap_or(false),
+            holds_removed: devices.iter().any(|d| d.get("state").and_then(Json::as_str) == Some("removed")),
         })
     }
 }

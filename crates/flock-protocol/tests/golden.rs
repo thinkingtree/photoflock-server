@@ -200,13 +200,15 @@ fn devices() {
             DeviceEntry { how: Some(AllowedHow::Before), ..entry("mac", "Sam's Mac", DeviceState::Allowed) },
         ],
         review: true,
+        asks_again: true,
+        holds_removed: false,
     };
     let bytes = list.to_json().to_compact().into_bytes();
     check("devices.json", &bytes);
     assert_eq!(DeviceList::decode(&bytes).unwrap(), list);
-    // One an older server lists as removed isn't shown.
+    // One an older server lists as removed isn't shown, but that it holds one is known.
     let older = br#"{"devices":[{"id":"old","joinedAt":1,"name":"Old phone","seenAt":2,"state":"removed"}]}"#;
-    assert_eq!(DeviceList::decode(older).unwrap(), DeviceList { devices: vec![], review: false });
+    assert_eq!(DeviceList::decode(older).unwrap(), DeviceList { devices: vec![], review: false, asks_again: false, holds_removed: true });
     let action = DeviceAction { id: "w-1".into() };
     let bytes = action.to_json().to_compact().into_bytes();
     check("device-action.json", &bytes);
