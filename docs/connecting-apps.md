@@ -168,7 +168,8 @@ nothing from then on, at home either: it's answered `403` with `revoked`. An app
 it's known by.
 
 **When a removed device tries again**, it's listed as waiting, marked `again`, with when it first tried as `joinedAt`. It
-still reads nothing. Allowed, it goes on with the token it has; the app need do nothing. Removed once more, it isn't
+still reads nothing. (`asksAgain` in the list says the server does this; one before 0.17 lists the removed as `removed`,
+and refuses them until its status page lets them connect again.) Allowed, it goes on with the token it has; the app need do nothing. Removed once more, it isn't
 listed again for a day, since apps try every few minutes by themselves. Nor is a device that was removed while it was still waiting.
 What counts as a try is a request with the removed device's own token, or enrolling with the library's key under its ID,
 which gets a token that reads nothing either, and using that. (The ID alone isn't proof: another passing for the device can ask in its name, as it can
