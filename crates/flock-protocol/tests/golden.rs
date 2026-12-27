@@ -98,6 +98,7 @@ fn hello() {
         nonce: NONCE.into(),
         auto_connect: true,
         bound_enrolment: true,
+        device_proof: true,
     };
     let bytes = hello.to_json().to_compact().into_bytes();
     check("hello.json", &bytes);

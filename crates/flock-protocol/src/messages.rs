@@ -14,6 +14,15 @@ fn string(json: &Json, key: &str) -> Result<String> {
     json.get(key).and_then(Json::as_str).map(String::from).ok_or_else(|| missing(key))
 }
 
+/// 32 bytes as 64 lowercase hex digits, and in no other spelling: it goes into signed text as it is.
+fn hex_32(json: &Json, key: &str) -> Result<String> {
+    let text = string(json, key)?;
+    if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(ProtocolError(format!("{key}: 64 lowercase hex digits")));
+    }
+    Ok(text)
+}
+
 fn optional_string(json: &Json, key: &str) -> Option<String> {
     json.get(key).and_then(Json::as_str).map(String::from)
 }
@@ -205,6 +214,8 @@ pub struct Hello {
     pub auto_connect: bool,
     /// Whether it takes an enrolment naming the certificate (`EnrolRequest::bound`); false from a server before it.
     pub bound_enrolment: bool,
+    /// Whether it answers `paths::DEVICE_PROOF`; false with remote access off, and from a server before it.
+    pub device_proof: bool,
 }
 
 impl Hello {
@@ -212,6 +223,7 @@ impl Hello {
         let builder = ObjectBuilder::new()
             .set("autoConnect", self.auto_connect)
             .set("boundEnrolment", self.bound_enrolment)
+            .set("deviceProof", self.device_proof)
             .set("helper", self.helper.as_str())
             .set("name", self.name.as_str())
             .set("nonce", self.nonce.as_str());
@@ -227,6 +239,7 @@ impl Hello {
             nonce: string(&json, "nonce")?,
             auto_connect: json.get("autoConnect").and_then(Json::as_bool).unwrap_or(false),
             bound_enrolment: json.get("boundEnrolment").and_then(Json::as_bool).unwrap_or(false),
+            device_proof: json.get("deviceProof").and_then(Json::as_bool).unwrap_or(false),
         })
     }
 }
@@ -320,11 +333,7 @@ impl RemoteProofRequest {
         ObjectBuilder::new().set("nonce", self.nonce.as_str()).build()
     }
     pub fn decode(bytes: &[u8]) -> Result<RemoteProofRequest> {
-        let nonce = string(&parse(bytes)?, "nonce")?;
-        if nonce.len() != 64 || !nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(ProtocolError("nonce: 64 lowercase hex digits".into()));
-        }
-        Ok(RemoteProofRequest { nonce })
+        Ok(RemoteProofRequest { nonce: hex_32(&parse(bytes)?, "nonce")? })
     }
 }
 
@@ -350,6 +359,101 @@ impl RemoteProof {
     pub fn decode(bytes: &[u8]) -> Result<RemoteProof> {
         let json = parse(bytes)?;
         Ok(RemoteProof { endpoint: string(&json, "endpoint")?, signature: string(&json, "signature")? })
+    }
+}
+
+/// `POST /v1/device-proof`: an allowed device asks the server to say so, in writing, for a service that knows the
+/// server's endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceProofRequest {
+    /// Whoever will check the proof chose it, so the proof is for them and for now: 32 bytes, lowercase hex.
+    pub nonce: String,
+    /// The endpoint ID the device dials with. Without one, the proof says only that an allowed device asked at home.
+    pub key: Option<String>,
+}
+
+impl DeviceProofRequest {
+    pub fn to_json(&self) -> Json {
+        let builder = ObjectBuilder::new();
+        let builder = match &self.key {
+            Some(key) => builder.set("key", key.as_str()),
+            None => builder,
+        };
+        builder.set("nonce", self.nonce.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DeviceProofRequest> {
+        let json = parse(bytes)?;
+        // Present but unreadable is refused, never read as a request without one, which asks for another proof.
+        let key = json.get("key").map(|_| hex_32(&json, "key")).transpose()?;
+        Ok(DeviceProofRequest { nonce: hex_32(&json, "nonce")?, key })
+    }
+}
+
+/// Where a device asked for its proof from, as the server saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskedFrom {
+    /// The home network, or a VPN into it.
+    Home,
+    /// Remote access, on a connection made with the key the proof names.
+    Away,
+}
+
+impl AskedFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AskedFrom::Home => "home",
+            AskedFrom::Away => "away",
+        }
+    }
+    fn decode(json: &Json) -> Result<AskedFrom> {
+        match string(json, "from")?.as_str() {
+            "home" => Ok(AskedFrom::Home),
+            "away" => Ok(AskedFrom::Away),
+            _ => Err(ProtocolError("from: home or away".into())),
+        }
+    }
+}
+
+/// The server's statement that `device`, on its list, is allowed: an Ed25519 signature by its endpoint's key over
+/// `key_message` (a request with a key) or `home_message` (one without).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceProof {
+    /// The device's ID on this server: 1 to 64 ASCII letters, digits and hyphens, so it can't break a line.
+    pub device: String,
+    /// The server's endpoint ID (`Remote.endpoint`).
+    pub endpoint: String,
+    /// With a key only: without one, the device is at home or gets no proof.
+    pub from: Option<AskedFrom>,
+    /// 64 bytes, lowercase hex.
+    pub signature: String,
+}
+
+impl DeviceProof {
+    /// `device` is allowed, and asked with `key` from there. Under a label of its own, so neither statement passes for
+    /// the other, or for another signature by the same key.
+    pub fn key_message(device: &str, key: &str, from: AskedFrom, nonce: &str) -> Vec<u8> {
+        format!("photoflock-device-proof-v1\n{device}\n{key}\n{}\n{nonce}", from.as_str()).into_bytes()
+    }
+    /// `device` is allowed, and asked on the home network.
+    pub fn home_message(device: &str, nonce: &str) -> Vec<u8> {
+        format!("photoflock-server-proof-v1\n{device}\n{nonce}").into_bytes()
+    }
+    pub fn to_json(&self) -> Json {
+        let builder = ObjectBuilder::new().set("device", self.device.as_str()).set("endpoint", self.endpoint.as_str());
+        let builder = match self.from {
+            Some(from) => builder.set("from", from.as_str()),
+            None => builder,
+        };
+        builder.set("signature", self.signature.as_str()).build()
+    }
+    pub fn decode(bytes: &[u8]) -> Result<DeviceProof> {
+        let json = parse(bytes)?;
+        Ok(DeviceProof {
+            device: string(&json, "device")?,
+            endpoint: string(&json, "endpoint")?,
+            from: json.get("from").map(|_| AskedFrom::decode(&json)).transpose()?,
+            signature: string(&json, "signature")?,
+        })
     }
 }
 

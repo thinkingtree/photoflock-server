@@ -141,6 +141,9 @@ pub mod paths {
     /// `POST /v1/remote-proof`: the server's signature with its remote access key over the device's nonce
     /// (`RemoteProofRequest`, `RemoteProof`), for a device at home to learn which endpoint is the server's.
     pub const REMOTE_PROOF: &str = "/v1/remote-proof";
+    /// `POST /v1/device-proof`: the server's signature, with the same key, that the device asking is allowed
+    /// (`DeviceProofRequest`, `DeviceProof`), for the device to show a service that knows the endpoint.
+    pub const DEVICE_PROOF: &str = "/v1/device-proof";
     /// The query item that says which Inbox a request to `/v1/inbox/…` means: its `ServedInbox.id`. Required there.
     pub const INBOX_QUERY: &str = "inbox";
 
