@@ -376,6 +376,9 @@ fn a_device_that_reads_the_library_enrols_and_reads_the_archive_and_nothing_else
     // No remote access here, so no endpoint to prove.
     let asked = flock_protocol::RemoteProofRequest { nonce: "a".repeat(64) }.to_json();
     assert_eq!(code(&client.post(paths::REMOTE_PROOF, Some(&token), &asked)), ErrorCode::NotFound);
+    let asked = flock_protocol::DeviceProofRequest { nonce: "a".repeat(64), key: None }.to_json();
+    assert_eq!(code(&client.post(paths::DEVICE_PROOF, Some(&token), &asked)), ErrorCode::NotFound);
+    assert!(!Hello::decode(&client.get(paths::HELLO, None).body).unwrap().device_proof);
     assert!(!std::fs::read(temp.0.join("data/access.sqlite")).unwrap().windows(64).any(|w| w == token.as_bytes()), "kept hashed only");
 
     let info = Info::decode(&client.get(paths::INFO, Some(&token)).body).unwrap();
@@ -1685,6 +1688,8 @@ fn away_from_home_only_an_allowed_device_is_answered() {
             exchange(&connection, method, &target, Some(&token), body.as_bytes(), 1 << 22).await.unwrap()
         })
     };
+    let dialled = device.id().to_string();
+    let device_proof = |key: Option<String>| DeviceProofRequest { nonce: "0".repeat(64), key }.to_json();
     let reads = || {
         let thumbnails = ThumbnailsRequest { digests: vec![] }.to_json();
         let previews = PreviewsRequest { digests: vec![] }.to_json();
@@ -1697,6 +1702,7 @@ fn away_from_home_only_an_allowed_device_is_answered() {
             ("POST", paths::THUMBNAILS.to_string(), thumbnails),
             ("POST", paths::PREVIEWS.to_string(), previews),
             ("POST", paths::REMOTE_PROOF.to_string(), proof),
+            ("POST", paths::DEVICE_PROOF.to_string(), device_proof(Some(dialled.clone()))),
             ("POST", paths::EDITS.to_string(), edits(0, vec![]).to_json()),
         ]
     };
@@ -1706,6 +1712,21 @@ fn away_from_home_only_an_allowed_device_is_answered() {
     }
     // An allowed device reads, and manages nothing from away.
     assert_eq!(ask(&mac.token, "GET", archive(paths::FolderRoute::Listing), empty()).code, 200);
+    // Its proof is for the key it dialled with and says it was away; another key, or none, gets none from here.
+    let proof = DeviceProof::decode(&ask(&mac.token, "POST", paths::DEVICE_PROOF.into(), device_proof(Some(dialled.clone()))).body).unwrap();
+    assert_eq!((proof.device.as_str(), &proof.endpoint, proof.from), (MAC, &started.id, Some(AskedFrom::Away)));
+    for key in [Some("a".repeat(64)), Some(started.id.clone()), None] {
+        let answer = ask(&mac.token, "POST", paths::DEVICE_PROOF.into(), device_proof(key.clone()));
+        assert_eq!(code(&answer), ErrorCode::BadRequest, "{key:?}");
+    }
+    // At home, for any key but the server's own, to an allowed device only.
+    assert!(Hello::decode(&client.get(paths::HELLO, None).body).unwrap().device_proof);
+    let at_home = |token: &str, key: Option<String>| client.post(paths::DEVICE_PROOF, Some(token), &device_proof(key));
+    assert_eq!(DeviceProof::decode(&at_home(&mac.token, Some(dialled.clone())).body).unwrap().from, Some(AskedFrom::Home));
+    assert_eq!(DeviceProof::decode(&at_home(&mac.token, None).body).unwrap().from, None);
+    assert_eq!(code(&at_home(&mac.token, Some(started.id.clone()))), ErrorCode::BadRequest);
+    assert_eq!(code(&at_home(&visitor.token, None)), ErrorCode::NotApproved);
+    assert_eq!(code(&at_home(&visitor.token, Some(dialled.clone()))), ErrorCode::NotApproved);
     let action = DeviceAction { id: id.clone() }.to_json();
     for path in [paths::DEVICES_ALLOW, paths::DEVICES_REMOVE, paths::PAIRING] {
         assert_eq!(code(&ask(&mac.token, "POST", path.into(), action.clone())), ErrorCode::BadRequest, "{path}");
@@ -1962,7 +1983,9 @@ fn a_removed_device_reads_nothing_until_it_is_allowed_again() {
         ] {
             assert_eq!(code(&client.get(&target, Some(token))), ErrorCode::Revoked, "{target}");
         }
-        for path in [paths::THUMBNAILS, paths::PREVIEWS, paths::REMOTE_PROOF, paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW] {
+        for path in
+            [paths::THUMBNAILS, paths::PREVIEWS, paths::REMOTE_PROOF, paths::DEVICE_PROOF, paths::CONSOLE, paths::PAIRING, paths::DEVICES_ALLOW]
+        {
             assert_eq!(code(&client.post(path, Some(token), &action)), ErrorCode::Revoked, "{path}");
         }
     }

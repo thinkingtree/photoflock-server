@@ -63,6 +63,24 @@ it should ask whatever the device file says, keep the proven ID beside its token
 server hasn't proven, nor any while the server says remote access is off. What this doesn't cover: a server too old to
 answer, and an app that hasn't been home since the server learned to, still go by the device file.
 
+## Saying which devices are allowed
+
+A service that lets devices through to the server (a relay's admission, say) has its own list of keys to keep, and the
+server already knows which devices are allowed. So the server says so in writing, and the device carries it to the
+service: `POST /v1/device-proof` with its token, `{"key": "<its endpoint ID>", "nonce": "<64 hex digits>"}`. The service
+chooses the nonce, so a proof is for that service and for now. The answer is `{"device": "<its ID here>", "endpoint":
+"<the server's ID>", "from": "home", "signature": "<128 hex digits>"}`, an Ed25519 signature by the endpoint's key over
+`photoflock-device-proof-v1`, the device's ID, the key, `from` and the nonce, each on its own line.
+
+`from` is `home` on the home network or a VPN into it. Over remote access it's `away`, and the key must be the one the
+connection was made with, so a token copied off a device gets no proof for the device's key; at home, `key` is what the
+device says it is, and a service should have it sign something with it too. Without `key` the answer has no `from`, and the
+signature is over `photoflock-server-proof-v1`, the device's ID and the nonce: an allowed device asked, at home.
+
+Only an allowed device gets either (`not-approved` for one that waits, at home too); from a public address nobody does, nor
+for the server's own endpoint ID. `hello` says `deviceProof` when the server answers this, which it does with remote access on. The
+server contacts no service and keeps nothing about this: how long a proof is good for is up to whoever checks it.
+
 ## Security model
 
 Remote access is the same API with the same proof of access as on the LAN ([connecting-apps.md](connecting-apps.md)):
@@ -96,7 +114,8 @@ nothing, so the helper doesn't rely on keys being scarce:
 - Remembered device keys live only in memory. After a restart, strangers reaching the helper directly can hold the
   direct path's strangers' places until each device has shown its token once, which can shut out devices whose dial
   arrives direct. The relay path, where the PhotoFlock relay admits only registered keys, is unaffected.
-- Tokens aren't bound to the device's iroh key.
+- Tokens aren't bound to the device's iroh key. A device proof says `away` for one used from another key, over remote
+  access, for a service to weigh.
 - The status page doesn't show remote access yet.
 
 ## Performance

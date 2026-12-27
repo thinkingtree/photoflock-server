@@ -4,7 +4,7 @@
 //! helper's tests and `remote_probe` example use it directly.
 
 use flock_protocol::http1::AnswerReader;
-use flock_protocol::{Remote, RemoteProof};
+use flock_protocol::{AskedFrom, DeviceProof, Remote, RemoteProof};
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use std::time::{Duration, Instant};
@@ -24,8 +24,26 @@ pub fn helper_address(remote: &Remote) -> Result<EndpointAddr, String> {
 /// The server's proof that `secret`'s endpoint is its own (`RemoteProof`), for a device's nonce. `certificate`: its
 /// certificate's fingerprint.
 pub fn prove(secret: &SecretKey, helper: &str, certificate: &str, nonce: &str) -> RemoteProof {
-    let signature = secret.sign(&RemoteProof::message(helper, certificate, nonce)).to_bytes();
-    RemoteProof { endpoint: secret.public().to_string(), signature: flock_format::hashes::hex(&signature) }
+    RemoteProof { endpoint: secret.public().to_string(), signature: signed(secret, &RemoteProof::message(helper, certificate, nonce)) }
+}
+
+/// The server's proof that `device` is allowed, for whoever chose `nonce`. `asked`: the key it named and where it asked
+/// from; None for a request without a key, made at home.
+pub fn prove_device(secret: &SecretKey, device: &str, asked: Option<(&str, AskedFrom)>, nonce: &str) -> DeviceProof {
+    let message = match asked {
+        Some((key, from)) => DeviceProof::key_message(device, key, from, nonce),
+        None => DeviceProof::home_message(device, nonce),
+    };
+    DeviceProof {
+        device: device.into(),
+        endpoint: secret.public().to_string(),
+        from: asked.map(|(_, from)| from),
+        signature: signed(secret, &message),
+    }
+}
+
+fn signed(secret: &SecretKey, message: &[u8]) -> String {
+    flock_format::hashes::hex(&secret.sign(message).to_bytes())
 }
 
 /// The endpoint ID `proof` proves for `helper` with the `certificate` the device reached it by, and the nonce the device

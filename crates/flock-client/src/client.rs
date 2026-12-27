@@ -5,8 +5,9 @@ use crate::transport::{Exchanged, Request, Transport};
 use crate::{ClientError, Result};
 use flock_protocol::http1::{Answer, ExchangeError};
 use flock_protocol::messages::{
-    decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EditsFiled, EditsRequest, EnrolRequest, Enrolled, ErrorCode, Hello,
-    Info, ListingEntry, ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ServedFolder, ThumbnailsRequest,
+    decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, DeviceProof, DeviceProofRequest, EditsFiled, EditsRequest, EnrolRequest,
+    Enrolled, ErrorCode, Hello, Info, ListingEntry, ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ServedFolder,
+    ThumbnailsRequest,
 };
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{frame, match_protocols, Folder, ProtocolMatch, PROTOCOLS};
@@ -364,6 +365,13 @@ impl Client {
     /// Look at `filed` in the answer: when it's false, send the list again from the `revision` it has.
     pub fn file_edits(&self, edits: &EditsRequest) -> Result<EditsFiled> {
         decode(EditsFiled::decode(&self.authorized(Request::new("POST", paths::EDITS).json(&edits.to_json()))?.body))
+    }
+
+    /// The server's statement that this device is allowed (`Hello.device_proof` says whether it makes them), for the
+    /// service that chose `nonce`. `key`: the endpoint ID this device dials with; None asks what only a device at home gets.
+    pub fn device_proof(&self, nonce: &str, key: Option<&str>) -> Result<DeviceProof> {
+        let asked = DeviceProofRequest { nonce: nonce.into(), key: key.map(String::from) };
+        decode(DeviceProof::decode(&self.authorized(Request::new("POST", paths::DEVICE_PROOF).json(&asked.to_json()))?.body))
     }
 
     /// A one-time key for another device to enrol with, asked for on the home network only.

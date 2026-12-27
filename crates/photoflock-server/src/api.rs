@@ -18,8 +18,9 @@ use flock_format::hashes::{digest, hex};
 use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{
-    encode_previews, frame, AllowedHow, ApiError, DataEntry, DataPage, DeviceAction, DeviceEdits, EditsRequest, EnrolRequest, Enrolled, ErrorCode,
-    FileKind, Folder, Hello, Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest, ThumbnailsRequest, PROTOCOLS,
+    encode_previews, frame, AllowedHow, ApiError, AskedFrom, DataEntry, DataPage, DeviceAction, DeviceEdits, DeviceProofRequest, EditsRequest,
+    EnrolRequest, Enrolled, ErrorCode, FileKind, Folder, Hello, Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest,
+    ThumbnailsRequest, PROTOCOLS,
 };
 use flock_store::{CloudFolder, Store};
 use std::path::{Path, PathBuf};
@@ -155,6 +156,19 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// Where a request for a device proof naming `key` came from, or why it gets none from there.
+fn asked_from(peer: Option<Peer>, key: Option<&str>) -> Result<AskedFrom, &'static str> {
+    match (peer, key) {
+        (Some(peer), _) if is_local(peer) => Ok(AskedFrom::Home),
+        // The key it dialled with, which it holds: a token copied off a device gets no proof for the device's key.
+        (Some(Peer::Key(dialled)), Some(key)) if hex(&dialled) == key => Ok(AskedFrom::Away),
+        (Some(Peer::Key(_)), Some(_)) => Err("key: not the one this connection was made with"),
+        _ => Err("ask for this on the home network"),
+    }
+}
+
+const NOT_ALLOWED: &str = "allow this device first: on a device that's already allowed, or on the server's status page";
+
 /// Whether a request came from this machine, the local network or a VPN into it: a loopback, private (RFC 1918),
 /// shared (100.64.0.0/10, Tailscale's), link-local or unique local address. Not a remote access key, and not a public
 /// address (a port forwarded from the internet).
@@ -275,6 +289,7 @@ impl Api {
                     nonce,
                     auto_connect: self.keys.auto_connect,
                     bound_enrolment: true,
+                    device_proof: self.remote_key.is_some(),
                 }
                 .to_json(),
             ),
@@ -331,6 +346,28 @@ impl Api {
             Ok(asked) => Response::json(200, &flock_remote::prove(key, &self.helper, &self.fingerprint, &asked.nonce).to_json()),
             Err(e) => error(ErrorCode::BadRequest, &e.to_string()),
         }
+    }
+
+    /// Says, signed with the remote access key, that the device asking is allowed: for a service that keeps no list of
+    /// its own of whose devices these are. Nothing is kept here, and what the proof is good for is the service's to say.
+    fn device_proof(&self, known: &Known, request: &Request) -> Response {
+        let Some(secret) = &self.remote_key else { return error(ErrorCode::NotFound, "remote access is off") };
+        if known.grant.is_none() {
+            return error(ErrorCode::NotApproved, NOT_ALLOWED);
+        }
+        let asked = match DeviceProofRequest::decode(&request.body) {
+            Ok(asked) => asked,
+            Err(e) => return error(ErrorCode::BadRequest, &e.to_string()),
+        };
+        let from = match asked_from(request.peer, asked.key.as_deref()) {
+            Ok(from) => from,
+            Err(why) => return error(ErrorCode::BadRequest, why),
+        };
+        if asked.key.as_deref() == Some(secret.public().to_string().as_str()) {
+            return error(ErrorCode::BadRequest, "key: that's this server's own");
+        }
+        let named = asked.key.as_deref().map(|key| (key, from));
+        Response::json(200, &flock_remote::prove_device(secret, &known.device, named, &asked.nonce).to_json())
     }
 
     fn info(&self, known: Known) -> Response {
@@ -393,7 +430,7 @@ impl Api {
     /// alone, copied off a phone, shouldn't let anyone manage the server or add devices from anywhere).
     fn manage(&self, known: Known, request: &Request) -> Response {
         let Known { name, grant: Some(grant), .. } = known else {
-            return error(ErrorCode::NotApproved, "allow this device first: on a device that's already allowed, or on the server's status page");
+            return error(ErrorCode::NotApproved, NOT_ALLOWED);
         };
         if !request.peer.is_some_and(is_local) {
             // The status page is on the LAN only: its sign-in link is no use over iroh.
@@ -715,6 +752,7 @@ impl Api {
                             | paths::CONSOLE
                             | paths::PAIRING
                             | paths::REMOTE_PROOF
+                            | paths::DEVICE_PROOF
                             | paths::DEVICES_ALLOW
                             | paths::DEVICES_REMOVE
                             | paths::DEVICES_REVIEWED
@@ -760,6 +798,7 @@ impl Api {
             paths::THUMBNAILS => self.thumbnails(request),
             paths::PREVIEWS => self.previews(request),
             paths::REMOTE_PROOF => self.remote_proof(request),
+            paths::DEVICE_PROOF => self.device_proof(&known, request),
             paths::EDITS => self.file_edits(&known, request),
             _ => self.manage(known, request),
         }
@@ -996,6 +1035,21 @@ mod local_peer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_proof_says_where_it_was_asked_from() {
+        let ip = |text: &str| Some(Peer::Ip(text.parse().unwrap()));
+        let key = "07".repeat(32);
+        for key in [None, Some(key.as_str())] {
+            assert_eq!(asked_from(ip("192.168.1.20"), key), Ok(AskedFrom::Home));
+            assert!(asked_from(ip("8.8.8.8"), key).is_err());
+            assert!(asked_from(ip("2001:db8::1"), key).is_err());
+            assert!(asked_from(None, key).is_err());
+        }
+        assert_eq!(asked_from(Some(Peer::Key([7; 32])), Some(&key)), Ok(AskedFrom::Away));
+        assert!(asked_from(Some(Peer::Key([8; 32])), Some(&key)).is_err());
+        assert!(asked_from(Some(Peer::Key([7; 32])), None).is_err());
+    }
 
     #[test]
     fn the_enrolment_key_and_a_sync_clients_copies_of_it_are_never_served() {
