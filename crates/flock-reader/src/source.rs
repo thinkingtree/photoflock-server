@@ -90,6 +90,28 @@ pub struct ServedArchive {
     pub source: Arc<dyn Source>,
 }
 
+/// Where an Inbox is in a cloud account, as the Macs record it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxPlace {
+    pub provider: String,
+    /// `/`-separated, with no leading `/`.
+    pub path: String,
+}
+
+/// An Inbox served beside a library (`Source::inboxes`): a folder new photos arrive in, before a Mac sorts them.
+#[derive(Clone)]
+pub struct InboxSource {
+    /// The same from one time to the next, and its browse index's base layer's.
+    pub id: String,
+    /// None for a folder no Mac records in a cloud account: a change made on a phone can't name its photos.
+    pub place: Option<InboxPlace>,
+    /// Photos there the server hasn't read yet, which its listing lacks.
+    pub unread: u64,
+    /// Its photos, with paths from its top. Its `store` is the library's. One the server can't reach lists nothing, and
+    /// its `readiness` has the reason.
+    pub source: Arc<dyn Source>,
+}
+
 /// A library to read, wherever it is: a folder (a local disk, a share, a synced cloud folder), a cloud service's API,
 /// or a server. Nothing read through it changes the library.
 pub trait Source: Send + Sync {
@@ -120,6 +142,11 @@ pub trait Source: Send + Sync {
     /// a server: the library's, for what says which Archive it is, and the Archive's own.
     fn archive(&self) -> Result<Option<ServedArchive>> {
         Ok(None)
+    }
+    /// The Inboxes a source (a server) serves beside the library, as of the last `refresh`; `browse_inbox` reads each.
+    /// Macs can have different ones. None from a folder, and from a server older than serving them. Asks nothing.
+    fn inboxes(&self) -> Vec<InboxSource> {
+        Vec::new()
     }
     /// How much of the library the source has, as of the last `refresh`: None for one that always has all of it (a
     /// folder).

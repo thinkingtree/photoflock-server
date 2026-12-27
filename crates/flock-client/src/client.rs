@@ -6,7 +6,7 @@ use crate::{ClientError, Result};
 use flock_protocol::http1::{Answer, ExchangeError};
 use flock_protocol::messages::{
     decode_previews, ApiError, ConnectKey, ConsoleLink, DataEntry, DataPage, EditsFiled, EditsRequest, EnrolRequest, Enrolled, ErrorCode, Hello,
-    Info, ListingEntry, ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ThumbnailsRequest,
+    Info, ListingEntry, ListingPage, PairingCode, PairingKey, PreviewHeader, PreviewsRequest, ServedFolder, ThumbnailsRequest,
 };
 use flock_protocol::paths::{self, FolderRoute};
 use flock_protocol::{frame, match_protocols, Folder, ProtocolMatch, PROTOCOLS};
@@ -25,6 +25,41 @@ pub trait KeySource: Send + Sync {
 impl<F: Fn() -> Option<ConnectKey> + Send + Sync> KeySource for F {
     fn key(&self) -> Option<ConnectKey> {
         self()
+    }
+}
+
+/// A folder a server serves: the Archive or the library, or one of its Inboxes by its ID (`ServedInbox.id`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Served {
+    Archive,
+    Library,
+    Inbox(String),
+}
+
+impl Served {
+    pub fn folder(&self) -> Folder {
+        match self {
+            Served::Archive => Folder::Archive,
+            Served::Library => Folder::Library,
+            Served::Inbox(_) => Folder::Inbox,
+        }
+    }
+
+    /// What the server says of it.
+    pub fn found(&self, info: &Info) -> Option<ServedFolder> {
+        match self {
+            Served::Inbox(id) => info.inboxes().find(|(_, inbox)| inbox.id == *id).map(|(folder, _)| folder.clone()),
+            other => info.folder(other.folder()).cloned(),
+        }
+    }
+
+    /// A route's path, to which the caller adds its query.
+    fn target(&self, route: FolderRoute) -> String {
+        let path = paths::folder(self.folder(), route);
+        match self {
+            Served::Inbox(id) => format!("{path}?{}={}&", paths::INBOX_QUERY, flock_format::percent::encode(id)),
+            _ => format!("{path}?"),
+        }
     }
 }
 
@@ -195,7 +230,7 @@ impl Client {
 
     /// The whole listing of `folder`, page by page. Started again when the server's catalog changes between pages, a
     /// few times at most; then `Busy`, to try later.
-    pub fn listing(&self, folder: Folder) -> Result<Listing> {
+    pub fn listing(&self, folder: &Served) -> Result<Listing> {
         for _ in 0..3 {
             let mut entries = Vec::new();
             let mut after = String::new();
@@ -220,7 +255,7 @@ impl Client {
         let mut entries = Vec::new();
         let mut after = String::new();
         loop {
-            let page = decode(DataPage::decode(&self.get(page_target(Folder::Library, FolderRoute::DataListing, &after))?))?;
+            let page = decode(DataPage::decode(&self.get(page_target(&Served::Library, FolderRoute::DataListing, &after))?))?;
             entries.extend(page.entries);
             match page.next {
                 None => return Ok(entries),
@@ -231,7 +266,7 @@ impl Client {
 
     /// One of the library's `.photoflock` files, whole; None when it isn't there.
     pub fn data(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        let request = Request::new("GET", &path_target(Folder::Library, FolderRoute::Data, path)).limit(WHOLE_FILE_LIMIT);
+        let request = Request::new("GET", &path_target(&Served::Library, FolderRoute::Data, path)).limit(WHOLE_FILE_LIMIT);
         not_found_as_none(self.authorized(request).map(|answer| answer.body))
     }
 
@@ -273,14 +308,14 @@ impl Client {
     }
 
     /// A RAW's largest embedded JPEG; None when it has none.
-    pub fn raw_preview(&self, folder: Folder, path: &str) -> Result<Option<Vec<u8>>> {
+    pub fn raw_preview(&self, folder: &Served, path: &str) -> Result<Option<Vec<u8>>> {
         not_found_as_none(self.get(path_target(folder, FolderRoute::Preview, path)))
     }
 
     /// The file's bytes, or those in `range` (fewer at its end, none past it), and the whole file's size. An empty
     /// range asks only for the size. With `sha256` (the listing's), a range is read only from that content: a file
     /// that changed since is `Changed`, never bytes of two versions. A whole file is read up to `WHOLE_FILE_LIMIT`.
-    pub fn original(&self, folder: Folder, path: &str, range: Option<Range<u64>>, sha256: Option<&str>) -> Result<Original> {
+    pub fn original(&self, folder: &Served, path: &str, range: Option<Range<u64>>, sha256: Option<&str>) -> Result<Original> {
         let target = path_target(folder, FolderRoute::Original, path);
         let Some(range) = range else {
             let data = self.authorized(Request::new("GET", &target).limit(WHOLE_FILE_LIMIT))?.body;
@@ -358,12 +393,12 @@ fn advanced(after: &str, next: String) -> Result<String> {
     Ok(next)
 }
 
-fn page_target(folder: Folder, route: FolderRoute, after: &str) -> String {
-    format!("{}?limit={PAGE}&after={}", paths::folder(folder, route), flock_format::percent::encode(after))
+fn page_target(folder: &Served, route: FolderRoute, after: &str) -> String {
+    format!("{}limit={PAGE}&after={}", folder.target(route), flock_format::percent::encode(after))
 }
 
-fn path_target(folder: Folder, route: FolderRoute, path: &str) -> String {
-    format!("{}?path={}", paths::folder(folder, route), flock_format::percent::encode(path))
+fn path_target(folder: &Served, route: FolderRoute, path: &str) -> String {
+    format!("{}path={}", folder.target(route), flock_format::percent::encode(path))
 }
 
 fn check_protocols(theirs: &[i64]) -> Result<()> {

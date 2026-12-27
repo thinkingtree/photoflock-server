@@ -16,6 +16,8 @@ use photoflock_server::api::Running;
 use photoflock_server::config::{Config, LibraryPhotos};
 use photoflock_server::Helper;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const MAC: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_MAC: &str = "fedcba9876543210fedcba9876543210";
@@ -88,7 +90,7 @@ fn setup(name: &str, change: impl FnOnce(&mut Config, &Path)) -> Setup {
     link.finish("PASTED").unwrap();
     link.choose("/Photos").unwrap();
     let running = photoflock_server::api::start_for(&mut helper, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
-    let client = flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, std::time::Duration::from_secs(10));
+    let client = flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, Duration::from_secs(10));
     let mut setup = Setup { dropbox, helper, running, client, token: String::new(), temp };
     setup.records(MAC, &dropbox_place("Camera Uploads"));
     setup.pass();
@@ -324,7 +326,7 @@ fn whats_served_outlasts_a_restart() {
     let config = setup.helper.config.clone();
     let mut again = Helper::open(config).unwrap();
     let running = photoflock_server::api::start_for(&mut again, "127.0.0.1:0".parse().unwrap(), None, |_| {}).unwrap();
-    setup.client = flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, std::time::Duration::from_secs(10));
+    setup.client = flock_client::PinnedHttps::new(vec![running.address.to_string()], &running.fingerprint, Duration::from_secs(10));
     assert_eq!(setup.names(&id), ["one.jpg"], "before a pass");
     // A pass starts by connecting Dropbox.
     assert_eq!(setup.original(&id, "one.jpg").code, 503);
@@ -393,4 +395,69 @@ fn switched_off_none_is_served() {
     let setup = setup("off", |config, _| config.inbox = InboxSetting::Off);
     assert_eq!(setup.info().inboxes().count(), 0);
     assert_eq!(setup.original(&folder_layer_id(INBOX), "one.jpg").code, 404);
+}
+
+/// `flock-reader` as a phone uses it: the Inbox beside its library, dated from the base layer, and read a range at a time.
+#[test]
+fn a_reader_finds_the_inboxes_beside_the_library() {
+    use flock_reader::{browse, browse_inbox, Source};
+    let mut setup = setup("reader", |config, temp| {
+        std::fs::create_dir_all(temp.join("mirror")).unwrap();
+        std::fs::write(temp.join("mirror/sorted.jpg"), photo(9)).unwrap();
+        config.library_photos_setting = LibraryPhotos::At(temp.join("mirror"));
+        config.library = temp.join("mirror/.photoflock");
+    });
+    // What keeps the mirror brings the library's own files too.
+    let mirrored = |setup: &Setup| {
+        for file in setup.dropbox.state.lock().unwrap().files.values() {
+            if let Some(path) = file.display.strip_prefix("/Photos/") {
+                let path = setup.temp.0.join("mirror").join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, &file.data).unwrap();
+            }
+        }
+    };
+    setup.put("/Photos/sorted.jpg", &photo(9));
+    setup.records(OTHER_MAC, r#"{"kind":"cloud","provider":"OneDrive","path":"Pictures"}"#);
+    setup.pass();
+    mirrored(&setup);
+    let https =
+        Arc::new(flock_client::PinnedHttps::new(vec![setup.running.address.to_string()], &setup.running.fingerprint, Duration::from_secs(10)));
+    let client = flock_client::Client::new(https, DEVICE, "Phone", Some(setup.token.clone()), None);
+    let source = flock_reader::ServerSource::new(Arc::new(client));
+    std::fs::create_dir_all(setup.temp.0.join("cache")).unwrap();
+    let cache = flock_store::LocalStore::open(&setup.temp.0.join("cache")).unwrap();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    assert!(source.inboxes().is_empty(), "nothing was asked yet");
+    let library = browse(&source, &cache, &never).unwrap();
+    assert_eq!(library.photos(), 1);
+
+    let inboxes = source.inboxes();
+    assert_eq!(inboxes.len(), 2);
+    let inbox = inboxes.iter().find(|i| i.id == folder_layer_id(INBOX)).unwrap();
+    assert_eq!(inbox.place.as_ref().map(|p| (p.provider.as_str(), p.path.as_str())), Some(("Dropbox", "Camera Uploads")));
+    let browsed = browse_inbox(inbox, &cache, &never);
+    assert!(browsed.complete && browsed.index_problems.is_empty(), "{:?}", browsed.index_problems);
+    let entries: Vec<_> = browsed.months.values().flatten().collect();
+    assert_eq!(entries.iter().map(|e| e.file.path.as_str()).collect::<Vec<_>>(), ["one.jpg"]);
+    assert!(entries[0].row.as_ref().is_some_and(|row| row.date.is_some()), "dated from its base layer");
+    assert_eq!(inbox.source.read("one.jpg", 2, 5).unwrap().unwrap(), &photo(1)[2..7]);
+    assert_eq!(inbox.source.read("gone.jpg", 0, 5).unwrap(), None);
+    assert!(inbox.source.read("../Photos/sorted.jpg", 0, 5).is_err());
+    assert!(inbox.source.inboxes().is_empty());
+
+    // The one out of reach has nothing, and the reason.
+    let other = inboxes.iter().find(|i| i.id != inbox.id).unwrap();
+    assert_eq!(browse_inbox(other, &cache, &never).photos(), 0);
+    assert!(other.source.readiness().unwrap().problem.is_some());
+
+    // A photo that arrives is there after the next pass, and an Inbox no Mac has any more is gone.
+    setup.put(&format!("{INBOX}/two.jpg"), &photo(2));
+    setup.records(OTHER_MAC, &dropbox_place("Camera Uploads"));
+    setup.pass();
+    mirrored(&setup);
+    browse(&source, &cache, &never).unwrap();
+    let inboxes = source.inboxes();
+    assert_eq!(inboxes.len(), 1);
+    assert_eq!(browse_inbox(&inboxes[0], &cache, &never).photos(), 2);
 }

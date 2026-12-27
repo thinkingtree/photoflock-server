@@ -1055,7 +1055,7 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_ne!(token, "f".repeat(64));
 
     // Listings, thumbnails and previews by content.
-    let listing = client.listing(Folder::Archive).unwrap();
+    let listing = client.listing(&flock_client::Served::Archive).unwrap();
     assert_eq!(listing.generation, info.folders[0].generation);
     let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, vec!["2024/Summer/IMG 1+2 é.jpg", "2024/clip.mov", "2024/empty.mov"]);
@@ -1067,7 +1067,8 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_eq!(previews[&sha256_hex(&big)].header.preview.map(|p| p.width), Some(2048));
 
     // Originals whole and by range: fewer at the end, none past it or of an empty file, and only the content asked for.
-    let original = |path: &str, range: Option<std::ops::Range<u64>>, sha256: Option<&str>| client.original(Folder::Archive, path, range, sha256);
+    let original =
+        |path: &str, range: Option<std::ops::Range<u64>>, sha256: Option<&str>| client.original(&flock_client::Served::Archive, path, range, sha256);
     let bytes = |data: &[u8], total: usize| Original { data: data.to_vec(), total: total as u64 };
     assert_eq!(original("2024/Summer/IMG 1+2 é.jpg", None, None).unwrap(), bytes(&big, big.len()));
     let clip_digest = sha256_hex(&clip);
@@ -1082,10 +1083,10 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
         let refused = original("missing.jpg", range.clone(), None).unwrap_err();
         assert!(matches!(&refused, ClientError::Refused(e) if e.code == ErrorCode::NotFound), "{range:?}: {refused:?}");
     }
-    assert_eq!(client.raw_preview(Folder::Archive, "2024/clip.mov").unwrap(), None);
+    assert_eq!(client.raw_preview(&flock_client::Served::Archive, "2024/clip.mov").unwrap(), None);
 
     // The library's own photos and its .photoflock.
-    let entries = client.listing(Folder::Library).unwrap().entries;
+    let entries = client.listing(&flock_client::Served::Library).unwrap().entries;
     assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["beach.jpg"]);
     let data = client.data_listing().unwrap();
     assert!(data.iter().any(|e| e.path == "settings/people.json"), "{data:?}");
