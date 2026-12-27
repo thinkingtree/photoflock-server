@@ -32,6 +32,7 @@ fn server() -> (Server, Arc<Status>) {
             keys: None,
             link: None,
             undecided: false,
+            inboxes: None,
         },
         status,
     )
@@ -53,6 +54,34 @@ fn post(server: &Server, path: &str, headers: &[(&str, &str)], body: &str) -> Re
     let mut request = Request::new("POST", path, headers);
     request.body = body.as_bytes().to_vec();
     server.handle(&request)
+}
+
+/// Only the signed-in owner sees or decides which folders the Macs name are read.
+#[test]
+fn inboxes_are_allowed_by_the_owner_alone() {
+    use photoflock_server::inboxes::{Inbox, Inboxes};
+    let data = std::env::temp_dir().join(format!("photoflock-server-status-inboxes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let inboxes = Arc::new(Inboxes::open(&data, &photoflock_server::inboxes::InboxSetting::Auto, &[]));
+    let asking = Json::parse(br#"{"id":"folder-0123456789abcdef","at":"asking","detail":"/Private"}"#).unwrap();
+    inboxes.set(vec![Inbox::from_json(&asking).unwrap()]).unwrap();
+    let (mut server, _) = server();
+    server.inboxes = Some(inboxes.clone());
+    let body = r#"{"folder":"/Private","allowed":true}"#;
+    let status = |bearer: Option<&str>| String::from_utf8(respond(&server, "GET", "/api/status", Some(HOST.1), bearer).bytes().to_vec()).unwrap();
+    assert_eq!(post(&server, "/api/inbox/allow", &[HOST, JSON_TYPE], body).code, 401);
+    assert!(!status(None).contains("/Private") && !inboxes.is_allowed("/Private"));
+
+    let session = sign_in(&server);
+    assert!(status(Some(&session)).contains("/Private"));
+    let elsewhere = [HOST, JSON_TYPE, ("Authorization", session.as_str()), ("Origin", "http://elsewhere.example")];
+    assert_eq!(post(&server, "/api/inbox/allow", &elsewhere, body).code, 403);
+    let signed_in = [HOST, JSON_TYPE, ("Authorization", session.as_str())];
+    assert_eq!(post(&server, "/api/inbox/allow", &signed_in, r#"{"folder":"/Other","allowed":true}"#).code, 404);
+    assert_eq!(post(&server, "/api/inbox/allow", &signed_in, body).code, 200);
+    assert!(inboxes.is_allowed("/Private"));
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 const HOST: (&str, &str) = ("Host", "192.168.1.10:8787");

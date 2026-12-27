@@ -1168,8 +1168,8 @@ fn flock_client_reaches_the_server_over_remote_access() {
     let token = at_home.enrol().unwrap();
     let roaming = flock_client::Client::new(Arc::new(away(1)), DEVICE, "Sam's iPhone", Some(token.clone()), Some(library_key.clone()));
     assert_eq!(roaming.info().unwrap().device, DEVICE);
-    assert_eq!(roaming.listing(Folder::Archive).unwrap().entries.len(), 1);
-    let part = roaming.original(Folder::Archive, "clip.mov", Some(100..200), Some(&sha256_hex(&clip))).unwrap();
+    assert_eq!(roaming.listing(&flock_client::Served::Archive).unwrap().entries.len(), 1);
+    let part = roaming.original(&flock_client::Served::Archive, "clip.mov", Some(100..200), Some(&sha256_hex(&clip))).unwrap();
     assert_eq!((part.data.as_slice(), part.total), (&clip[100..200], 5000));
     assert_eq!(roaming.pairing_key().unwrap_err(), ClientError::NotAtHome);
     // More requests at once than a connection has streams: they wait their turn on the one connection.
@@ -1593,6 +1593,7 @@ fn removing_a_device_ends_what_it_was_given() {
         keys: Some(running.keys.clone()),
         link: None,
         undecided: false,
+        inboxes: None,
     };
     let acts = |session: &str| {
         use photoflock_server::http::{Handler, Request};

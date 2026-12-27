@@ -160,8 +160,20 @@ impl Thumbnails {
 
     /// Those of `digests` there's neither a thumbnail of nor a note, lately, that none could be made.
     pub fn lacking(&self, digests: &[[u8; 32]], now: i64) -> rusqlite::Result<HashSet<[u8; 32]>> {
-        let known = self.known(now)?;
-        Ok(digests.iter().filter(|d| !known.contains_key(*d)).copied().collect())
+        // One look by key each: `known` reads everything kept.
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM thumbs WHERE sha256=?1 AND maker=?2) \
+             OR EXISTS(SELECT 1 FROM missing WHERE sha256=?1 AND maker=?4 AND tried_at>?3)",
+        )?;
+        let (since, missing) = (now - RETRY_MISSING, missing_maker());
+        let mut lacking = HashSet::new();
+        for digest in digests {
+            if !statement.query_row(params![digest.as_slice(), MAKER_VERSION, since, missing], |r| r.get::<_, bool>(0))? {
+                lacking.insert(*digest);
+            }
+        }
+        Ok(lacking)
     }
 
     /// Keeps a thumbnail the cloud made (upright, as it makes them), or notes that it made none.

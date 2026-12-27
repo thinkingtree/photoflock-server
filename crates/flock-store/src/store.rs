@@ -135,10 +135,11 @@ pub trait Store: Send + Sync {
         Err(StoreError::Refused("this storage doesn't open files".into()))
     }
     /// The storage's own small pictures of the files at `paths` in `folder`, in order, without downloading the files:
-    /// nil for one it has none of. As many as are asked for; the storage's calls are batched here.
-    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<CloudPicture>>> {
+    /// nil for one it makes none of, and an error for one it may have another time. As many as are asked for; the
+    /// storage's calls are batched here.
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Result<Option<CloudPicture>>>> {
         let _ = folder;
-        Ok(paths.iter().map(|_| None).collect())
+        Ok(paths.iter().map(|_| Ok(None)).collect())
     }
     /// The path of the folder holding this `.photoflock` from the cloud account's top ("" for the top itself); nil for
     /// storage that isn't a cloud account.
@@ -574,7 +575,7 @@ impl Store for ScopedStore {
     fn cloud_open(&self, folder: CloudFolder, path: &str, range: Option<std::ops::Range<u64>>) -> Result<Option<CloudBody>> {
         self.inner.cloud_open(folder, path, range)
     }
-    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<CloudPicture>>> {
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Result<Option<CloudPicture>>>> {
         self.inner.cloud_pictures(folder, paths)
     }
     fn cloud_library_folder(&self) -> Option<String> {

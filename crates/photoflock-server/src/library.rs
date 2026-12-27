@@ -166,7 +166,7 @@ impl Store for Library {
     ) -> Result<Option<flock_store::CloudBody>> {
         self.store()?.cloud_open(folder, path, range)
     }
-    fn cloud_pictures(&self, folder: flock_store::CloudFolder, paths: &[&str]) -> Result<Vec<Option<flock_store::CloudPicture>>> {
+    fn cloud_pictures(&self, folder: flock_store::CloudFolder, paths: &[&str]) -> Result<Vec<Result<Option<flock_store::CloudPicture>>>> {
         self.store()?.cloud_pictures(folder, paths)
     }
     fn cloud_library_folder(&self) -> Option<String> {

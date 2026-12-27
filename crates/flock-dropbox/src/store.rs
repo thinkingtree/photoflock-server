@@ -340,13 +340,14 @@ impl Store for DropboxStore {
         Ok(opened.map(|(meta, reader)| flock_store::CloudBody { content_hash: meta.content_hash.map(|h| h.to_ascii_lowercase()), reader }))
     }
 
-    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<flock_store::CloudPicture>>> {
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Result<Option<flock_store::CloudPicture>>>> {
         let folder = self.cloud_folder(folder)?;
         let full: Vec<String> = paths.iter().map(|path| Ok(format!("{folder}/{}", Self::relative(path)?))).collect::<Result<_>>()?;
         let mut pictures = Vec::with_capacity(full.len());
         for batch in full.chunks(crate::client::PICTURES_AT_ONCE) {
             pictures.extend(self.client.pictures(batch).map_err(remote)?.into_iter().map(|made| {
-                made.map(|(meta, jpeg)| flock_store::CloudPicture { content_hash: meta.content_hash.map(|h| h.to_ascii_lowercase()), jpeg })
+                let picture = made.map_err(remote)?;
+                Ok(picture.map(|(meta, jpeg)| flock_store::CloudPicture { content_hash: meta.content_hash.map(|h| h.to_ascii_lowercase()), jpeg }))
             }));
         }
         Ok(pictures)

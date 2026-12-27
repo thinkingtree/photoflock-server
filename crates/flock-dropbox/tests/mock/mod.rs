@@ -361,7 +361,10 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                         let picture = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &file.data);
                         ObjectBuilder::new().set(".tag", "success").set("metadata", meta).set("thumbnail", picture).build()
                     }
-                    None => ObjectBuilder::new().set(".tag", "failure").build(),
+                    None => {
+                        let why = if s.files.contains_key(&path) { "unsupported_extension" } else { "path" };
+                        ObjectBuilder::new().set(".tag", "failure").set("failure", ObjectBuilder::new().set(".tag", why).build()).build()
+                    }
                 }
             });
             json_answer(200, &ObjectBuilder::new().set("entries", Json::Array(made.collect())).build())

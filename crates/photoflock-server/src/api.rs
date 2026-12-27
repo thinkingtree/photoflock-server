@@ -95,6 +95,8 @@ pub struct Api {
     pub folders: Vec<Served>,
     /// The Inboxes served, which passes find.
     pub inboxes: Arc<Inboxes>,
+    /// Whether the Macs' Inboxes are served at all (`PHOTOFLOCK_INBOX=off`).
+    pub serves_inboxes: bool,
     /// The library's storage, for what's served from its cloud account.
     pub store: Arc<dyn Store>,
     /// The library's `.photoflock`, read for `/v1/library/data*` when the library is served.
@@ -250,7 +252,7 @@ impl Api {
         let at = match &served.inbox.at {
             inboxes::At::Disk => self.inboxes.disk.as_deref().map_or(At::Nowhere, At::Disk),
             inboxes::At::Cloud(folder) => At::Cloud(folder),
-            inboxes::At::Nowhere(_) => At::Nowhere,
+            inboxes::At::Asking(_) | inboxes::At::Nowhere(_) => At::Nowhere,
         };
         Place { folder: Folder::Inbox, catalog: &served.catalog, paired_only: false, at }
     }
@@ -357,6 +359,7 @@ impl Api {
             waiting,
             review,
             edits: Some(edits),
+            serves_inboxes: Some(self.serves_inboxes),
         };
         Response::json(200, &info.to_json())
     }
@@ -822,6 +825,7 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         name: config.name.clone(),
         folders,
         inboxes: helper.inboxes.clone(),
+        serves_inboxes: config.inbox != inboxes::InboxSetting::Off,
         store: helper.store.clone(),
         library_data,
         thumbnails,

@@ -288,7 +288,10 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
   `/v1/inbox/original?inbox=<id>&path=`, `/v1/inbox/preview?inbox=<id>&path=`. Without `inbox` a request is refused, so one Inbox is
   never answered with another's photos.
   - One the helper can't reach is listed all the same, with no files and a `problem` that says why, so an app can say that rather than
-    show an Inbox with nothing in it. An app that finds no `inbox` entry at all has a helper older than this, or one told to serve none.
+    show an Inbox with nothing in it. One in Dropbox nobody has
+    allowed the helper to read yet is such an entry ([dropbox.md](dropbox.md#serving-the-inbox)). `Info.servesInboxes` is `true` from a
+    helper that serves Inboxes and `false` from one told to serve none; without it the helper is older than this, and an app says it needs
+    an update.
   - From Dropbox, a file is passed on as it arrives and kept nowhere, a range at a time when a range is asked for, and only while
     Dropbox says it's still the content listed: a photo replaced or moved since is `not-found`, and Dropbox out of reach is `busy`.
     RAW `preview` isn't answered for one; ask for the original.

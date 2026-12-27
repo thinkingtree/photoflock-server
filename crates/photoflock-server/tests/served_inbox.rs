@@ -78,7 +78,7 @@ fn setup(name: &str, change: impl FnOnce(&mut Config, &Path)) -> Setup {
     config.dropbox_endpoints = dropbox.endpoints.clone();
     config.dropbox_app_key = "test-app".into();
     config.library_photos_setting = LibraryPhotos::Off;
-    config.other_folders = vec![];
+    config.other_folders = vec![INBOX.into()];
     config.bonjour = false;
     config.watch_inbox = false;
     config.dropbox_read_bytes = 1 << 30;
@@ -394,7 +394,78 @@ fn switched_off_none_is_served() {
     use photoflock_server::inboxes::InboxSetting;
     let setup = setup("off", |config, _| config.inbox = InboxSetting::Off);
     assert_eq!(setup.info().inboxes().count(), 0);
+    assert_eq!(setup.info().serves_inboxes, Some(false));
     assert_eq!(setup.original(&folder_layer_id(INBOX), "one.jpg").code, 404);
+}
+
+/// Whoever can write in the library's folder can name any folder of the account: that alone serves and publishes nothing.
+#[test]
+fn a_folder_nobody_allowed_is_not_read() {
+    let mut setup = setup("asking", |_, _| {});
+    let id = folder_layer_id("/Private");
+    let layer = format!("index/{id}.base");
+    setup.put("/Private/secret.jpg", &photo(9));
+    let sent = setup.sent();
+    setup.records(OTHER_MAC, &dropbox_place("Private"));
+    setup.pass();
+    let info = setup.info();
+    let (folder, _) = info.inboxes().find(|(_, inbox)| inbox.id == id).expect("listed, saying what it waits for");
+    assert!(folder.files == 0 && folder.problem.as_deref().is_some_and(|p| p.contains("allow")), "{folder:?}");
+    assert_eq!((setup.names(&id).len(), setup.original(&id, "secret.jpg").code, setup.sent() - sent), (0, 404, 0));
+    assert!(setup.helper.store.names(&layer).unwrap_or_default().is_empty());
+
+    // Allowed: the next pass comes at once, and serves it.
+    assert!(setup.helper.inboxes.allow("/Private", true).unwrap());
+    let later = std::time::Instant::now() + Duration::from_secs(600);
+    assert_eq!(setup.helper.wait(later), photoflock_server::Next::Pass);
+    setup.pass();
+    assert_eq!(setup.original(&id, "secret.jpg").body, photo(9));
+    assert!(!setup.helper.store.names(&layer).unwrap().is_empty());
+
+    // Taken back: gone at once, and what was published of it with the next pass.
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap());
+    assert_eq!((setup.names(&id).len(), setup.original(&id, "secret.jpg").code), (0, 404));
+    setup.pass();
+    assert!(setup.helper.store.names(&layer).unwrap_or_default().is_empty());
+}
+
+#[test]
+fn a_folder_thats_gone_lists_nothing() {
+    let mut setup = setup("gone", |_, _| {});
+    let id = folder_layer_id(INBOX);
+    {
+        let mut state = setup.dropbox.state.lock().unwrap();
+        state.files.retain(|path, _| !path.starts_with("/camera uploads"));
+        state.folders.retain(|path, _| !path.starts_with("/camera uploads"));
+    }
+    setup.pass();
+    assert!(setup.names(&id).is_empty());
+    assert!(setup.info().inboxes().next().unwrap().0.problem.is_some());
+}
+
+/// Photos in an Inbox inside another count as unread there alone.
+#[test]
+fn unread_photos_are_counted_once() {
+    let mut setup = setup("unread-inside", |config, _| config.dropbox_read_bytes = 0);
+    setup.put(&format!("{INBOX}/iPhone/three.jpg"), &photo(3));
+    setup.records(OTHER_MAC, &dropbox_place("Camera Uploads/iPhone"));
+    setup.pass();
+    let unread: Vec<i64> = setup.info().inboxes().map(|(_, inbox)| inbox.unread).collect();
+    assert_eq!(unread, [1, 1]);
+}
+
+/// Longer than one piece, whole and in part.
+#[test]
+fn a_long_original_arrives_whole() {
+    let mut setup = setup("long", |_, _| {});
+    let id = folder_layer_id(INBOX);
+    let mut long = photo(7);
+    long.extend((0..6_000_000u32).map(|n| (n % 251) as u8));
+    setup.put(&format!("{INBOX}/long.jpg"), &long);
+    setup.pass();
+    assert!(setup.original(&id, "long.jpg").body == long);
+    let part = setup.ask("GET", &original(&id, "long.jpg"), &[("Range", "bytes=100-5500000")]);
+    assert!(part.code == 206 && part.body == long[100..=5_500_000]);
 }
 
 /// `flock-reader` as a phone uses it: the Inbox beside its library, dated from the base layer, and read a range at a time.

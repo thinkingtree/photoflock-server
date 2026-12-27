@@ -308,7 +308,27 @@ function renderLibrary(s) {
   // Don't overwrite what's being typed.
   if (document.activeElement !== $("dropbox-folder") && !$("dropbox-folder").value && l.folder) $("dropbox-folder").value = l.folder;
   $("dropbox-disconnect").hidden = !l.canManage || !l.connected;
+  renderInboxChoices(s.inboxChoices || []);
   if (!l.awaitingCode) $("dropbox-link").hidden = true;
+}
+
+// The Dropbox folders the Macs name as Inboxes, each allowed or not. Drawn again only when they change, so a button
+// keeps the keyboard focus.
+let inboxChoices = "";
+function renderInboxChoices(choices) {
+  $("inbox-choices").hidden = !choices.length;
+  if (JSON.stringify(choices) === inboxChoices) return;
+  inboxChoices = JSON.stringify(choices);
+  $("inbox-folders").replaceChildren(...choices.map(({ folder, allowed }) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = allowed ? "Stop allowing" : "Allow";
+    button.setAttribute("aria-label", `${button.textContent} ${folder}`);
+    button.addEventListener("click", () => act("/api/inbox/allow", { folder, allowed: !allowed }));
+    item.append(`${folder} `, button);
+    return item;
+  }));
 }
 
 // `renders`: whether the answer is the status (or carries it). A pairing code isn't.

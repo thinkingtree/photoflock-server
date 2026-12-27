@@ -41,7 +41,7 @@ use flock_format::envelope::Envelope;
 use flock_format::hashes::ContentHashes;
 use flock_format::json::Json;
 use flock_format::library::{is_active, is_valid_id, seen_at, LibraryDates, RecordedArchive, COLLECTION_PATH, DIGESTS_FOLDER};
-use flock_format::media_kind::{kind_of_path, MediaKind};
+use flock_format::media_kind::kind_of_path;
 use flock_media::row::RowRules;
 use flock_protocol::Folder;
 use flock_store::devices;
@@ -257,6 +257,9 @@ pub struct Helper {
     last_pass: Option<Instant>,
     /// What passes over the Inbox may still download until the next full pass refills it.
     inbox_budget: Budget,
+    /// What a full pass may still download, and when that was last refilled.
+    budget: Budget,
+    refilled: Option<Instant>,
     /// The library's generation the last pass started with (`library_changed`).
     library_used: u64,
 }
@@ -335,7 +338,7 @@ impl Helper {
             status.previews(previews.summary().to_json(previews.mode));
         }
         let library_used = library.generation();
-        let inboxes = Arc::new(inboxes::Inboxes::open(&config.data, &config.inbox));
+        let inboxes = Arc::new(inboxes::Inboxes::open(&config.data, &config.inbox, &config.other_folders));
         let inbox =
             (config.uses_dropbox() && config.watch_inbox).then(|| Arc::new(inbox::InboxWatch::new(inbox::Timing::default(), clock_for(&config))));
         Ok(Helper {
@@ -356,6 +359,8 @@ impl Helper {
             inboxes,
             sooner: None,
             last_pass: None,
+            budget: Budget::new(0),
+            refilled: None,
             inbox_budget: Budget::new(0),
             library_used,
         })
@@ -425,10 +430,20 @@ impl Helper {
         if let Some(link) = &self.link {
             link.retry();
         }
-        self.sooner = None;
+        if let Some(of) = self.link.as_ref().and_then(|link| link.library()) {
+            self.inboxes.belong_to(&of)?;
+        }
+        self.inboxes.pass_begins();
+        // One brought forward spends what the timed one before it left. Passes over the Inbox until the next full pass
+        // share a budget of their own.
+        let interval = std::time::Duration::from_secs(self.config.interval.unwrap_or(0));
+        let is_early = self.sooner.take().is_some_and(|sooner| sooner <= Instant::now()) && self.refilled.is_some_and(|at| at.elapsed() < interval);
+        if !is_early {
+            self.budget = Budget::new(self.config.dropbox_read_bytes);
+            self.inbox_budget = self.budget;
+            self.refilled = Some(Instant::now());
+        }
         self.last_pass = Some(Instant::now());
-        // Passes over the Inbox until the next full pass share one budget, refilled here.
-        self.inbox_budget = Budget::new(self.config.dropbox_read_bytes);
         self.library_used = self.library.generation();
         let result = self.on_pinned(|helper, writing| {
             if !writing && helper.link.is_some() {
@@ -481,7 +496,7 @@ impl Helper {
                 return Next::Stop;
             }
             let until = self.sooner.map_or(until, |sooner| sooner.min(until));
-            if self.library_changed() || Instant::now() >= until {
+            if self.library_changed() || self.inboxes.is_asked() || Instant::now() >= until {
                 return Next::Pass;
             }
             if let Some(folders) = self.inbox.as_ref().and_then(|inbox| inbox.due(self.library.generation())) {
@@ -517,6 +532,13 @@ impl Helper {
                 self.status.devices(self.seen(&others, None, clock()));
                 if let Err(e) = self.find_inboxes(&others) {
                     report.problems.push(e);
+                }
+                // What was published of a folder no longer allowed.
+                for id in self.inboxes.withdrawn() {
+                    let layer = format!("{}/{}", flock_format::browse_index::FOLDER, flock_format::browse_index::base_layer_id(&id));
+                    if let Err(e) = self.store.remove(&layer).map_err(|e| e.to_string()).and_then(|_| self.inboxes.removed(&id)) {
+                        report.problems.push(format!("{layer}: {e}"));
+                    }
                 }
                 if let Some(inbox) = &self.inbox {
                     inbox.set_targets(inbox::targets(&others, &self.indexed_folders(), clock()), self.library_used);
@@ -588,7 +610,7 @@ impl Helper {
             // The page shows the Archive's counts again for its thumbnails.
             let archive_progress = self.status.progress_now();
             // One download budget for the pass: the library's photos first, then the other folders'.
-            let mut budget = Budget::new(self.config.dropbox_read_bytes);
+            let mut budget = self.budget;
             if self.config.library_photos.is_some() {
                 let mut library_wanted = (pictures && library_served).then(Vec::new);
                 let library = self.index_library(pass, writing, &mut budget, library_wanted.as_mut());
@@ -600,6 +622,7 @@ impl Helper {
             // Read through the library's cloud account: a library in a folder on disk has none, and nothing to report.
             let folders = if self.store.keeps_cloud_listing() { folders } else { Vec::new() };
             self.index_folders(&folders, writing, &mut budget, &mut report);
+            self.budget = budget;
             self.cloud_reads.forget_unused(clock());
             self.status.restore_progress(archive_progress);
         } else {
@@ -868,9 +891,9 @@ impl Helper {
             return (paired, None);
         }
         let scratch = self.config.data.join("download.tmp");
-        // The cloud makes no thumbnail of a video: made while its bytes are here.
+        // Made while its bytes are here. The cloud is asked for those of photos read before, and makes none of a video.
         let thumbnail = |file: &CloudFile, scratch: &std::path::Path, hashes: &ContentHashes, facts: &flock_media::MediaFacts| {
-            let (Some(thumbnails), Some(kind @ MediaKind::Video)) = (&self.thumbnails, kind_of_path(&file.path)) else { return };
+            let (Some(thumbnails), Some(kind)) = (&self.thumbnails, kind_of_path(&file.path)) else { return };
             let Some((size, modified_ns)) = photos::open(scratch).ok().and_then(|f| photos::stamp(&f)) else { return };
             let wanted = thumbs::Wanted {
                 folder: Folder::Inbox,
@@ -930,6 +953,7 @@ impl Helper {
                 disk: self.inboxes.disk.as_deref(),
                 digest: &digest,
                 library: library.as_deref(),
+                allowed: &|folder| self.inboxes.is_allowed(folder),
                 before: disk.as_ref().and_then(|disk| disk.inbox.place.clone()),
                 now: self.now(),
             },
@@ -989,9 +1013,9 @@ impl Helper {
         whole
     }
 
-    /// Lists in the served Inbox at the cloud's `folder` what was read of the photos there (`listing`, of which
-    /// `not_read` haven't been), and gets their thumbnails from the cloud. How many photos left it since.
-    fn fill_inbox(&self, folder: &str, listing: &[CloudFile], not_read: usize) -> Result<usize, String> {
+    /// Lists in the served Inbox at the cloud's `folder` what was read of the photos there (`listing`), and gets their
+    /// thumbnails from the cloud. How many photos left it since.
+    fn fill_inbox(&self, folder: &str, listing: &[CloudFile]) -> Result<usize, String> {
         let Some(served) = self.inboxes.in_cloud(folder) else { return Ok(0) };
         let catalog = self.inboxes.catalog(&served.inbox.id)?;
         // An Inbox inside this one lists its own.
@@ -1005,11 +1029,14 @@ impl Helper {
         let fill = |listed: &mut Vec<(String, ContentHashes)>| -> rusqlite::Result<usize> {
             let before = catalog.digests()?;
             let pass = catalog.next_pass()?;
-            let mut changed = false;
+            let (mut changed, mut unread) = (false, 0);
             catalog.begin()?;
             for file in listing.iter().filter(|file| pairing::media(&file.path).is_some() && !others(&file.path)) {
-                let (Some(hash), Some(size), Some(modified)) = (&file.content_hash, file.size, file.modified) else { continue };
-                let Some(read) = self.cloud_reads.get(hash, now) else { continue };
+                let read = file.content_hash.as_ref().and_then(|hash| self.cloud_reads.get(hash, now));
+                let (Some(read), Some(size), Some(modified)) = (read, file.size, file.modified) else {
+                    unread += 1;
+                    continue;
+                };
                 let known = catalog::Known {
                     path: file.path.clone(),
                     size,
@@ -1034,7 +1061,7 @@ impl Helper {
             if changed {
                 catalog.set_state("generation", Some(&pass.to_string()))?;
             }
-            inboxes::set_unread(&catalog, not_read)?;
+            inboxes::set_unread(&catalog, unread)?;
             catalog.finish_pass(None)?;
             catalog.commit()?;
             let here: std::collections::HashSet<[u8; 32]> = listed.iter().map(|(_, hashes)| hashes.sha256).collect();
@@ -1061,6 +1088,8 @@ impl Helper {
             let paths: Vec<&str> = batch.iter().map(|(path, _)| path.as_str()).collect();
             let made = self.store.cloud_pictures(CloudFolder::Other(folder), &paths).map_err(|e| format!("thumbnails from the cloud: {e}"))?;
             for ((_, hashes), picture) in batch.iter().zip(made) {
+                // Not this time: asked again by the next pass.
+                let Ok(picture) = picture else { continue };
                 // Of the content read, or of nothing: one of a photo that changed since is never kept under this digest.
                 let hash = flock_format::hashes::hex(&hashes.dropbox);
                 let same = picture.as_ref().is_none_or(|picture| picture.content_hash.as_deref() == Some(hash.as_str()));
@@ -1091,7 +1120,9 @@ impl Helper {
     /// none and is dated by the phone, as before. Returns what it did and the problems it met.
     fn index_folder(&mut self, folder: &str, writing: bool, budget: &mut Budget) -> (FolderReport, Vec<String>) {
         let clock = self.clock();
-        let id = flock_format::browse_index::folder_layer_id(folder);
+        // An Inbox's own ID, which is this folder's as the Macs spell it.
+        let served = self.inboxes.in_cloud(folder).map(|served| served.inbox.id.clone());
+        let id = served.unwrap_or_else(|| flock_format::browse_index::folder_layer_id(folder));
         let mut left = 0;
         let mut report = FolderReport { folder: folder.to_string(), ..Default::default() };
         let mut problems = Vec::new();
@@ -1101,7 +1132,11 @@ impl Helper {
             }
             let listed_at = Instant::now();
             let listing = self.store.cloud_files(CloudFolder::Other(folder)).map_err(|e| format!("its listing: {e}"))?;
-            let Some(listing) = listing else { return Err("not in the library's cloud storage".into()) };
+            let Some(listing) = listing else {
+                // Gone, not out of reach: nothing of it is listed any more.
+                left = self.fill_inbox(folder, &[])?;
+                return Err("not in the library's cloud storage".into());
+            };
             // The Inbox's changes seen before this listing are in it.
             if let Some(inbox) = &self.inbox {
                 inbox.covered(folder, listed_at);
@@ -1109,17 +1144,14 @@ impl Helper {
             let (rules, zone_name) = self.rules(clock())?;
             self.status.begin_folder(folder, self.inboxes.in_cloud(folder).map(|_| Folder::Inbox));
             // What's been read is served before the rest downloads, which can take hours.
-            let already = pairing::pair(Some(&listing), &[], &rules, &|hash| self.cloud_reads.get(hash, clock()), false);
-            let not_read = already.not_read();
-            drop(already);
-            match self.fill_inbox(folder, &listing, not_read) {
+            match self.fill_inbox(folder, &listing) {
                 Ok(gone) => left = gone,
                 Err(e) => problems.push(format!("{folder}: {e}")),
             }
             let (paired, downloaded) = self.pair_and_download(Some(&listing), &[], &rules, CloudFolder::Other(folder), folder, budget);
             problems.extend(downloaded.as_ref().map(|d| d.problems.clone()).unwrap_or_default());
             if downloaded.as_ref().is_some_and(|d| d.read > 0) {
-                if let Err(e) = self.fill_inbox(folder, &listing, paired.not_read()) {
+                if let Err(e) = self.fill_inbox(folder, &listing) {
                     problems.push(format!("{folder}: {e}"));
                 }
             }

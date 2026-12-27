@@ -101,7 +101,8 @@ Each value describes where the folder is:
 | `provider` | string, cloud only | The cloud service's name: `Dropbox`, `OneDrive`, `iCloud Drive`, `Google Drive`, `Synology Drive`. |
 | `samples` | array, optional | Up to 5 files inside the folder, so another device can tell whether a folder it sees is the same. |
 
-A helper reads `unsorted` to find the Inboxes it serves: a `cloud` one in the account it reads the library from, or one whose
+A helper reads `unsorted` to find the Inboxes it serves: a `cloud` one in the account it reads the library from, once
+the person who runs the helper allowed that folder (a device file alone never makes a helper read one), or one whose
 samples match a folder it was told is an Inbox. There can be as many as there are Macs, and no reader should take one for
 the only one.
 

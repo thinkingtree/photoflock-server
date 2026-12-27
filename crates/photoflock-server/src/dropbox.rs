@@ -351,6 +351,14 @@ impl Link {
         Some((client, state.generation))
     }
 
+    /// Which library it is, whether or not it can be read now: the account and the folder in it. None while not connected.
+    pub fn library(&self) -> Option<String> {
+        let state = self.lock();
+        let saved = state.saved.as_ref()?;
+        let folder = saved.folder.as_deref().or(self.initial_folder.as_deref()).unwrap_or_default();
+        Some(format!("{}:{}", saved.account_id, flock_format::paths::file_key(folder)))
+    }
+
     /// For the status page: who's connected and which library, never a token. Never waits on Dropbox.
     pub fn snapshot(&self) -> Json {
         let state = self.lock();

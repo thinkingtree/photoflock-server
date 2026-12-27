@@ -151,10 +151,11 @@ pub fn fetch(
         fetched.left = queue.len();
         return fetched;
     }
-    let served = Some(match folder {
-        CloudFolder::Library => flock_protocol::Folder::Library,
-        CloudFolder::Other(_) => flock_protocol::Folder::Inbox,
-    });
+    let served = match folder {
+        CloudFolder::Library => Some(flock_protocol::Folder::Library),
+        // Only what's served as an Inbox has its thumbnails made here.
+        CloudFolder::Other(_) => downloaded.map(|_| flock_protocol::Folder::Inbox),
+    };
     status.begin_folder(&format!("{name} from Dropbox"), served);
     status.phase(Phase::Reading);
     status.progress(|p| {

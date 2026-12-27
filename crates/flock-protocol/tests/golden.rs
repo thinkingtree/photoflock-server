@@ -262,6 +262,7 @@ fn info() {
         waiting: 0,
         review: false,
         edits: None,
+        serves_inboxes: None,
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
@@ -507,7 +508,7 @@ fn inboxes_are_told_apart_by_their_ids() {
     };
     let folders = vec![inbox("folder-0123456789abcdef", Some(place), 2, None), inbox("folder-fedcba9876543210", None, 0, Some("it's gone"))];
     let json = format!(
-        r#"{{"folders":[{}],"helper":"h","name":"NAS","version":"0.18.0","device":"d","protocol":1,"protocols":[1]}}"#,
+        r#"{{"folders":[{}],"helper":"h","name":"NAS","version":"0.18.0","device":"d","protocol":1,"protocols":[1],"servesInboxes":true}}"#,
         folders
             .iter()
             .map(|f| f.to_json().to_compact())
@@ -517,5 +518,6 @@ fn inboxes_are_told_apart_by_their_ids() {
     );
     let info = Info::decode(json.as_bytes()).unwrap();
     assert_eq!(info.folders, folders);
+    assert_eq!(info.serves_inboxes, Some(true));
     assert_eq!(info.inboxes().map(|(_, inbox)| inbox.id.as_str()).collect::<Vec<_>>(), ["folder-0123456789abcdef", "folder-fedcba9876543210"]);
 }

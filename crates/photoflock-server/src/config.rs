@@ -159,7 +159,7 @@ struct KeptSource {
 pub const DROPBOX_READ_GB: u64 = 10;
 
 pub const USAGE: &str = "photoflock-server [--photos DIR | --no-photos] [--library DIR] [--library-photos DIR | --no-library-photos] [--data DIR] [--name NAME] [--interval SECONDS | --once]
-                [--other-folders PATH,... | --no-other-folders] [--dropbox-read-gb GB]
+                [--other-folders PATH,... | --no-other-folders] [--inbox DIR | --no-inbox] [--dropbox-read-gb GB]
                 [--status ADDRESS:PORT | --no-status] [--api ADDRESS:PORT | --no-api] [--dropbox]
 photoflock-server --config FILE   (settings as KEY=value lines, read after the environment; also PHOTOFLOCK_CONFIG)
 photoflock-server --health    (exits 0 when the status page answers on this machine)
@@ -189,7 +189,7 @@ photoflock-server service install | uninstall | start | stop    (Windows: the Ph
                  the folder holding --library when it holds more than hidden names),
                PHOTOFLOCK_OTHER_FOLDERS (Dropbox folders indexed beside the library, comma separated, default /Camera Uploads; \"off\"),
                PHOTOFLOCK_INBOX (a folder on this machine that new photos arrive in, served as an Inbox; unset: the Macs' own
-                 Inboxes in the library's Dropbox account; \"off\": none),
+                 Inboxes in the library's Dropbox account, those other folders or allowed on the status page; \"off\": none),
                PHOTOFLOCK_DROPBOX_READ_GB (gigabytes a pass may download to read photos no local folder holds, default 10; 0 for none),
                PHOTOFLOCK_WATCH_INBOX (on/off, default on: with the library in Dropbox, a change in the Inbox starts a pass over it),
                PHOTOFLOCK_DROPBOX_APP_KEY (the Dropbox app the helper signs in as; it has its own by default),
@@ -261,6 +261,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--library",
     "--library-photos",
     "--other-folders",
+    "--inbox",
     "--dropbox-read-gb",
     "--data",
     "--name",
@@ -304,6 +305,7 @@ impl Config {
             Some(kind) => HelperKind::parse(&kind.to_ascii_lowercase()).ok_or(format!("PHOTOFLOCK_DEVICE_KIND {kind}: nas, mac or windows"))?,
         };
         let library_folder = env("PHOTOFLOCK_LIBRARY_FOLDER").map(|f| expand_home(&f));
+        let mut inbox = env("PHOTOFLOCK_INBOX");
         let mut config = Config {
             // On Windows nothing is mounted for the server: no photo folder unless one is named.
             photos: match env("PHOTOFLOCK_PHOTOS").as_deref() {
@@ -325,13 +327,7 @@ impl Config {
                 Some(list) => folders(list),
                 None => OTHER_FOLDERS.iter().map(|f| f.to_string()).collect(),
             },
-            inbox: match env("PHOTOFLOCK_INBOX").as_deref() {
-                // Told to index no other folder, before there was an Inbox to serve: that still holds.
-                None if env("PHOTOFLOCK_OTHER_FOLDERS").as_deref() == Some("off") => InboxSetting::Off,
-                None | Some("auto") => InboxSetting::Auto,
-                Some("off") => InboxSetting::Off,
-                Some(path) => InboxSetting::At(expand_home(path)),
-            },
+            inbox: InboxSetting::Auto,
             watch_inbox: switch("PHOTOFLOCK_WATCH_INBOX", env("PHOTOFLOCK_WATCH_INBOX"), true)?,
             dropbox_read_bytes: gigabytes("PHOTOFLOCK_DROPBOX_READ_GB", env("PHOTOFLOCK_DROPBOX_READ_GB").as_deref())?,
             ffmpeg: crate::ffmpeg::configured(env("PHOTOFLOCK_FFMPEG").as_deref()),
@@ -415,6 +411,8 @@ impl Config {
                 "--no-library-photos" => config.library_photos_setting = LibraryPhotos::Off,
                 "--other-folders" => config.other_folders = folders(&value()?),
                 "--no-other-folders" => config.other_folders = vec![],
+                "--inbox" => inbox = Some(value()?),
+                "--no-inbox" => inbox = Some("off".into()),
                 "--dropbox-read-gb" => config.dropbox_read_bytes = gigabytes("--dropbox-read-gb", Some(&value()?))?,
                 "--data" => config.data = expand_home(&value()?),
                 "--name" => config.name = value()?,
@@ -430,6 +428,13 @@ impl Config {
                 other => return Err(format!("unknown argument {other}\n{USAGE}")),
             }
         }
+        config.inbox = match inbox.as_deref() {
+            // Told to index no other folder, before there was an Inbox to serve: that still holds.
+            None if config.other_folders.is_empty() => InboxSetting::Off,
+            None | Some("auto") => InboxSetting::Auto,
+            Some("off") => InboxSetting::Off,
+            Some(path) => InboxSetting::At(expand_home(path)),
+        };
         if config.interval == Some(0) {
             return Err("--interval must be at least 1 second".into());
         }
@@ -1040,6 +1045,18 @@ mod tests {
         // As `expand_home` finds it: `HOME`, or on Windows `USERPROFILE` where `HOME` isn't set.
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap();
         assert_eq!((config.photos, config.data), (Some(home.join("Archive")), home.join("data")));
+    }
+
+    #[test]
+    fn reading_no_other_folder_serves_no_inbox_unless_one_is_named() {
+        let inbox = |args: &[&str], environment: &[(&str, &str)]| parse(args, environment).unwrap().inbox;
+        assert_eq!(inbox(&[], &[]), InboxSetting::Auto);
+        assert_eq!(inbox(&["--no-other-folders"], &[]), InboxSetting::Off);
+        assert_eq!(inbox(&[], &[("PHOTOFLOCK_OTHER_FOLDERS", "off")]), InboxSetting::Off);
+        assert_eq!(inbox(&["--other-folders", "/Phone"], &[("PHOTOFLOCK_OTHER_FOLDERS", "off")]), InboxSetting::Auto);
+        assert_eq!(inbox(&["--no-other-folders"], &[("PHOTOFLOCK_INBOX", "/inbox")]), InboxSetting::At("/inbox".into()));
+        assert_eq!(inbox(&["--no-inbox"], &[("PHOTOFLOCK_INBOX", "/inbox")]), InboxSetting::Off);
+        assert_eq!(inbox(&["--inbox", "/new"], &[]), InboxSetting::At("/new".into()));
     }
 
     #[test]

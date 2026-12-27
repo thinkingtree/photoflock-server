@@ -199,7 +199,7 @@ impl Status {
     }
 
     /// The served folder being read now, and how far (`Info.reading`): none between passes, while making thumbnails
-    /// or previews, or while reading a folder that isn't served (an Inbox).
+    /// or previews, or while reading a folder that isn't served.
     pub fn reading(&self) -> Option<flock_protocol::Reading> {
         self.with(|s| {
             if !matches!(s.phase, Some(Phase::Listing | Phase::Reading | Phase::Publishing)) {

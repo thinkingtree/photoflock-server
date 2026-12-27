@@ -633,6 +633,8 @@ pub struct Info {
     /// Whether this device may send the changes made on it (`POST /v1/edits`): it's allowed, and they aren't switched off
     /// for it. None from a server that takes none.
     pub edits: Option<bool>,
+    /// Whether it serves the Macs' Inboxes (`inboxes`): false when it's told not to. None from a server older than that.
+    pub serves_inboxes: Option<bool>,
 }
 
 /// How far the helper is through reading a served folder (`Info.reading`).
@@ -672,6 +674,7 @@ impl Info {
             .set("protocols", self.protocols.clone())
             .maybe("reading", self.reading.as_ref().map(Reading::to_json))
             .maybe("review", self.review.then_some(true))
+            .maybe("servesInboxes", self.serves_inboxes)
             .set("version", self.version.as_str())
             .maybe("waiting", (self.waiting > 0).then_some(self.waiting))
             .build()
@@ -693,6 +696,7 @@ impl Info {
             waiting: json.get("waiting").and_then(Json::as_i64).unwrap_or(0),
             review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
             edits: json.get("edits").and_then(Json::as_bool),
+            serves_inboxes: json.get("servesInboxes").and_then(Json::as_bool),
         })
     }
 
