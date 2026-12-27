@@ -101,7 +101,7 @@ impl Paired {
 }
 
 /// A photo, RAW or video (a sidecar, a hidden or system name, or another file has no row).
-fn media(path: &str) -> Option<MediaKind> {
+pub(crate) fn media(path: &str) -> Option<MediaKind> {
     match kind_of_path(path) {
         Some(MediaKind::Sidecar) | None => None,
         Some(_) if path_is_ignored(path) => None,

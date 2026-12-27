@@ -153,6 +153,7 @@ fn config(sample: &Sample, id: &str, now: i64) -> Config {
         library_photos: None,
         library_photos_setting: LibraryPhotos::Off,
         other_folders: vec![],
+        inbox: photoflock_server::inboxes::InboxSetting::Auto,
         watch_inbox: false,
         dropbox_read_bytes: 0,
         ffmpeg: None,

@@ -31,6 +31,8 @@ pub struct State {
     pub folders: BTreeMap<String, String>,
     pub next_rev: u64,
     pub clock: i64,
+    /// Bytes of files sent by `download`, but for the library's own `.photoflock`.
+    pub sent: usize,
     /// Answers 429 to this many coming calls.
     pub throttle: usize,
     /// Answers 401 `expired_access_token` to this many coming calls.
@@ -328,12 +330,41 @@ fn handle(state: &Mutex<State>, request: &tiny_http::Request, body: &[u8]) -> ti
                         map.remove(".tag");
                     }
                     let data = file.data.clone();
+                    let range = request.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string());
+                    let range = range.as_deref().and_then(|r| r.strip_prefix("bytes=")?.split_once('-')).map(|(start, end)| {
+                        let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+                        start..(end + 1).min(data.len())
+                    });
+                    let (status, data) = range.map_or((200, data.clone()), |range| (206, data[range].to_vec()));
+                    if !path.contains("/.photoflock/") {
+                        s.sent += data.len();
+                    }
                     tiny_http::Response::from_data(data)
+                        .with_status_code(status)
                         .with_header(tiny_http::Header::from_bytes("Dropbox-API-Result", flock_dropbox_header(&meta)).unwrap())
                 }
                 None if s.folders.contains_key(&path) => refusal(409, "path/not_file/"),
                 None => refusal(409, "path/not_found/"),
             }
+        }
+        // Its own picture of a JPEG is the file itself here, and it makes none of anything else.
+        "2/files/get_thumbnail_batch" => {
+            let asked = rpc().and_then(|r| r.get("entries").and_then(Json::as_array).map(|a| a.to_vec())).unwrap_or_default();
+            let made = asked.iter().map(|entry| {
+                let path = entry.get("path").and_then(Json::as_str).unwrap_or("").to_lowercase();
+                match s.files.get(&path).filter(|_| path.ends_with(".jpg")) {
+                    Some(file) => {
+                        let mut meta = s.meta(&path).unwrap();
+                        if let Json::Object(map) = &mut meta {
+                            map.remove(".tag");
+                        }
+                        let picture = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &file.data);
+                        ObjectBuilder::new().set(".tag", "success").set("metadata", meta).set("thumbnail", picture).build()
+                    }
+                    None => ObjectBuilder::new().set(".tag", "failure").build(),
+                }
+            });
+            json_answer(200, &ObjectBuilder::new().set("entries", Json::Array(made.collect())).build())
         }
         "2/files/upload" => {
             let arg = arg(request).unwrap();

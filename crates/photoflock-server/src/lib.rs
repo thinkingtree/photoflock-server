@@ -14,6 +14,7 @@ pub mod edits;
 pub mod ffmpeg;
 pub mod http;
 pub mod inbox;
+pub mod inboxes;
 pub mod keys;
 pub mod library;
 pub mod owner;
@@ -37,8 +38,10 @@ use config::Config;
 use flock_format::browse_index::Role;
 use flock_format::dates::{DateFallback, Zone};
 use flock_format::envelope::Envelope;
+use flock_format::hashes::ContentHashes;
 use flock_format::json::Json;
 use flock_format::library::{is_active, is_valid_id, seen_at, LibraryDates, RecordedArchive, COLLECTION_PATH, DIGESTS_FOLDER};
+use flock_format::media_kind::{kind_of_path, MediaKind};
 use flock_media::row::RowRules;
 use flock_protocol::Folder;
 use flock_store::devices;
@@ -51,7 +54,7 @@ use std::fs;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -210,6 +213,8 @@ pub fn catalog_file(folder: Folder) -> &'static str {
     match folder {
         Folder::Archive => "catalog.sqlite",
         Folder::Library => "library.sqlite",
+        // Each has its own (`Inboxes`).
+        Folder::Inbox => "inboxes",
     }
 }
 
@@ -243,11 +248,25 @@ pub struct Helper {
     /// what to watch, and it tells [`Helper::wait`] when a pass over the Inbox is due. Started by
     /// [`Helper::watch_inbox`].
     pub inbox: Option<Arc<inbox::InboxWatch>>,
+    /// The Inboxes served (`inboxes.rs`), shared with the API.
+    pub inboxes: Arc<inboxes::Inboxes>,
+    /// When a full pass is due sooner than its time: photos left an Inbox, for the library, whose photos only a full
+    /// pass lists.
+    sooner: Option<Instant>,
+    /// When the last full pass started.
+    last_pass: Option<Instant>,
     /// What passes over the Inbox may still download until the next full pass refills it.
     inbox_budget: Budget,
     /// The library's generation the last pass started with (`library_changed`).
     library_used: u64,
 }
+
+/// Thumbnails asked of the cloud before what came is kept.
+const CLOUD_THUMBNAILS_AT_ONCE: usize = 100;
+/// How long after photos left the Inbox the library is read, for them to be listed there.
+const LIBRARY_AFTER_INBOX: Duration = Duration::from_secs(2 * 60);
+/// The least between the starts of two full passes when one is brought forward.
+const LEAST_BETWEEN_PASSES: Duration = Duration::from_secs(15 * 60);
 
 /// What [`Helper::wait`] waited for.
 #[derive(Debug, PartialEq, Eq)]
@@ -316,6 +335,7 @@ impl Helper {
             status.previews(previews.summary().to_json(previews.mode));
         }
         let library_used = library.generation();
+        let inboxes = Arc::new(inboxes::Inboxes::open(&config.data, &config.inbox));
         let inbox =
             (config.uses_dropbox() && config.watch_inbox).then(|| Arc::new(inbox::InboxWatch::new(inbox::Timing::default(), clock_for(&config))));
         Ok(Helper {
@@ -333,6 +353,9 @@ impl Helper {
             library,
             link,
             inbox,
+            inboxes,
+            sooner: None,
+            last_pass: None,
             inbox_budget: Budget::new(0),
             library_used,
         })
@@ -402,10 +425,22 @@ impl Helper {
         if let Some(link) = &self.link {
             link.retry();
         }
+        self.sooner = None;
+        self.last_pass = Some(Instant::now());
         // Passes over the Inbox until the next full pass share one budget, refilled here.
         self.inbox_budget = Budget::new(self.config.dropbox_read_bytes);
         self.library_used = self.library.generation();
-        self.on_pinned(|helper, writing| helper.pass_on(writing))
+        let result = self.on_pinned(|helper, writing| {
+            if !writing && helper.link.is_some() {
+                helper.inboxes.unreachable(helper.config.no_library());
+            }
+            helper.pass_on(writing)
+        });
+        if let Err(problem) = &result {
+            // The pass ended before it reached them.
+            self.inboxes.unreachable(problem);
+        }
+        result
     }
 
     /// Runs `body` with one library (`writing`: there is one) whatever's chosen on the page meanwhile
@@ -445,6 +480,7 @@ impl Helper {
             if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 return Next::Stop;
             }
+            let until = self.sooner.map_or(until, |sooner| sooner.min(until));
             if self.library_changed() || Instant::now() >= until {
                 return Next::Pass;
             }
@@ -479,8 +515,11 @@ impl Helper {
             // The devices as they are now, for the page while the scan runs.
             if let Ok(others) = devices::others(self.store.as_ref(), &self.id) {
                 self.status.devices(self.seen(&others, None, clock()));
+                if let Err(e) = self.find_inboxes(&others) {
+                    report.problems.push(e);
+                }
                 if let Some(inbox) = &self.inbox {
-                    inbox.set_targets(inbox::targets(&others, &self.config.other_folders, clock()), self.library_used);
+                    inbox.set_targets(inbox::targets(&others, &self.indexed_folders(), clock()), self.library_used);
                 }
             }
         }
@@ -496,7 +535,7 @@ impl Helper {
         let published = match self.config.photos.clone() {
             Some(photos) => {
                 self.status.begin_folder("Archive", Some(Folder::Archive));
-                let scan = scan::scan(&photos, &self.catalog, pass, &self.status, &self.stop);
+                let scan = scan::scan(&photos, &self.catalog, pass, &self.status, &self.stop, false);
                 report.files = scan.files.len();
                 report.read = scan.read;
                 report.reused = scan.reused;
@@ -532,7 +571,18 @@ impl Helper {
                 Ok(())
             }
         };
-        let indexes_more = self.config.library_photos.is_some() || !self.config.other_folders.is_empty();
+        // The Inbox on disk before the library: a photo sorted meanwhile is listed in both for a while, which a device
+        // tells by its content, and never in neither.
+        let mut inboxes_whole = true;
+        if !stopped {
+            let mut inbox_wanted = Vec::new();
+            inboxes_whole = self.index_disk_inbox(writing, &mut inbox_wanted, &mut report);
+            if pictures {
+                wanted.extend(inbox_wanted);
+            }
+        }
+        let folders = self.indexed_folders();
+        let indexes_more = self.config.library_photos.is_some() || !folders.is_empty();
         let library_served = roots.get(Folder::Library).is_some();
         if indexes_more && !stopped && !self.stop.load(std::sync::atomic::Ordering::SeqCst) {
             // The page shows the Archive's counts again for its thumbnails.
@@ -548,7 +598,7 @@ impl Helper {
                 report.library = Some(library.0);
             }
             // Read through the library's cloud account: a library in a folder on disk has none, and nothing to report.
-            let folders = if self.store.keeps_cloud_listing() { self.config.other_folders.clone() } else { Vec::new() };
+            let folders = if self.store.keeps_cloud_listing() { folders } else { Vec::new() };
             self.index_folders(&folders, writing, &mut budget, &mut report);
             self.cloud_reads.forget_unused(clock());
             self.status.restore_progress(archive_progress);
@@ -556,12 +606,17 @@ impl Helper {
             // The library's photos weren't read: what they want isn't known.
             complete &= !library_served;
         }
+        complete &= inboxes_whole;
         // A pass that wrote nothing while a library was connected skips its thumbnails, for the pass that follows at
         // once to publish without waiting for them (it makes them).
         let superseded = !writing && self.library_changed();
         if let Some(thumbnails) = self.thumbnails.clone().filter(|_| !stopped && !superseded && !self.stop.load(std::sync::atomic::Ordering::SeqCst))
         {
-            match thumbnails.make(&roots, &wanted, complete, self.now(), &self.status, &self.stop) {
+            let made = self
+                .inboxes
+                .digests()
+                .and_then(|elsewhere| thumbnails.make(&roots, &wanted, &elsewhere, complete, self.now(), &self.status, &self.stop));
+            match made {
                 Ok(made) => report.thumbnails = Some(made),
                 Err(e) => report.problems.push(format!("thumbnails: {e}")),
             }
@@ -707,7 +762,7 @@ impl Helper {
         let mut report = LibraryReport::default();
         let (Some(root), Some(catalog)) = (self.config.library_photos.clone(), self.library_catalog.as_ref()) else { return (report, vec![]) };
         self.status.begin_folder("Library", Some(Folder::Library));
-        let scan = scan::scan(&root, catalog, pass, &self.status, &self.stop);
+        let scan = scan::scan(&root, catalog, pass, &self.status, &self.stop, false);
         let mut problems: Vec<String> = scan.problems.iter().map(|p| format!("library photos: {p}")).collect();
         report.files = scan.files.len();
         report.read = scan.read;
@@ -813,6 +868,25 @@ impl Helper {
             return (paired, None);
         }
         let scratch = self.config.data.join("download.tmp");
+        // The cloud makes no thumbnail of a video: made while its bytes are here.
+        let thumbnail = |file: &CloudFile, scratch: &std::path::Path, hashes: &ContentHashes, facts: &flock_media::MediaFacts| {
+            let (Some(thumbnails), Some(kind @ MediaKind::Video)) = (&self.thumbnails, kind_of_path(&file.path)) else { return };
+            let Some((size, modified_ns)) = photos::open(scratch).ok().and_then(|f| photos::stamp(&f)) else { return };
+            let wanted = thumbs::Wanted {
+                folder: Folder::Inbox,
+                path: file.path.clone(),
+                sha256: hashes.sha256,
+                kind,
+                size,
+                modified_ns,
+                orientation: facts.orientation.unwrap_or(1),
+                orientation_known: facts.orientation.is_some(),
+                width: facts.width,
+                height: facts.height,
+            };
+            let _ = thumbnails.make_downloaded(scratch, &wanted, clock(), &self.stop);
+        };
+        let served = matches!(folder, CloudFolder::Other(folder) if self.inboxes.in_cloud(folder).is_some());
         let fetched = cloud_reads::fetch(
             self.store.as_ref(),
             folder,
@@ -824,9 +898,179 @@ impl Helper {
             clock(),
             &self.status,
             &self.stop,
+            served.then_some(&thumbnail as cloud_reads::Downloaded),
         );
         let paired = if fetched.read > 0 { pairing::pair(cloud, read, rules, &from_cloud, self.on_a_mac()) } else { paired };
         (paired, Some(fetched))
+    }
+
+    /// The cloud folders indexed: those named (`PHOTOFLOCK_OTHER_FOLDERS`), and the Inboxes served from the cloud.
+    fn indexed_folders(&self) -> Vec<String> {
+        let mut folders = self.config.other_folders.clone();
+        for inbox in self.inboxes.cloud_folders() {
+            if !folders.iter().any(|f| flock_format::paths::file_key(f) == flock_format::paths::file_key(&inbox)) {
+                folders.push(inbox);
+            }
+        }
+        folders
+    }
+
+    /// Works out which Inboxes there are from the device files (`inboxes::found`), and serves those.
+    fn find_inboxes(&self, others: &[Envelope]) -> Result<(), String> {
+        if self.config.inbox == inboxes::InboxSetting::Off {
+            return self.inboxes.set(vec![]);
+        }
+        let disk = self.inboxes.on_disk();
+        let digest = |path: &str| Some(crate::db::lock(&disk.as_ref()?.catalog).previous(path).ok()??.hashes.sha256);
+        let library = self.store.cloud_library_folder();
+        self.inboxes.set(inboxes::found(
+            others,
+            &inboxes::Circumstances {
+                helper: &self.id,
+                disk: self.inboxes.disk.as_deref(),
+                digest: &digest,
+                library: library.as_deref(),
+                before: disk.as_ref().and_then(|disk| disk.inbox.place.clone()),
+                now: self.now(),
+            },
+        ))
+    }
+
+    /// Reads the Inbox on this machine's disks, when there is one, into its catalog and its photos' base layer.
+    /// `wanted` gets its photos for their thumbnails and previews. Whether what it wants is all known.
+    fn index_disk_inbox(&mut self, writing: bool, wanted: &mut Vec<thumbs::Wanted>, report: &mut Report) -> bool {
+        let Some(root) = self.config.inbox_folder().map(std::path::Path::to_path_buf) else { return true };
+        // With no library yet there are no device files to find it from: it's served all the same.
+        if self.inboxes.on_disk().is_none() {
+            if let Err(e) = self.find_inboxes(&[]) {
+                report.problems.push(e);
+            }
+        }
+        let Some(served) = self.inboxes.on_disk() else { return false };
+        let id = served.inbox.id.clone();
+        let mut folder = FolderReport { folder: root.display().to_string(), ..Default::default() };
+        let read = (|| -> Result<bool, String> {
+            let catalog = self.inboxes.catalog(&id)?;
+            if let Err(problem) = self.config.check_inbox() {
+                let _ = catalog.finish_pass(Some(&problem));
+                return Err(problem);
+            }
+            self.status.begin_folder("Inbox", Some(Folder::Inbox));
+            let pass = catalog.next_pass().map_err(|e| e.to_string())?;
+            let scan = scan::scan(&root, &catalog, pass, &self.status, &self.stop, true);
+            report.problems.extend(scan.problems.iter().map(|p| format!("Inbox: {p}")));
+            scan.settle(&catalog, pass);
+            wanted.extend(scan.wanted(Folder::Inbox));
+            if scan.stopped {
+                return Ok(false);
+            }
+            let problem = (!scan.complete).then(|| match scan.problems.first() {
+                Some(problem) => format!("part of it couldn't be read: {problem}"),
+                None => "part of it couldn't be read".into(),
+            });
+            let _ = catalog.finish_pass(problem.as_deref());
+            (folder.listed, folder.indexed) = (scan.files.len(), scan.files.len());
+            if writing && scan.complete {
+                self.status.phase(Phase::Publishing);
+                let (rules, zone_name) = self.rules(self.now())?;
+                let paired = pairing::pair(None, &scan.files, &rules, &|_| None, false);
+                let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
+                // No folder of the cloud account: a reader finds it by the ID the server gives its Inbox.
+                let (_, base) = self.publish_root(&catalog, Role::Folder, &id, None, &zone_name, &paired, None, &others)?;
+                folder.base = Some(base);
+            }
+            Ok(scan.complete)
+        })();
+        let whole = read.unwrap_or_else(|problem| {
+            folder.note = Some(problem);
+            false
+        });
+        report.folders.push(folder);
+        whole
+    }
+
+    /// Lists in the served Inbox at the cloud's `folder` what was read of the photos there (`listing`, of which
+    /// `not_read` haven't been), and gets their thumbnails from the cloud. How many photos left it since.
+    fn fill_inbox(&self, folder: &str, listing: &[CloudFile], not_read: usize) -> Result<usize, String> {
+        let Some(served) = self.inboxes.in_cloud(folder) else { return Ok(0) };
+        let catalog = self.inboxes.catalog(&served.inbox.id)?;
+        // An Inbox inside this one lists its own.
+        let inside = self.inboxes.inside(folder);
+        let others = |path: &str| {
+            let key = flock_format::paths::file_key(path);
+            inside.iter().any(|inner| key.strip_prefix(inner.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        };
+        let now = self.now();
+        let mut listed: Vec<(String, ContentHashes)> = Vec::new();
+        let fill = |listed: &mut Vec<(String, ContentHashes)>| -> rusqlite::Result<usize> {
+            let before = catalog.digests()?;
+            let pass = catalog.next_pass()?;
+            let mut changed = false;
+            catalog.begin()?;
+            for file in listing.iter().filter(|file| pairing::media(&file.path).is_some() && !others(&file.path)) {
+                let (Some(hash), Some(size), Some(modified)) = (&file.content_hash, file.size, file.modified) else { continue };
+                let Some(read) = self.cloud_reads.get(hash, now) else { continue };
+                let known = catalog::Known {
+                    path: file.path.clone(),
+                    size,
+                    modified_ns: modified.saturating_mul(1_000_000_000),
+                    inode: 0,
+                    sidecar: String::new(),
+                    hashes: read.hashes,
+                    facts: read.facts,
+                };
+                listed.push((known.path.clone(), known.hashes));
+                let same = catalog
+                    .current(&known.path, known.size, known.modified_ns, 0, "")?
+                    .is_some_and(|before| before.hashes == known.hashes && before.facts.to_json() == known.facts.to_json());
+                if same {
+                    catalog.touch(&known.path, pass)?;
+                } else {
+                    catalog.record(&known, pass)?;
+                    changed = true;
+                }
+            }
+            changed |= catalog.forget_unseen(pass)? > 0;
+            if changed {
+                catalog.set_state("generation", Some(&pass.to_string()))?;
+            }
+            inboxes::set_unread(&catalog, not_read)?;
+            catalog.finish_pass(None)?;
+            catalog.commit()?;
+            let here: std::collections::HashSet<[u8; 32]> = listed.iter().map(|(_, hashes)| hashes.sha256).collect();
+            Ok(before.iter().filter(|sha256| !here.contains(*sha256)).count())
+        };
+        let left = fill(&mut listed).map_err(|e| format!("inbox catalog: {e}"))?;
+        if let Some(thumbnails) = &self.thumbnails {
+            self.cloud_thumbnails(thumbnails, folder, &listed)?;
+        }
+        Ok(left)
+    }
+
+    /// Asks the cloud for the thumbnails `photos` (each a path in `folder`, and its SHA-256) lack: far smaller than the
+    /// photos, which are never downloaded for this.
+    fn cloud_thumbnails(&self, thumbnails: &thumbs::Thumbnails, folder: &str, photos: &[(String, ContentHashes)]) -> Result<(), String> {
+        let digests: Vec<[u8; 32]> = photos.iter().map(|(_, hashes)| hashes.sha256).collect();
+        let mut lacking = thumbnails.lacking(&digests, self.now()).map_err(|e| format!("thumbnails: {e}"))?;
+        // Copies of one photo once.
+        let asked: Vec<&(String, ContentHashes)> = photos.iter().filter(|(_, hashes)| lacking.remove(&hashes.sha256)).collect();
+        for batch in asked.chunks(CLOUD_THUMBNAILS_AT_ONCE) {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
+            let paths: Vec<&str> = batch.iter().map(|(path, _)| path.as_str()).collect();
+            let made = self.store.cloud_pictures(CloudFolder::Other(folder), &paths).map_err(|e| format!("thumbnails from the cloud: {e}"))?;
+            for ((_, hashes), picture) in batch.iter().zip(made) {
+                // Of the content read, or of nothing: one of a photo that changed since is never kept under this digest.
+                let hash = flock_format::hashes::hex(&hashes.dropbox);
+                let same = picture.as_ref().is_none_or(|picture| picture.content_hash.as_deref() == Some(hash.as_str()));
+                if same {
+                    let jpeg = picture.as_ref().map(|picture| picture.jpeg.as_slice());
+                    thumbnails.keep_cloud(&hashes.sha256, jpeg, self.now()).map_err(|e| format!("thumbnails: {e}"))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Indexes each of `folders` ([`index_folder`](Self::index_folder)) into `report`, until asked to stop.
@@ -848,6 +1092,7 @@ impl Helper {
     fn index_folder(&mut self, folder: &str, writing: bool, budget: &mut Budget) -> (FolderReport, Vec<String>) {
         let clock = self.clock();
         let id = flock_format::browse_index::folder_layer_id(folder);
+        let mut left = 0;
         let mut report = FolderReport { folder: folder.to_string(), ..Default::default() };
         let mut problems = Vec::new();
         let outcome = (|| -> Result<(), String> {
@@ -862,9 +1107,22 @@ impl Helper {
                 inbox.covered(folder, listed_at);
             }
             let (rules, zone_name) = self.rules(clock())?;
-            self.status.begin_folder(folder, None);
+            self.status.begin_folder(folder, self.inboxes.in_cloud(folder).map(|_| Folder::Inbox));
+            // What's been read is served before the rest downloads, which can take hours.
+            let already = pairing::pair(Some(&listing), &[], &rules, &|hash| self.cloud_reads.get(hash, clock()), false);
+            let not_read = already.not_read();
+            drop(already);
+            match self.fill_inbox(folder, &listing, not_read) {
+                Ok(gone) => left = gone,
+                Err(e) => problems.push(format!("{folder}: {e}")),
+            }
             let (paired, downloaded) = self.pair_and_download(Some(&listing), &[], &rules, CloudFolder::Other(folder), folder, budget);
             problems.extend(downloaded.as_ref().map(|d| d.problems.clone()).unwrap_or_default());
+            if downloaded.as_ref().is_some_and(|d| d.read > 0) {
+                if let Err(e) = self.fill_inbox(folder, &listing, paired.not_read()) {
+                    problems.push(format!("{folder}: {e}"));
+                }
+            }
             report.downloaded = downloaded;
             report.listed = paired.listed;
             report.indexed = paired.from_cloud;
@@ -876,8 +1134,18 @@ impl Helper {
             Ok(())
         })();
         if let Err(e) = outcome {
+            // Not read through: said with the Inbox, whose photos stay listed as they were.
+            if let Some(served) = self.inboxes.in_cloud(folder).filter(|_| self.stopped().is_ok() && report.listed == 0) {
+                self.inboxes.problem(&served.inbox.id, &e);
+            }
             report.note = Some(e);
             publish::forget_shrink_watches(&self.catalog, &id);
+        }
+        if left > 0 && self.config.library_photos.is_some() {
+            // Time for a Mac to finish sorting, and for the library's mirror to get the photos.
+            let soon = Instant::now() + LIBRARY_AFTER_INBOX;
+            let earliest = self.last_pass.map_or(soon, |last| soon.max(last + LEAST_BETWEEN_PASSES));
+            self.sooner.get_or_insert(earliest);
         }
         (report, problems)
     }

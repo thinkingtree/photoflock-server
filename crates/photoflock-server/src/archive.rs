@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 
 /// Whether `sample` is in `root` as recorded: the same size, and the same SHA-256 where both are known (`digest` gives
 /// the helper's own, from its catalog). Only a plain relative path inside `root` is looked at.
-fn found(root: &Path, sample: &FolderSample, digest: &dyn Fn(&str) -> Option<[u8; 32]>) -> bool {
+pub(crate) fn found(root: &Path, sample: &FolderSample, digest: &dyn Fn(&str) -> Option<[u8; 32]>) -> bool {
     let relative = Path::new(&sample.path);
     if sample.path.is_empty()
         || relative.components().any(|c| !matches!(c, Component::Normal(_)))

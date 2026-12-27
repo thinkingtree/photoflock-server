@@ -64,6 +64,19 @@ pub fn recorded_archive_id(envelope: &Envelope) -> Option<&str> {
     envelope.value.get("archiveIDs")?.get("archive")?.get("id")?.as_str().filter(|id| is_valid_id(id))
 }
 
+/// The samples a device file records of its folder for `role`: none without the folder, or for one with none.
+pub fn folder_samples(envelope: &Envelope, role: &str) -> Vec<FolderSample> {
+    let items = recorded_folder(envelope, role).and_then(|folder| folder.get("samples")).and_then(Json::as_array);
+    let sample = |item: &Json| {
+        Some(FolderSample {
+            path: item.get("path")?.as_str()?.to_string(),
+            size: item.get("size")?.as_f64()? as i64,
+            sha256: item.get("sha256").and_then(Json::as_str).map(String::from),
+        })
+    };
+    items.map(|items| items.iter().filter_map(sample).collect()).unwrap_or_default()
+}
+
 impl RecordedArchive {
     /// The Archive a device file records with its folder; nil without either.
     pub fn from_device(envelope: &Envelope) -> Option<RecordedArchive> {
@@ -71,22 +84,7 @@ impl RecordedArchive {
         let since = parse_iso8601(envelope.value.get("archiveIDs")?.get("archive")?.get("since")?.as_str()?)?;
         let folder = recorded_folder(envelope, ARCHIVE_ROLE)?;
         folder.get("kind")?.as_str()?;
-        let samples = folder
-            .get("samples")
-            .and_then(Json::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        Some(FolderSample {
-                            path: item.get("path")?.as_str()?.to_string(),
-                            size: item.get("size")?.as_f64()? as i64,
-                            sha256: item.get("sha256").and_then(Json::as_str).map(String::from),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let samples = folder_samples(envelope, ARCHIVE_ROLE);
         Some(RecordedArchive { device: envelope.id.clone(), archive_id: archive_id.into(), since, samples })
     }
 }

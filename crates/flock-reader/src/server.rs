@@ -319,6 +319,7 @@ fn not_served(folder: Folder) -> StoreError {
     let name = match folder {
         Folder::Library => "the library",
         Folder::Archive => "an Archive",
+        Folder::Inbox => "an Inbox",
     };
     StoreError::Refused(format!("this server doesn't serve {name}"))
 }

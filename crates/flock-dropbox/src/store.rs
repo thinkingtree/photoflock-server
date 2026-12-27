@@ -333,6 +333,28 @@ impl Store for DropboxStore {
         let sink = crate::client::Sink { file: to.file, size: to.size, stop: to.stop };
         Ok(self.client.download_to(&full, sink).map_err(remote)?.is_some())
     }
+
+    fn cloud_open(&self, folder: CloudFolder, path: &str, range: Option<std::ops::Range<u64>>) -> Result<Option<flock_store::CloudBody>> {
+        let full = format!("{}/{}", self.cloud_folder(folder)?, Self::relative(path)?);
+        let opened = self.client.open(&full, range).map_err(remote)?;
+        Ok(opened.map(|(meta, reader)| flock_store::CloudBody { content_hash: meta.content_hash.map(|h| h.to_ascii_lowercase()), reader }))
+    }
+
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<flock_store::CloudPicture>>> {
+        let folder = self.cloud_folder(folder)?;
+        let full: Vec<String> = paths.iter().map(|path| Ok(format!("{folder}/{}", Self::relative(path)?))).collect::<Result<_>>()?;
+        let mut pictures = Vec::with_capacity(full.len());
+        for batch in full.chunks(crate::client::PICTURES_AT_ONCE) {
+            pictures.extend(self.client.pictures(batch).map_err(remote)?.into_iter().map(|made| {
+                made.map(|(meta, jpeg)| flock_store::CloudPicture { content_hash: meta.content_hash.map(|h| h.to_ascii_lowercase()), jpeg })
+            }));
+        }
+        Ok(pictures)
+    }
+
+    fn cloud_library_folder(&self) -> Option<String> {
+        Some(self.library_folder().to_string())
+    }
 }
 
 #[cfg(test)]

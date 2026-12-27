@@ -46,6 +46,20 @@ pub enum CloudFolder<'a> {
     Other(&'a str),
 }
 
+/// A file of a cloud folder, opened (`Store::cloud_open`).
+pub struct CloudBody {
+    /// The storage's content hash of what's read, lowercase hex: which content this is, known before any of it is read.
+    pub content_hash: Option<String>,
+    pub reader: Box<dyn std::io::Read + Send>,
+}
+
+/// A small picture of a file of a cloud folder, as the storage made it: upright, a JPEG.
+pub struct CloudPicture {
+    /// The content it's a picture of, as `CloudFile::content_hash`.
+    pub content_hash: Option<String>,
+    pub jpeg: Vec<u8>,
+}
+
 /// Paths are relative to the store and `/`-separated.
 pub trait Store: Send + Sync {
     /// The file's bytes; nil when there's no file.
@@ -113,6 +127,23 @@ pub trait Store: Send + Sync {
     fn cloud_download(&self, folder: CloudFolder, path: &str, to: Download) -> Result<bool> {
         let _ = (folder, path, to);
         Err(StoreError::Refused("this storage doesn't download files".into()))
+    }
+    /// Opens the file at `path` (as `cloud_files` lists it) in `folder`, or `range` of its bytes, to be read as it
+    /// arrives and kept nowhere; nil when it's gone. Read-only, as `cloud_download`.
+    fn cloud_open(&self, folder: CloudFolder, path: &str, range: Option<std::ops::Range<u64>>) -> Result<Option<CloudBody>> {
+        let _ = (folder, path, range);
+        Err(StoreError::Refused("this storage doesn't open files".into()))
+    }
+    /// The storage's own small pictures of the files at `paths` in `folder`, in order, without downloading the files:
+    /// nil for one it has none of. As many as are asked for; the storage's calls are batched here.
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<CloudPicture>>> {
+        let _ = folder;
+        Ok(paths.iter().map(|_| None).collect())
+    }
+    /// The path of the folder holding this `.photoflock` from the cloud account's top ("" for the top itself); nil for
+    /// storage that isn't a cloud account.
+    fn cloud_library_folder(&self) -> Option<String> {
+        None
     }
 }
 
@@ -539,5 +570,14 @@ impl Store for ScopedStore {
     }
     fn cloud_download(&self, folder: CloudFolder, path: &str, to: Download) -> Result<bool> {
         self.inner.cloud_download(folder, path, to)
+    }
+    fn cloud_open(&self, folder: CloudFolder, path: &str, range: Option<std::ops::Range<u64>>) -> Result<Option<CloudBody>> {
+        self.inner.cloud_open(folder, path, range)
+    }
+    fn cloud_pictures(&self, folder: CloudFolder, paths: &[&str]) -> Result<Vec<Option<CloudPicture>>> {
+        self.inner.cloud_pictures(folder, paths)
+    }
+    fn cloud_library_folder(&self) -> Option<String> {
+        self.inner.cloud_library_folder()
     }
 }

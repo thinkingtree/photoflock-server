@@ -132,11 +132,13 @@ pub fn holds_more_than_hidden(mut entries: fs::ReadDir) -> bool {
     entries.any(|e| e.is_ok_and(|e| !flock_format::media_kind::is_ignored_name(&e.file_name().to_string_lossy())))
 }
 
-pub fn scan(root: &Path, catalog: &Catalog, pass: i64, status: &Status, stop: &AtomicBool) -> Scan {
+/// `may_be_empty`: a folder that empties in ordinary use (an Inbox once it's sorted), where nothing is what there is,
+/// not a sign that it isn't mounted.
+pub fn scan(root: &Path, catalog: &Catalog, pass: i64, status: &Status, stop: &AtomicBool, may_be_empty: bool) -> Scan {
     let mut scan = Scan { complete: true, ..Default::default() };
     // Hidden and system names don't count: a library's mirror always holds its `.photoflock`.
     match fs::read_dir(root).map(|entries| !holds_more_than_hidden(entries)) {
-        Ok(true) => {
+        Ok(true) if !may_be_empty => {
             scan.complete = false;
             scan.problems.push(format!("{} is empty: is the photo folder mounted?", root.display()));
             return scan;
@@ -146,7 +148,7 @@ pub fn scan(root: &Path, catalog: &Catalog, pass: i64, status: &Status, stop: &A
             scan.problems.push(format!("{}: {e}", root.display()));
             return scan;
         }
-        Ok(false) => {}
+        Ok(_) => {}
     }
     status.phase(Phase::Listing);
     let mut listed = Vec::new();

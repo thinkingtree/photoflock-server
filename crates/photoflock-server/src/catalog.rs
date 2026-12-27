@@ -190,6 +190,13 @@ impl Catalog {
         self.state("generation").ok().flatten().and_then(|g| g.parse().ok()).unwrap_or(0)
     }
 
+    /// The SHA-256 of every file listed.
+    pub fn digests(&self) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut statement = self.db.prepare_cached("SELECT DISTINCT sha256 FROM files")?;
+        let rows = statement.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|b| b.try_into().ok()).collect())
+    }
+
     pub fn begin(&self) -> rusqlite::Result<()> {
         self.db.execute_batch("BEGIN")
     }

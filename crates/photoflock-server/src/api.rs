@@ -8,6 +8,7 @@ use crate::access::{Access, Admitted, Bearer, Known, Source};
 use crate::catalog::Catalog;
 use crate::edits::Edits;
 use crate::http::{self, Body, Handler, Peer, Request, Response};
+use crate::inboxes::{self, Inboxes, ServedInbox};
 use crate::keys::{Issuer, Keys, PairingKeys};
 use crate::photos;
 use crate::previews::Previews;
@@ -20,6 +21,7 @@ use flock_protocol::{
     encode_previews, frame, AllowedHow, ApiError, DataEntry, DataPage, DeviceAction, DeviceEdits, EditsRequest, EnrolRequest, Enrolled, ErrorCode,
     FileKind, Folder, Hello, Info, ListingEntry, ListingPage, PreviewHeader, PreviewsRequest, RemoteProofRequest, ThumbnailsRequest, PROTOCOLS,
 };
+use flock_store::{CloudFolder, Store};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,11 +54,49 @@ pub struct Served {
     pub paired_only: bool,
 }
 
+/// One folder a request is about: a `Served`, or one of the Inboxes.
+struct Place<'a> {
+    folder: Folder,
+    catalog: &'a Mutex<Catalog>,
+    paired_only: bool,
+    at: At<'a>,
+}
+
+enum At<'a> {
+    Disk(&'a Path),
+    /// A folder of the library's cloud account.
+    Cloud(&'a str),
+    /// Listed only to say why it can't be read.
+    Nowhere,
+}
+
+/// A listed file, opened (or, for a `HEAD`, only described).
+struct Opened {
+    path: String,
+    size: u64,
+    /// Its entity tag, when it's known to hold the content listed.
+    tag: Option<String>,
+    from: From,
+}
+
+enum From {
+    Disk(std::fs::File),
+    /// In the cloud, by the content hash listed: opened there once the range is known.
+    Cloud {
+        folder: String,
+        content_hash: String,
+    },
+}
+
 pub struct Api {
     pub helper: String,
     pub name: String,
     /// The folders served, in `Folder` order (`Config::served`).
     pub folders: Vec<Served>,
+    /// The Inboxes served, which passes find.
+    pub inboxes: Arc<Inboxes>,
+    /// The library's storage, for what's served from its cloud account.
+    pub store: Arc<dyn Store>,
     /// The library's `.photoflock`, read for `/v1/library/data*` when the library is served.
     pub library_data: Option<PathBuf>,
     pub thumbnails: Arc<Thumbnails>,
@@ -146,8 +186,8 @@ pub fn is_served_data(path: &str) -> bool {
 
 /// Whether a cloud library's mirror holds the library the helper reads through the cloud: its `library.json` names
 /// the ID the last pass read (a mirror of another folder, or not synced yet, serves no `.photoflock`).
-fn mirrors_the_library(served: &Served, data: &Path) -> bool {
-    let Some(id) = crate::db::lock(&served.catalog).state(crate::LIBRARY_ID_STATE).ok().flatten() else { return false };
+fn mirrors_the_library(served: &Place, data: &Path) -> bool {
+    let Some(id) = crate::db::lock(served.catalog).state(crate::LIBRARY_ID_STATE).ok().flatten() else { return false };
     let Ok(bytes) = std::fs::read(data.join(flock_format::library::LIBRARY_PATH)) else { return false };
     flock_format::envelope::Envelope::decode(&bytes).ok().is_some_and(|envelope| flock_format::library::library_id(&envelope) == Some(id.as_str()))
 }
@@ -201,8 +241,18 @@ fn data_files(root: &Path) -> std::io::Result<Vec<DataEntry>> {
 }
 
 impl Api {
-    fn served(&self, folder: Folder) -> Option<&Served> {
-        self.folders.iter().find(|f| f.folder == folder)
+    fn served(&self, folder: Folder) -> Option<Place<'_>> {
+        let served = self.folders.iter().find(|f| f.folder == folder)?;
+        Some(Place { folder, catalog: &served.catalog, paired_only: served.paired_only, at: At::Disk(&served.root) })
+    }
+
+    fn inbox<'a>(&'a self, served: &'a ServedInbox) -> Place<'a> {
+        let at = match &served.inbox.at {
+            inboxes::At::Disk => self.inboxes.disk.as_deref().map_or(At::Nowhere, At::Disk),
+            inboxes::At::Cloud(folder) => At::Cloud(folder),
+            inboxes::At::Nowhere(_) => At::Nowhere,
+        };
+        Place { folder: Folder::Inbox, catalog: &served.catalog, paired_only: false, at }
     }
 
     fn hello(&self, request: &Request) -> Response {
@@ -276,20 +326,22 @@ impl Api {
     }
 
     fn info(&self, known: Known) -> Response {
-        let folders = self
-            .folders
-            .iter()
-            .map(|served| {
-                let catalog = crate::db::lock(&served.catalog);
-                flock_protocol::ServedFolder {
-                    folder: served.folder,
-                    files: catalog.count(served.paired_only).unwrap_or(0),
-                    generation: catalog.generation(),
-                    ready: catalog.ready(),
-                    problem: catalog.problem(),
-                }
-            })
-            .collect();
+        let describe = |folder, catalog: &Mutex<Catalog>, paired_only, inbox| {
+            let catalog = crate::db::lock(catalog);
+            flock_protocol::ServedFolder {
+                folder,
+                files: catalog.count(paired_only).unwrap_or(0),
+                generation: catalog.generation(),
+                ready: catalog.ready(),
+                problem: catalog.problem(),
+                inbox,
+            }
+        };
+        let mut folders: Vec<_> = self.folders.iter().map(|f| describe(f.folder, &f.catalog, f.paired_only, None)).collect();
+        folders.extend(self.inboxes.all().iter().map(|served| {
+            let inbox = flock_protocol::ServedInbox { id: served.inbox.id.clone(), place: served.inbox.place.clone(), unread: served.unread() };
+            describe(Folder::Inbox, &served.catalog, false, Some(inbox))
+        }));
         let (waiting, review) = if known.grant.is_some() { self.access.to_decide(known.grant.as_deref()) } else { (0, false) };
         let edits = known.grant.is_some() && self.access.may_edit(&known.device);
         let info = Info {
@@ -364,10 +416,10 @@ impl Api {
         }
     }
 
-    fn listing(&self, served: &Served, request: &Request) -> Response {
+    fn listing(&self, served: &Place, request: &Request) -> Response {
         let after = request.query("after").unwrap_or("");
         let limit = request.query("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(PAGE).clamp(1, PAGE_LIMIT);
-        let catalog = crate::db::lock(&served.catalog);
+        let catalog = crate::db::lock(served.catalog);
         // The generation is read first: a pass that changes the catalog meanwhile makes it newer, never older.
         let generation = catalog.generation();
         let files = match catalog.page(after, limit + 1, served.paired_only) {
@@ -436,28 +488,57 @@ impl Api {
     /// The file a request names, if its folder's catalog lists it and it's a plain file inside the folder, with its
     /// entity tag: the catalog's SHA-256, when the file is still as the catalog read it (else none, and a device
     /// checks what it gets against the listing's digest).
-    fn file(&self, served: &Served, request: &Request) -> Result<(String, std::fs::File, u64, Option<String>), Response> {
-        let not_found = || error(ErrorCode::NotFound, &format!("no such file in the {} folder", served.folder.as_str()));
+    fn file(&self, place: &Place, request: &Request) -> Result<Opened, Response> {
+        let not_found = || error(ErrorCode::NotFound, &format!("no such file in the {} folder", place.folder.as_str()));
         let Some(path) = request.query("path") else { return Err(error(ErrorCode::BadRequest, "path is required")) };
         let known = {
-            let catalog = crate::db::lock(&served.catalog);
-            if served.paired_only && !catalog.is_paired(path).unwrap_or(false) {
+            let catalog = crate::db::lock(place.catalog);
+            if place.paired_only && !catalog.is_paired(path).unwrap_or(false) {
                 return Err(not_found());
             }
             catalog.previous(path).ok().flatten().ok_or_else(not_found)?
         };
-        let file = photos::open_inside(&served.root, path).ok().flatten().ok_or_else(not_found)?;
+        let listed = format!("\"{}\"", hex(&known.hashes.sha256));
+        let root = match place.at {
+            At::Disk(root) => root,
+            At::Cloud(folder) => {
+                let from = From::Cloud { folder: folder.into(), content_hash: hex(&known.hashes.dropbox) };
+                return Ok(Opened { path: path.into(), size: known.size.max(0) as u64, tag: Some(listed), from });
+            }
+            At::Nowhere => return Err(not_found()),
+        };
+        let file = photos::open_inside(root, path).ok().flatten().ok_or_else(not_found)?;
         let (size, modified_ns) = photos::stamp(&file).ok_or_else(not_found)?;
-        let tag = (size == known.size && modified_ns == known.modified_ns).then(|| format!("\"{}\"", hex(&known.hashes.sha256)));
+        let tag = (size == known.size && modified_ns == known.modified_ns).then_some(listed);
         // A mirror's file that changed since it was paired holds bytes Dropbox's listing never vouched for.
-        if served.paired_only && tag.is_none() {
+        if place.paired_only && tag.is_none() {
             return Err(not_found());
         }
-        Ok((path.to_string(), file, size as u64, tag))
+        Ok(Opened { path: path.into(), size: size as u64, tag, from: From::Disk(file) })
     }
 
-    fn original(&self, served: &Served, request: &Request) -> Response {
-        let (path, file, size, tag) = match self.file(served, request) {
+    /// `length` bytes of `opened` from `start`. What's in the cloud is passed on as it arrives, kept nowhere, and only
+    /// while it's the content listed.
+    fn body(&self, opened: From, path: &str, start: u64, length: u64, whole: bool, head: bool) -> Result<Body, Response> {
+        let (folder, content_hash) = match opened {
+            From::Disk(file) => return Ok(Body::File { file, start, length }),
+            From::Cloud { folder, content_hash } => (folder, content_hash),
+        };
+        // Only described: nothing is opened in the cloud for it.
+        if head || length == 0 {
+            return Ok(Body::Stream { reader: Box::new(std::io::empty()), length });
+        }
+        let range = (!whole).then(|| start..start + length);
+        match self.store.cloud_open(CloudFolder::Other(&folder), path, range) {
+            Ok(Some(body)) if body.content_hash.as_deref() == Some(content_hash.as_str()) => Ok(Body::Stream { reader: body.reader, length }),
+            // Gone, or another photo by the name, since it was listed.
+            Ok(_) => Err(error(ErrorCode::NotFound, "that photo moved or changed: look at the listing again")),
+            Err(e) => Err(error(ErrorCode::Busy, &format!("the cloud storage: {e}")).with("Retry-After", "5")),
+        }
+    }
+
+    fn original(&self, place: &Place, request: &Request) -> Response {
+        let Opened { path, size, tag, from } = match self.file(place, request) {
             Ok(found) => found,
             Err(response) => return response,
         };
@@ -465,17 +546,19 @@ impl Api {
         // the catalog read it) gets the whole file, never bytes of two versions stitched together.
         let same = request.header("if-range").is_none_or(|asked| tag.as_deref() == Some(asked));
         let range = if same { http::parse_range(request.header("range"), size) } else { http::Range::Whole };
-        let response = match range {
-            http::Range::Whole => {
-                Response { code: 200, content_type: content_type(&path), headers: vec![], body: Body::File { file, start: 0, length: size } }
-            }
-            http::Range::Part(start, length) => {
-                Response { code: 206, content_type: content_type(&path), headers: vec![], body: Body::File { file, start, length } }
-                    .with("Content-Range", format!("bytes {start}-{}/{size}", start + length - 1))
-            }
+        let (code, start, length) = match range {
+            http::Range::Whole => (200, 0, size),
+            http::Range::Part(start, length) => (206, start, length),
             http::Range::Unsatisfiable => return Response::text(416, "range not satisfiable\n").with("Content-Range", format!("bytes */{size}")),
         };
-        let response = response.with("Accept-Ranges", "bytes");
+        let body = match self.body(from, &path, start, length, code == 200, request.method == "HEAD") {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let mut response = Response { code, content_type: content_type(&path), headers: vec![], body }.with("Accept-Ranges", "bytes");
+        if code == 206 {
+            response = response.with("Content-Range", format!("bytes {start}-{}/{size}", start + length - 1));
+        }
         match tag {
             Some(tag) => response.with("ETag", tag),
             None => response,
@@ -515,14 +598,15 @@ impl Api {
         Response { code: 200, content_type, headers: vec![], body: Body::File { file, start: 0, length: size as u64 } }
     }
 
-    fn preview(&self, served: &Served, request: &Request) -> Response {
-        let (path, file, _, _) = match self.file(served, request) {
+    fn preview(&self, place: &Place, request: &Request) -> Response {
+        let Opened { path, from, .. } = match self.file(place, request) {
             Ok(found) => found,
             Err(response) => return response,
         };
-        if kind_of_path(&path) != Some(MediaKind::Raw) {
+        // One in the cloud would be downloaded whole for it.
+        let (Some(MediaKind::Raw), From::Disk(file)) = (kind_of_path(&path), from) else {
             return error(ErrorCode::NotFound, "no preview: fetch the original");
-        }
+        };
         let Some(_pass) = self.raw_previews.enter() else {
             return error(ErrorCode::Busy, "making other previews: try again shortly").with("Retry-After", "1");
         };
@@ -626,14 +710,22 @@ impl Api {
         };
         device();
         if let Some((folder, route)) = folder_route {
-            let Some(served) = self.served(folder) else {
+            // There can be several Inboxes: a request says which, so one is never answered with another's photos.
+            let inbox = match folder {
+                Folder::Inbox => match request.query(paths::INBOX_QUERY) {
+                    None => return error(ErrorCode::BadRequest, "inbox is required: the ID of one that info lists"),
+                    Some(id) => self.inboxes.get(id),
+                },
+                _ => None,
+            };
+            let Some(served) = inbox.as_ref().map(|inbox| self.inbox(inbox)).or_else(|| self.served(folder)) else {
                 return error(ErrorCode::NotFound, &format!("this helper doesn't serve the {} folder", folder.as_str()));
             };
             return match (route, &self.library_data) {
-                (FolderRoute::Listing, _) => self.listing(served, request),
-                (FolderRoute::Original, _) => self.original(served, request),
-                (FolderRoute::Preview, _) => self.preview(served, request),
-                (FolderRoute::DataListing | FolderRoute::Data, Some(root)) if served.paired_only && !mirrors_the_library(served, root) => {
+                (FolderRoute::Listing, _) => self.listing(&served, request),
+                (FolderRoute::Original, _) => self.original(&served, request),
+                (FolderRoute::Preview, _) => self.preview(&served, request),
+                (FolderRoute::DataListing | FolderRoute::Data, Some(root)) if served.paired_only && !mirrors_the_library(&served, root) => {
                     error(ErrorCode::NotFound, "the library's .photoflock isn't served here: the mirror doesn't hold this library")
                 }
                 (FolderRoute::DataListing, Some(root)) => self.data_listing(root, request),
@@ -706,6 +798,8 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
     let roots = config.served();
     let folders = roots
         .iter()
+        // Each Inbox has a catalog of its own.
+        .filter(|(folder, _)| *folder != Folder::Inbox)
         .map(|(folder, root)| {
             let catalog =
                 Catalog::open_reader(&config.data.join(crate::catalog_file(folder))).map_err(|e| format!("{} catalog: {e}", folder.as_str()))?;
@@ -727,6 +821,8 @@ pub fn start_for(helper: &mut crate::Helper, address: std::net::SocketAddr, cons
         helper: helper.id.clone(),
         name: config.name.clone(),
         folders,
+        inboxes: helper.inboxes.clone(),
+        store: helper.store.clone(),
         library_data,
         thumbnails,
         previews: helper.previews.clone(),
@@ -895,8 +991,8 @@ mod tests {
         std::fs::create_dir_all(temp.join(".photoflock")).unwrap();
         let path = temp.join("library.sqlite");
         Catalog::open(&path).unwrap().set_state(crate::LIBRARY_ID_STATE, Some("9b2f4c1e-5d6a-4e7b-8c9d-0e1f2a3b4c5d")).unwrap();
-        let served =
-            Served { folder: Folder::Library, root: temp.clone(), catalog: Mutex::new(Catalog::open_reader(&path).unwrap()), paired_only: true };
+        let catalog = Mutex::new(Catalog::open_reader(&path).unwrap());
+        let served = Place { folder: Folder::Library, catalog: &catalog, paired_only: true, at: At::Disk(&temp) };
         let data = temp.join(".photoflock");
         assert!(!mirrors_the_library(&served, &data), "no library.json yet");
         let write = |id: &str| {

@@ -111,6 +111,9 @@ pub struct Fetched {
     pub problems: Vec<String>,
 }
 
+/// What's told of each file read, with the file it was downloaded to, while that's there.
+pub type Downloaded<'a> = &'a dyn Fn(&CloudFile, &Path, &ContentHashes, &MediaFacts);
+
 /// Downloads and reads what's `wanted` of `folder` (files the cloud lists with no current read of their content),
 /// newest first, each content once, while `budget` (bytes, shared by every folder this pass) lasts: a file larger than
 /// what's left waits, unless nothing was downloaded yet this pass (so one larger than a whole pass's budget is read in
@@ -127,6 +130,7 @@ pub fn fetch(
     now: i64,
     status: &Status,
     stop: &AtomicBool,
+    downloaded: Option<Downloaded>,
 ) -> Fetched {
     let mut fetched = Fetched::default();
     let mut queue: Vec<(&CloudFile, &str, u64)> =
@@ -147,7 +151,10 @@ pub fn fetch(
         fetched.left = queue.len();
         return fetched;
     }
-    let served = matches!(folder, CloudFolder::Library).then_some(flock_protocol::Folder::Library);
+    let served = Some(match folder {
+        CloudFolder::Library => flock_protocol::Folder::Library,
+        CloudFolder::Other(_) => flock_protocol::Folder::Inbox,
+    });
     status.begin_folder(&format!("{name} from Dropbox"), served);
     status.phase(Phase::Reading);
     status.progress(|p| {
@@ -165,6 +172,9 @@ pub fn fetch(
         match download_and_read(store, folder, &file.path, size, scratch, stop) {
             Ok(Some((hashes, facts, bytes))) if hex(&hashes.dropbox) == hash => {
                 let _ = reads.record(hash, &hashes, &facts, now);
+                if let Some(downloaded) = downloaded {
+                    downloaded(file, scratch, &hashes, &facts);
+                }
                 fetched.read += 1;
                 fetched.bytes += bytes;
                 status.progress(|p| {

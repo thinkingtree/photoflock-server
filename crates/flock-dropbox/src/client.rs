@@ -112,6 +112,12 @@ pub const UPLOAD_LIMIT: usize = 150 * 1024 * 1024;
 const READ_LIMIT: u64 = 200 * 1024 * 1024;
 /// How long a download waits for Dropbox to start answering (its body then takes as long as it takes).
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(120);
+/// The most pictures one `pictures` call may ask for (Dropbox's limit).
+pub const PICTURES_AT_ONCE: usize = 25;
+/// How long someone opening a photo waits for Dropbox to start answering.
+const OPEN_WAIT: Duration = Duration::from_secs(30);
+/// Taken as the length of a file opened whole, for how long it may take: a long video.
+const UNKNOWN_LENGTH: u64 = 4 << 30;
 /// The slowest a download may arrive at on average before it's given up (and tried again): a quarter of a megabyte a
 /// second, so a body that stops arriving can't hold a pass for ever.
 const DOWNLOAD_RATE: u64 = 256 * 1024;
@@ -507,6 +513,97 @@ impl Client {
                 other => Err(other),
             },
         }
+    }
+
+    /// Dropbox's own small JPEGs of the files at `paths` (at most `PICTURES_AT_ONCE`), in order, each with the metadata
+    /// of the file it was made of; nil for one Dropbox makes none of (a video, or a file that's gone). About 480 by
+    /// 320 pixels, upright.
+    pub fn pictures(&self, paths: &[String]) -> Result<Vec<Option<(Metadata, Vec<u8>)>>> {
+        let tag = |tag: &str| ObjectBuilder::new().set(".tag", tag).build();
+        let entries: Vec<Json> = paths
+            .iter()
+            .map(|path| {
+                ObjectBuilder::new()
+                    .set("path", path.as_str())
+                    .set("format", tag("jpeg"))
+                    .set("size", tag("w480h320"))
+                    .set("mode", tag("fitone_bestfit"))
+                    .build()
+            })
+            .collect();
+        let body = ObjectBuilder::new().set("entries", Json::Array(entries)).build().to_compact();
+        let call = Call {
+            url: format!("{}/2/files/get_thumbnail_batch", self.endpoints.content),
+            arg: None,
+            content_type: Some("application/json"),
+            body: body.as_bytes(),
+            sink: None,
+            timeout: None,
+        };
+        let answer = self.authorized(&call)?;
+        if answer.status != 200 {
+            return Err(answer.error());
+        }
+        let json = answer.json()?;
+        let made = json.get("entries").and_then(Json::as_array).ok_or(Error::Malformed("no thumbnail entries".into()))?;
+        // Answered in the order asked: a different number can't be told apart.
+        if made.len() != paths.len() {
+            return Err(Error::Malformed("thumbnail entries missing".into()));
+        }
+        let picture = |entry: &Json| {
+            if entry.get(".tag").and_then(Json::as_str) != Some("success") {
+                return None;
+            }
+            let meta = Metadata::from_json(&with_tag(entry.get("metadata")?.clone(), "file"))?;
+            let jpeg = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, entry.get("thumbnail")?.as_str()?).ok()?;
+            Some((meta, jpeg))
+        };
+        Ok(made.iter().map(picture).collect())
+    }
+
+    /// Opens the file at `path` for reading as it arrives, all of it or `range` of it: for handing a photo on without
+    /// keeping it. Its metadata comes first, so a caller can tell that it's still the content it means before a byte is
+    /// passed on. Nil when there's no file at `path`. Not retried once it has started.
+    pub fn open(&self, path: &str, range: Option<std::ops::Range<u64>>) -> Result<Option<(Metadata, Box<dyn std::io::Read + Send>)>> {
+        let length = range.as_ref().map_or(UNKNOWN_LENGTH, |range| range.end.saturating_sub(range.start));
+        for renewed in [false, true] {
+            let token = if renewed { self.refresh()? } else { self.token()? };
+            let mut request = self
+                .agent
+                .post(format!("{}/2/files/download", self.endpoints.content))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Dropbox-API-Arg", header_json(&ObjectBuilder::new().set("path", path).build()));
+            if let Some(range) = &range {
+                request = request.header("Range", format!("bytes={}-{}", range.start, range.end.saturating_sub(1)));
+            }
+            let request = request
+                .config()
+                .timeout_global(None)
+                .timeout_recv_response(Some(OPEN_WAIT))
+                .timeout_recv_body(Some(OPEN_WAIT + Duration::from_secs(length / DOWNLOAD_RATE)))
+                .build();
+            let mut response = request.send_empty().map_err(|e| Error::Unavailable(e.to_string()))?;
+            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
+            let (status, retry_after, result_header) = (response.status().as_u16(), None, header("dropbox-api-result"));
+            // A range answered with the whole file would be handed on as its middle.
+            if status == if range.is_some() { 206 } else { 200 } {
+                let result = result_header.as_deref().ok_or(Error::Malformed("no Dropbox-API-Result".into()))?;
+                let json = Json::parse(result.as_bytes()).map_err(|e| Error::Malformed(e.to_string()))?;
+                let meta = Metadata::from_json(&with_tag(json, "file")).ok_or(Error::Malformed("download metadata".into()))?;
+                return Ok(Some((meta, Box::new(response.into_body().into_with_config().limit(u64::MAX).reader()))));
+            }
+            let body = response.body_mut().with_config().limit(64 * 1024).read_to_vec().unwrap_or_default();
+            let answer = Answer { status, retry_after, result_header, body };
+            if status == 401 && !renewed {
+                continue;
+            }
+            return match answer.error() {
+                Error::NotFound => Ok(None),
+                _ if answer.asks_to_wait() => Err(Error::Unavailable(answer.summary())),
+                other => Err(other),
+            };
+        }
+        unreachable!("the second attempt always returns")
     }
 
     /// Downloads the file at `path` into `to` (from its start, replacing what it held), streamed rather than held in

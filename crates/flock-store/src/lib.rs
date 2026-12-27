@@ -15,7 +15,7 @@ pub mod walk;
 
 pub use folder::{ManifestedFolder, Transaction, Update};
 pub use lease::{Clock, Holding, LeaseFile, LeaseHolder, Renewal, Taking};
-pub use store::{keyed_lock, CloudFile, CloudFolder, Download, LocalStore, ScopedStore, Store, TEMPORARY_EXTENSION};
+pub use store::{keyed_lock, CloudBody, CloudFile, CloudFolder, CloudPicture, Download, LocalStore, ScopedStore, Store, TEMPORARY_EXTENSION};
 
 use flock_format::FormatError;
 use std::fmt;
