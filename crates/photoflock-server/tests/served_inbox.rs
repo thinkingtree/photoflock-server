@@ -520,6 +520,38 @@ fn a_pass_stops_reading_a_folder_once_its_not_allowed() {
     assert!(!setup.has_layer(&id));
 }
 
+/// A Mac's file that can't be read for a moment (half synced) says nothing of its Inbox.
+#[test]
+fn an_unreadable_device_file_ends_nothing() {
+    let (mut setup, outer, inner) = allowed_private("unreadable");
+    setup
+        .dropbox
+        .state
+        .lock()
+        .unwrap()
+        .files
+        .values_mut()
+        .filter(|f| f.display.ends_with(&format!("devices/{MAC}.json")))
+        .for_each(|f| f.data.clear());
+    setup.pass();
+    assert_eq!((setup.original(&outer, "secret.jpg").code, setup.original(&inner, "inner.jpg").code), (200, 200));
+    assert!(setup.has_layer(&outer) && setup.has_layer(&inner));
+    // Taking permission back still counts.
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap());
+    setup.pass();
+    assert!(setup.original(&outer, "secret.jpg").code == 404 && !setup.has_layer(&outer));
+}
+
+/// Allowed again, it isn't said to be empty before it's read.
+#[test]
+fn an_inbox_allowed_again_is_not_ready_until_its_read() {
+    let (setup, outer, _) = allowed_private("again");
+    setup.helper.inboxes.allow("/Private", false).unwrap();
+    assert!(!setup.helper.inboxes.catalog(&outer).unwrap().ready());
+    // The same asked again, as after a failure to save it.
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap());
+}
+
 /// Dropbox asking to wait doesn't end a long photo part way.
 #[test]
 fn a_long_original_outlasts_a_refusal() {

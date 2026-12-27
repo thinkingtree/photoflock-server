@@ -15,20 +15,33 @@ pub fn others(store: &dyn Store, except: &str) -> Result<Vec<Envelope>> {
 /// Every device file in the library, read as the apps read them: one that can't be read, or isn't at its own ID's
 /// name, is skipped.
 pub fn all(store: &dyn Store) -> Result<Vec<Envelope>> {
-    let mut found = Vec::new();
+    Ok(read(store)?.0)
+}
+
+/// `all`, and whether every one could be read: a file that couldn't be says nothing of what its device no longer has.
+pub fn read(store: &dyn Store) -> Result<(Vec<Envelope>, bool)> {
+    let (mut found, mut whole) = (Vec::new(), true);
     for name in store.names(DEVICES_FOLDER)? {
         let Some(id) = name.strip_suffix(".json") else { continue };
         if !library::is_valid_device_id(id) {
             continue;
         }
-        let Ok(Some(data)) = store.data(&device_path(id)) else { continue };
+        let data = match store.data(&device_path(id)) {
+            Ok(Some(data)) => data,
+            Ok(None) => continue,
+            Err(_) => {
+                whole = false;
+                continue;
+            }
+        };
         match Envelope::decode(&data) {
             // Only the file at its own name counts (a sync client's copy is the Mac's to sort out).
             Ok(envelope) if envelope.kind == library::DEVICE_KIND && envelope.id == id => found.push(envelope),
-            _ => {}
+            Ok(_) => {}
+            Err(_) => whole = false,
         }
     }
-    Ok(found)
+    Ok((found, whole))
 }
 
 /// What `record_self` did.

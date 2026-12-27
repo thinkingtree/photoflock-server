@@ -401,7 +401,10 @@ impl Inboxes {
             let before = kept.allowed.len();
             kept.allowed.retain(|known| !same_folder(known, folder));
             if kept.allowed.len() == before {
-                return Ok(false);
+                // Asked again after it couldn't be saved: gone here, though not on the disk.
+                self.save(&kept)?;
+                let asks = |served: &Arc<ServedInbox>| matches!(&served.inbox.at, At::Asking(f) if same_folder(f, folder));
+                return Ok(self.all().iter().any(asks));
             }
         }
         self.asked.store(true, Ordering::SeqCst);
@@ -622,10 +625,8 @@ impl Inboxes {
     fn empty(&self, id: &str) -> Result<(), String> {
         let catalog = self.catalog(id)?;
         let empty = || -> rusqlite::Result<()> {
-            if catalog.count(false)? > 0 {
-                let pass = catalog.next_pass()?;
-                catalog.forget_unseen(pass)?;
-                catalog.set_state("generation", Some(&pass.to_string()))?;
+            if catalog.count(false)? > 0 || catalog.ready() {
+                catalog.start_over()?;
             }
             Ok(())
         };

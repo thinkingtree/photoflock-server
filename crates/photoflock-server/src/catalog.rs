@@ -254,6 +254,14 @@ impl Catalog {
         self.state(PROBLEM_STATE).ok().flatten()
     }
 
+    /// Lists nothing, as a catalog no pass has been through.
+    pub fn start_over(&self) -> rusqlite::Result<()> {
+        let pass = self.next_pass()?;
+        self.forget_unseen(pass)?;
+        self.set_state("generation", Some(&pass.to_string()))?;
+        self.set_state(TRIED_STATE, None)
+    }
+
     /// A pass got through the folder, with what kept its listing from being whole, if anything (`ready`, `problem`).
     /// Not for a pass that was stopped: it didn't get through.
     pub fn finish_pass(&self, problem: Option<&str>) -> rusqlite::Result<()> {

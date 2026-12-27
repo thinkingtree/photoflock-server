@@ -141,13 +141,13 @@ impl Server {
             if let (Some(inboxes), true) = (&self.inboxes, signed_in) {
                 map.insert("inboxChoices".into(), inboxes.choices());
             }
-            if let (Some(inboxes), false) = (&self.inboxes, signed_in) {
-                let private = inboxes.private_folders();
-                if !private.is_empty() {
-                    // It names folders as each Mac spells them.
-                    map.remove("inbox");
-                    map.values_mut().for_each(|value| hide(value, &private));
+            if !signed_in {
+                // It names folders as each Mac spells them, also ones never served.
+                if let Some(Json::Object(inbox)) = map.get_mut("inbox") {
+                    inbox.insert("text".into(), "sign in to see which folders are watched".into());
                 }
+                let private = self.inboxes.as_ref().map(|inboxes| inboxes.private_folders()).unwrap_or_default();
+                map.values_mut().for_each(|value| hide(value, &private));
             }
             if let Some(access) = &self.access {
                 // Anyone on the LAN reads the status: names and times, not what names a device to the server.

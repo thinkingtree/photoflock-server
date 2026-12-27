@@ -154,7 +154,7 @@ Devices read the Inboxes through the helper as they read the Archive ([connectin
   `problem` that says so, and nothing in it is listed, opened or published. Allowing one starts a pass. Taking that back, for
   every Inbox that was allowed through it, ends its listing and opening at once, and a pass under way reads no further photo of it
   and publishes nothing more. The next pass, which follows at once, removes what was published of it
-  (`index/folder-<hash>.base/`) and its photos' thumbnails, which until then a device that has the old listing can still ask for. A folder
+  (`index/folder-<hash>.base/`) and its photos' thumbnails (after a restart in between, the next complete pass does), which until then a device that has the old listing can still ask for. A folder
   that was allowed stays on the status page while no Mac names it, since it would be served again once one did. Those not signed in
   there never see the names of such folders. What's allowed is kept in the data folder with the account
   and the library's folder, and forgotten when either changes.

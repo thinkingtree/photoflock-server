@@ -540,9 +540,10 @@ impl Helper {
         if writing {
             self.record_self()?;
             // The devices as they are now, for the page while the scan runs.
-            if let Ok(others) = devices::others(self.store.as_ref(), &self.id) {
+            if let Ok((mut others, whole)) = devices::read(self.store.as_ref()) {
+                others.retain(|device| device.id != self.id);
                 self.status.devices(self.seen(&others, None, clock()));
-                if let Err(e) = self.find_inboxes(&others) {
+                if let Err(e) = self.find_inboxes(&others, whole) {
                     report.problems.push(e);
                 }
                 // What was published of a folder no longer read.
@@ -968,14 +969,15 @@ impl Helper {
     }
 
     /// Works out which Inboxes there are from the device files (`inboxes::found`), and serves those.
-    fn find_inboxes(&self, others: &[Envelope]) -> Result<(), String> {
+    /// Not `whole` (a file couldn't be read), those known before stay as well.
+    fn find_inboxes(&self, others: &[Envelope], whole: bool) -> Result<(), String> {
         if self.config.inbox == inboxes::InboxSetting::Off {
             return self.inboxes.set(vec![]);
         }
         let disk = self.inboxes.on_disk();
         let digest = |path: &str| Some(crate::db::lock(&disk.as_ref()?.catalog).previous(path).ok()??.hashes.sha256);
         let library = self.store.cloud_library_folder();
-        self.inboxes.set(inboxes::found(
+        let mut found = inboxes::found(
             others,
             &inboxes::Circumstances {
                 helper: &self.id,
@@ -986,7 +988,14 @@ impl Helper {
                 before: disk.as_ref().and_then(|disk| disk.inbox.place.clone()),
                 now: self.now(),
             },
-        ))
+        );
+        if !whole {
+            let known: Vec<inboxes::Inbox> = self.inboxes.all().iter().map(|served| served.inbox.clone()).collect();
+            found.extend(
+                known.into_iter().filter(|known| known.at != inboxes::At::Disk && !found.iter().any(|f| f.id == known.id)).collect::<Vec<_>>(),
+            );
+        }
+        self.inboxes.set(found)
     }
 
     /// Reads the Inbox on this machine's disks, when there is one, into its catalog and its photos' base layer.
@@ -995,7 +1004,7 @@ impl Helper {
         let Some(root) = self.config.inbox_folder().map(std::path::Path::to_path_buf) else { return true };
         // With no library yet there are no device files to find it from: it's served all the same.
         if self.inboxes.on_disk().is_none() {
-            if let Err(e) = self.find_inboxes(&[]) {
+            if let Err(e) = self.find_inboxes(&[], true) {
                 report.problems.push(e);
             }
         }

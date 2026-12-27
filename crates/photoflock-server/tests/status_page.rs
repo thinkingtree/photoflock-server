@@ -81,6 +81,8 @@ fn inboxes_are_allowed_by_the_owner_alone() {
     assert_eq!(post(&server, "/api/inbox/allow", &signed_in, r#"{"folder":"/Other","allowed":true}"#).code, 404);
     assert_eq!(post(&server, "/api/inbox/allow", &signed_in, body).code, 200);
     assert!(inboxes.is_allowed("/Private"));
+    server.status.inbox(Some("/Never served not watched".into()), None);
+    assert!(status(Some(&session)).contains("/Never served") && !status(None).contains("Never served"));
     server.status.problem(1, "/Private/a.jpg: couldn't be read".into());
     assert!(status(Some(&session)).contains("/Private/a.jpg") && !status(None).contains("Private"));
     let _ = std::fs::remove_dir_all(&data);
@@ -242,7 +244,7 @@ fn the_json_says_what_the_pass_is_doing() {
     assert_eq!(body.get("lastPass").and_then(|l| l.get("files")).and_then(Json::as_i64), Some(10));
     assert_eq!(body.get("nextPassAt").and_then(Json::as_i64), Some(NOW + 3600));
     let inbox = body.get("inbox").unwrap();
-    assert_eq!(inbox.get("text").and_then(Json::as_str), Some("watched in Dropbox: /Camera Uploads"));
+    assert_eq!(inbox.get("text").and_then(Json::as_str), Some("sign in to see which folders are watched"));
     assert_eq!(inbox.get("changedAt").and_then(Json::as_i64), Some(NOW - 10));
 }
 
