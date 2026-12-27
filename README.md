@@ -7,7 +7,7 @@ PhotoFlock apps, on the LAN and, optionally, away from home. No face detection, 
 Today it runs in a container on a NAS, and a Synology (Container Manager) is the documented target. The daemon itself
 isn't tied to a NAS: the same binary is meant to run natively on a Mac or Windows PC later.
 
-Version 0.17.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
+Version 0.18.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
 are in [`docs/`](docs/README.md).
 
 The `.photoflock` library format is documented in full in [`docs/format/`](docs/format/README.md): every file the
@@ -89,8 +89,8 @@ The PhotoFlock apps use `flock-protocol` and `flock-remote` through their own bi
 cargo test --workspace                      # includes the conformance and protocol goldens
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-docker buildx build --platform linux/amd64 -t photoflock-server:0.17.0 --load .         # an Intel NAS
-docker buildx build --platform linux/arm64 -t photoflock-server:0.17.0-arm64 --load .
+docker buildx build --platform linux/amd64 -t photoflock-server:0.18.0 --load .         # an Intel NAS
+docker buildx build --platform linux/arm64 -t photoflock-server:0.18.0-arm64 --load .
 ```
 
 Windows is checked from a Mac or Linux by cross-compiling (`rustup target add x86_64-pc-windows-gnu`, and MinGW-w64:
@@ -138,13 +138,13 @@ release.
 
 ## On a Synology (Container Manager)
 
-1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above, after
-   `git checkout v0.17.0`, since `main` can be ahead of the version it names; then `git checkout main` for the
+1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.18.0`, or build it (above, after
+   `git checkout v0.18.0`, since `main` can be ahead of the version it names; then `git checkout main` for the
    `docker-compose.yml` described here) and copy it over:
-   `docker save photoflock-server:0.17.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
-   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.17.0`.
+   `docker save photoflock-server:0.18.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
+   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.18.0`.
    The prebuilt image is for Intel and AMD only: for a 64-bit ARM NAS, build the `linux/arm64` one and use its tag,
-   `photoflock-server:0.17.0-arm64`, in `docker save` and in `image:`.
+   `photoflock-server:0.18.0-arm64`, in `docker save` and in `image:`.
 2. Make a folder for its data, e.g. `/volume1/docker/photoflock-server`, owned by the user that will run it.
 3. Find that user's IDs: Control Panel → User; or `id <user>` over SSH (the first user DSM made is usually 1026, group
    `users` is 100). Put them in `user:` in `docker-compose.yml`.
