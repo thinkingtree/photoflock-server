@@ -248,6 +248,8 @@ pub struct Helper {
     /// what to watch, and it tells [`Helper::wait`] when a pass over the Inbox is due. Started by
     /// [`Helper::watch_inbox`].
     pub inbox: Option<Arc<inbox::InboxWatch>>,
+    /// Why what was kept of the Inboxes of another account couldn't be cleared from the disk.
+    unkept: Option<String>,
     /// The Inboxes served (`inboxes.rs`), shared with the API.
     pub inboxes: Arc<inboxes::Inboxes>,
     /// When a full pass is due sooner than its time: photos left an Inbox, for the library, whose photos only a full
@@ -357,6 +359,7 @@ impl Helper {
             link,
             inbox,
             inboxes,
+            unkept: None,
             sooner: None,
             last_pass: None,
             budget: Budget::new(0),
@@ -430,22 +433,20 @@ impl Helper {
         if let Some(link) = &self.link {
             link.retry();
         }
-        if let Some(of) = self.link.as_ref().and_then(|link| link.library()) {
-            self.inboxes.belong_to(&of)?;
-        }
+        let is_asked = self.inboxes.is_asked() || self.library_changed();
         self.inboxes.pass_begins();
         // One brought forward spends what the timed one before it left. Passes over the Inbox until the next full pass
-        // share a budget of their own.
+        // share a budget of their own. One the person asked for, by allowing a folder or choosing a library, has a whole one.
         let interval = std::time::Duration::from_secs(self.config.interval.unwrap_or(0));
         let is_early = self.sooner.take().is_some_and(|sooner| sooner <= Instant::now()) && self.refilled.is_some_and(|at| at.elapsed() < interval);
-        if !is_early {
+        if !is_early || is_asked {
             self.budget = Budget::new(self.config.dropbox_read_bytes);
             self.inbox_budget = self.budget;
             self.refilled = Some(Instant::now());
         }
         self.last_pass = Some(Instant::now());
         self.library_used = self.library.generation();
-        let result = self.on_pinned(|helper, writing| {
+        let mut result = self.on_pinned(|helper, writing| {
             if !writing && helper.link.is_some() {
                 helper.inboxes.unreachable(helper.config.no_library());
             }
@@ -455,13 +456,24 @@ impl Helper {
             // The pass ended before it reached them.
             self.inboxes.unreachable(problem);
         }
+        if let (Ok(report), Some(problem)) = (&mut result, self.unkept.take()) {
+            report.problems.push(problem);
+        }
         result
     }
 
     /// Runs `body` with one library (`writing`: there is one) whatever's chosen on the page meanwhile
     /// (`Library::pinned`).
     fn on_pinned<T>(&mut self, body: impl FnOnce(&mut Self, bool) -> T) -> T {
-        let pinned = self.library.pinned();
+        let pinned = match &self.link {
+            Some(link) => {
+                let (of, pinned) = link.pinned();
+                // Before anything is read: what was allowed in one account says nothing of another.
+                self.unkept = of.and_then(|of| self.inboxes.belong_to(&of).err());
+                pinned
+            }
+            None => self.library.pinned(),
+        };
         let writing = pinned.is_some();
         let library: Arc<dyn Store> = self.library.clone();
         self.store = pinned.unwrap_or_else(|| library.clone());
@@ -533,12 +545,15 @@ impl Helper {
                 if let Err(e) = self.find_inboxes(&others) {
                     report.problems.push(e);
                 }
-                // What was published of a folder no longer allowed.
-                for id in self.inboxes.withdrawn() {
+                // What was published of a folder no longer read.
+                for id in self.inboxes.outdated() {
                     let layer = format!("{}/{}", flock_format::browse_index::FOLDER, flock_format::browse_index::base_layer_id(&id));
                     if let Err(e) = self.store.remove(&layer).map_err(|e| e.to_string()).and_then(|_| self.inboxes.removed(&id)) {
                         report.problems.push(format!("{layer}: {e}"));
                     }
+                }
+                if let Err(e) = self.forget_dropped() {
+                    report.problems.push(format!("thumbnails: {e}"));
                 }
                 if let Some(inbox) = &self.inbox {
                     inbox.set_targets(inbox::targets(&others, &self.indexed_folders(), clock()), self.library_used);
@@ -909,6 +924,7 @@ impl Helper {
             };
             let _ = thumbnails.make_downloaded(scratch, &wanted, clock(), &self.stop);
         };
+        let is_allowed = || !matches!(folder, CloudFolder::Other(folder) if !self.inboxes.is_allowed(folder));
         let served = matches!(folder, CloudFolder::Other(folder) if self.inboxes.in_cloud(folder).is_some());
         let fetched = cloud_reads::fetch(
             self.store.as_ref(),
@@ -921,6 +937,7 @@ impl Helper {
             clock(),
             &self.status,
             &self.stop,
+            &is_allowed,
             served.then_some(&thumbnail as cloud_reads::Downloaded),
         );
         let paired = if fetched.read > 0 { pairing::pair(cloud, read, rules, &from_cloud, self.on_a_mac()) } else { paired };
@@ -936,6 +953,18 @@ impl Helper {
             }
         }
         folders
+    }
+
+    /// Forgets the thumbnails of photos only Inboxes no longer read had.
+    fn forget_dropped(&self) -> rusqlite::Result<()> {
+        let mut dropped = self.inboxes.take_dropped();
+        let Some(thumbnails) = self.thumbnails.as_ref().filter(|_| !dropped.is_empty()) else { return Ok(()) };
+        let mut kept = self.inboxes.digests()?;
+        for catalog in std::iter::once(&self.catalog).chain(&self.library_catalog) {
+            kept.extend(catalog.digests()?);
+        }
+        dropped.retain(|sha256| !kept.contains(sha256));
+        thumbnails.forget(&dropped)
     }
 
     /// Works out which Inboxes there are from the device files (`inboxes::found`), and serves those.
@@ -994,7 +1023,7 @@ impl Helper {
             });
             let _ = catalog.finish_pass(problem.as_deref());
             (folder.listed, folder.indexed) = (scan.files.len(), scan.files.len());
-            if writing && scan.complete {
+            if writing && scan.complete && self.inboxes.publishing(&id, None)? {
                 self.status.phase(Phase::Publishing);
                 let (rules, zone_name) = self.rules(self.now())?;
                 let paired = pairing::pair(None, &scan.files, &rules, &|_| None, false);
@@ -1026,7 +1055,8 @@ impl Helper {
         };
         let now = self.now();
         let mut listed: Vec<(String, ContentHashes)> = Vec::new();
-        let fill = |listed: &mut Vec<(String, ContentHashes)>| -> rusqlite::Result<usize> {
+        // None when it stopped being allowed meanwhile: nothing is kept then.
+        let fill = |listed: &mut Vec<(String, ContentHashes)>| -> rusqlite::Result<Option<usize>> {
             let before = catalog.digests()?;
             let pass = catalog.next_pass()?;
             let (mut changed, mut unread) = (false, 0);
@@ -1063,11 +1093,15 @@ impl Helper {
             }
             inboxes::set_unread(&catalog, unread)?;
             catalog.finish_pass(None)?;
+            // Taken back after this, it's emptied after this.
+            if self.inboxes.in_cloud(folder).is_none() {
+                return Ok(None);
+            }
             catalog.commit()?;
             let here: std::collections::HashSet<[u8; 32]> = listed.iter().map(|(_, hashes)| hashes.sha256).collect();
-            Ok(before.iter().filter(|sha256| !here.contains(*sha256)).count())
+            Ok(Some(before.iter().filter(|sha256| !here.contains(*sha256)).count()))
         };
-        let left = fill(&mut listed).map_err(|e| format!("inbox catalog: {e}"))?;
+        let Some(left) = fill(&mut listed).map_err(|e| format!("inbox catalog: {e}"))? else { return Ok(0) };
         if let Some(thumbnails) = &self.thumbnails {
             self.cloud_thumbnails(thumbnails, folder, &listed)?;
         }
@@ -1082,7 +1116,7 @@ impl Helper {
         // Copies of one photo once.
         let asked: Vec<&(String, ContentHashes)> = photos.iter().filter(|(_, hashes)| lacking.remove(&hashes.sha256)).collect();
         for batch in asked.chunks(CLOUD_THUMBNAILS_AT_ONCE) {
-            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) || self.inboxes.in_cloud(folder).is_none() {
                 return Ok(());
             }
             let paths: Vec<&str> = batch.iter().map(|(path, _)| path.as_str()).collect();
@@ -1107,6 +1141,9 @@ impl Helper {
         for folder in folders {
             if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
+            }
+            if !self.inboxes.is_allowed(folder) {
+                continue;
             }
             let (folder, problems) = self.index_folder(folder, writing, budget);
             report.problems.extend(problems);
@@ -1161,6 +1198,9 @@ impl Helper {
             self.stopped()?;
             self.status.phase(Phase::Publishing);
             let others = devices::others(self.store.as_ref(), &self.id).map_err(|e| e.to_string())?;
+            if !self.inboxes.publishing(&id, Some(folder))? {
+                return Err("not allowed any more: nothing published".into());
+            }
             let (_, base) = self.publish_root(&self.catalog, Role::Folder, &id, Some(folder), &zone_name, &paired, None, &others)?;
             report.base = Some(base);
             Ok(())

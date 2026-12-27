@@ -28,6 +28,22 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Leaves the names of `folders` (the longest first) out of every text in `json`.
+fn hide(json: &mut Json, folders: &[String]) {
+    match json {
+        Json::String(text) => {
+            for folder in folders.iter().filter(|folder| folder.len() > 1) {
+                if text.contains(folder.as_str()) {
+                    *text = text.replace(folder.as_str(), "an Inbox");
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(|item| hide(item, folders)),
+        Json::Object(map) => map.values_mut().for_each(|value| hide(value, folders)),
+        _ => {}
+    }
+}
+
 const PAGE: &str = include_str!("page/index.html");
 const SCRIPT: &str = include_str!("page/app.js");
 const STYLE: &str = include_str!("page/app.css");
@@ -124,6 +140,14 @@ impl Server {
             // Names of folders in someone's Dropbox: not for anyone on the LAN.
             if let (Some(inboxes), true) = (&self.inboxes, signed_in) {
                 map.insert("inboxChoices".into(), inboxes.choices());
+            }
+            if let (Some(inboxes), false) = (&self.inboxes, signed_in) {
+                let private = inboxes.private_folders();
+                if !private.is_empty() {
+                    // It names folders as each Mac spells them.
+                    map.remove("inbox");
+                    map.values_mut().for_each(|value| hide(value, &private));
+                }
             }
             if let Some(access) = &self.access {
                 // Anyone on the LAN reads the status: names and times, not what names a device to the server.

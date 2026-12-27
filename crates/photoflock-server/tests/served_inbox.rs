@@ -107,6 +107,9 @@ impl Setup {
     fn pass(&mut self) -> photoflock_server::Report {
         self.helper.pass().unwrap()
     }
+    fn has_layer(&self, id: &str) -> bool {
+        !self.helper.store.names(&format!("index/{id}.base")).unwrap_or_default().is_empty()
+    }
     /// A Mac records its Inbox.
     fn records(&self, mac: &str, inbox: &str) {
         let file = Envelope::new("device", mac, 1, flock_format::time::now(), mac, device("Mac", inbox)).encode();
@@ -427,6 +430,110 @@ fn a_folder_nobody_allowed_is_not_read() {
     assert_eq!((setup.names(&id).len(), setup.original(&id, "secret.jpg").code), (0, 404));
     setup.pass();
     assert!(setup.helper.store.names(&layer).unwrap_or_default().is_empty());
+}
+
+/// Two folders a Mac names, one in the other, both read through permission for the outer one.
+fn allowed_private(name: &str) -> (Setup, String, String) {
+    let mut setup = setup(name, |_, _| {});
+    setup.put("/Private/secret.jpg", &photo(9));
+    setup.put("/Private/Sub/inner.jpg", &photo(8));
+    setup.records(MAC, &dropbox_place("Private"));
+    setup.records(OTHER_MAC, &dropbox_place("Private/Sub"));
+    setup.pass();
+    assert!(setup.helper.inboxes.allow("/Private", true).unwrap());
+    setup.pass();
+    let (outer, inner) = (folder_layer_id("/Private"), folder_layer_id("/Private/Sub"));
+    assert_eq!((setup.original(&outer, "secret.jpg").code, setup.original(&inner, "inner.jpg").code), (200, 200));
+    assert!(setup.has_layer(&outer) && setup.has_layer(&inner));
+    (setup, outer, inner)
+}
+
+#[test]
+fn taking_permission_back_takes_back_what_was_allowed_through_it() {
+    let (mut setup, outer, inner) = allowed_private("inner");
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap());
+    assert_eq!((setup.original(&outer, "secret.jpg").code, setup.original(&inner, "inner.jpg").code), (404, 404));
+    setup.pass();
+    assert!(!setup.has_layer(&outer) && !setup.has_layer(&inner));
+    assert_eq!(setup.helper.inboxes.outdated(), Vec::<String>::new());
+}
+
+/// Also while the catalog can't be written, as during a long pass.
+#[test]
+fn taking_permission_back_waits_for_nothing() {
+    let (setup, outer, _) = allowed_private("locked");
+    let before = setup.info();
+    let generation = |info: &Info| info.inboxes().find(|(_, inbox)| inbox.id == outer).map(|(folder, _)| folder.generation).unwrap();
+    let writer = setup.helper.inboxes.catalog(&outer).unwrap();
+    writer.begin().unwrap();
+    writer.set_state("held", Some("1")).unwrap();
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap() && setup.helper.inboxes.is_asked());
+    assert_eq!((setup.names(&outer).len(), setup.original(&outer, "secret.jpg").code), (0, 404));
+    let info = setup.info();
+    let (folder, _) = info.inboxes().find(|(_, inbox)| inbox.id == outer).unwrap();
+    assert!(folder.files == 0 && folder.problem.is_some());
+    assert_ne!(generation(&info), generation(&before), "a device asks for the listing again");
+}
+
+/// A Mac that stops naming a folder ends its being read, not the permission, which can still be seen and taken back.
+#[test]
+fn permission_for_a_folder_no_mac_names_can_be_taken_back() {
+    let (mut setup, outer, inner) = allowed_private("unnamed");
+    setup.records(MAC, &dropbox_place("Camera Uploads"));
+    setup.records(OTHER_MAC, &dropbox_place("Camera Uploads"));
+    setup.pass();
+    assert!(!setup.has_layer(&outer) && !setup.has_layer(&inner));
+    assert!(setup.has_layer(&folder_layer_id(INBOX)), "the one the configuration names stays");
+    assert_eq!(setup.helper.inboxes.choices().to_compact(), r#"[{"allowed":true,"folder":"/Private"}]"#);
+    assert!(setup.helper.inboxes.allow("/Private", false).unwrap());
+    setup.records(MAC, &dropbox_place("Private"));
+    setup.pass();
+    assert_eq!(setup.original(&outer, "secret.jpg").code, 404);
+}
+
+/// Permission taken back while a pass downloads the folder: it stops there, and publishes nothing of it.
+#[test]
+fn a_pass_stops_reading_a_folder_once_its_not_allowed() {
+    let mut setup = setup("midway", |_, _| {});
+    for n in 0..250u8 {
+        setup.put(&format!("/Private/{n}.jpg"), &photo(n));
+    }
+    setup.records(OTHER_MAC, &dropbox_place("Private"));
+    setup.pass();
+    let id = folder_layer_id("/Private");
+    setup.helper.inboxes.allow("/Private", true).unwrap();
+    let (inboxes, before) = (setup.helper.inboxes.clone(), setup.sent());
+    let helper = &mut setup.helper;
+    let state = &setup.dropbox.state;
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(|| helper.pass().unwrap());
+        while state.lock().unwrap().sent == before && !pass.is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(inboxes.allow("/Private", false).unwrap());
+        pass.join().unwrap();
+    });
+    let read = (setup.sent() - before) / photo(0).len();
+    assert!((1..250).contains(&read), "{read} read");
+    assert!(!setup.has_layer(&id) && setup.names(&id).is_empty());
+    setup.pass();
+    assert!(!setup.has_layer(&id));
+}
+
+/// Dropbox asking to wait doesn't end a long photo part way.
+#[test]
+fn a_long_original_outlasts_a_refusal() {
+    let mut setup = setup("throttled", |_, _| {});
+    let mut long = photo(7);
+    long.extend((0..6_000_000u32).map(|n| (n % 251) as u8));
+    setup.put(&format!("{INBOX}/long.jpg"), &long);
+    setup.pass();
+    let client = setup.helper.link.as_ref().unwrap().watch_client().unwrap().0;
+    let (_, mut reader) = client.open(&format!("{INBOX}/long.jpg"), None).unwrap().unwrap();
+    setup.dropbox.state.lock().unwrap().throttle = 3;
+    let mut whole = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut whole).unwrap();
+    assert!(whole == long);
 }
 
 #[test]

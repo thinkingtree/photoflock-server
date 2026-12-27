@@ -81,6 +81,8 @@ fn inboxes_are_allowed_by_the_owner_alone() {
     assert_eq!(post(&server, "/api/inbox/allow", &signed_in, r#"{"folder":"/Other","allowed":true}"#).code, 404);
     assert_eq!(post(&server, "/api/inbox/allow", &signed_in, body).code, 200);
     assert!(inboxes.is_allowed("/Private"));
+    server.status.problem(1, "/Private/a.jpg: couldn't be read".into());
+    assert!(status(Some(&session)).contains("/Private/a.jpg") && !status(None).contains("Private"));
     let _ = std::fs::remove_dir_all(&data);
 }
 

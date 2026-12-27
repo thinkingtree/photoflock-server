@@ -122,6 +122,11 @@ const OPEN_WAIT: Duration = Duration::from_secs(30);
 /// How much of a file being opened is asked for first (its start is wanted soon), and at a time after that.
 const FIRST_PIECE: u64 = 512 * 1024;
 const PIECE: u64 = 4 * 1024 * 1024;
+/// How often a piece is asked for while Dropbox asks to wait or can't be reached, and the longest wait between: someone is
+/// waiting for the photo. The first is asked for less often, since nothing of the file was handed on yet.
+const PIECE_ATTEMPTS: u32 = 5;
+const FIRST_ATTEMPTS: u32 = 2;
+const PIECE_WAIT: Duration = Duration::from_secs(15);
 /// The slowest a download may arrive at on average before it's given up (and tried again): a quarter of a megabyte a
 /// second, so a body that stops arriving can't hold a pass for ever.
 const DOWNLOAD_RATE: u64 = 256 * 1024;
@@ -140,11 +145,11 @@ impl std::io::Read for Pieces {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
         if self.data.position() >= self.data.get_ref().len() as u64 && self.next < self.end {
             let range = self.next..self.end.min(self.next + PIECE);
-            let piece = match self.client.piece(&self.path, range.clone()) {
-                Err(Error::Unavailable(_)) => self.client.piece(&self.path, range),
-                other => other,
-            };
-            let (meta, data) = piece.map_err(|e| std::io::Error::other(e.to_string()))?.ok_or(std::io::ErrorKind::NotFound)?;
+            let (meta, data) = self
+                .client
+                .piece(&self.path, range, PIECE_ATTEMPTS)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+                .ok_or(std::io::ErrorKind::NotFound)?;
             if meta.content_hash != self.content_hash || data.is_empty() {
                 return Err(std::io::Error::other("the file changed while it was read"));
             }
@@ -613,7 +618,7 @@ impl Client {
         let start = range.as_ref().map_or(0, |range| range.start);
         let until = range.map(|range| range.end);
         let first = start..until.unwrap_or(u64::MAX).min(start + FIRST_PIECE);
-        let Some((meta, data)) = self.piece(path, first)? else { return Ok(None) };
+        let Some((meta, data)) = self.piece(path, first, FIRST_ATTEMPTS)? else { return Ok(None) };
         let next = start + data.len() as u64;
         let end = until.or(meta.size).unwrap_or(next);
         let pieces =
@@ -621,8 +626,24 @@ impl Client {
         Ok(Some((meta, Box::new(pieces))))
     }
 
-    /// `range` of the file at `path`, and the file's metadata; nil when there's no file there.
-    fn piece(&self, path: &str, range: std::ops::Range<u64>) -> Result<Option<(Metadata, Vec<u8>)>> {
+    /// `range` of the file at `path`, and the file's metadata; nil when there's no file there. Waits as long as Dropbox asks
+    /// before asking again, up to `attempts` times.
+    fn piece(&self, path: &str, range: std::ops::Range<u64>, attempts: u32) -> Result<Option<(Metadata, Vec<u8>)>> {
+        let mut wait = self.retry.first_wait;
+        for _ in 1..attempts {
+            let mut asked = None;
+            match self.piece_once(path, range.clone(), &mut asked) {
+                Err(Error::Unavailable(_)) => {}
+                other => return other,
+            }
+            std::thread::sleep(asked.unwrap_or(wait).min(PIECE_WAIT));
+            wait *= 2;
+        }
+        self.piece_once(path, range, &mut None)
+    }
+
+    /// `asked`: how long Dropbox asks to wait, when it does.
+    fn piece_once(&self, path: &str, range: std::ops::Range<u64>, asked: &mut Option<Duration>) -> Result<Option<(Metadata, Vec<u8>)>> {
         let length = range.end.saturating_sub(range.start);
         for renewed in [false, true] {
             let token = if renewed { self.refresh()? } else { self.token()? };
@@ -639,7 +660,9 @@ impl Client {
                 .build();
             let mut response = request.send_empty().map_err(|e| Error::Unavailable(e.to_string()))?;
             let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
-            let (status, retry_after, result_header) = (response.status().as_u16(), None, header("dropbox-api-result"));
+            let (status, result_header) = (response.status().as_u16(), header("dropbox-api-result"));
+            let retry_after = header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+            *asked = retry_after.map(Duration::from_secs);
             // A range answered with the whole file would be handed on as its middle.
             if status == 206 {
                 let result = result_header.as_deref().ok_or(Error::Malformed("no Dropbox-API-Result".into()))?;

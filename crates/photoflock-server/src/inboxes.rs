@@ -9,7 +9,9 @@
 //! **Allowed.** A device file is written by whoever can write in the library's folder, which may be shared, while the
 //! helper's Dropbox access may be to the whole account. So a folder a device file names is read and served only when the
 //! person who runs the helper named it (`PHOTOFLOCK_OTHER_FOLDERS`, Camera Uploads unless set) or allowed it on the
-//! status page. Any other is listed as waiting for that ([`At::Asking`]), and nothing in it is read.
+//! status page. Any other is listed as waiting for that ([`At::Asking`]), and nothing in it is read. Permission is asked
+//! about where a folder is read, listed and published, not only when the list of Inboxes is made: a pass can take hours,
+//! and taking permission back counts from then on.
 //!
 //! **Where.** One in the library's Dropbox account is read through Dropbox.
 //! One the helper has on disk is read there, also when it's the synced copy of one in Dropbox (told by the samples a Mac
@@ -28,7 +30,7 @@ use flock_format::json::{Json, ObjectBuilder};
 use flock_format::library::{enough_match, folder_samples, is_active, seen_at, RecordedPlace, INBOX_ROLE};
 use flock_format::paths::file_key;
 use flock_protocol::messages::InboxPlace;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -232,12 +234,25 @@ pub fn found(devices: &[Envelope], around: &Circumstances) -> Vec<Inbox> {
 /// An Inbox being served, with its catalog opened for reading.
 pub struct ServedInbox {
     pub inbox: Inbox,
-    pub catalog: Mutex<Catalog>,
+    pub catalog: Arc<Mutex<Catalog>>,
 }
 
 impl ServedInbox {
     pub fn unread(&self) -> i64 {
-        unread(&crate::db::lock(&self.catalog))
+        if self.why_not().is_some() {
+            0
+        } else {
+            unread(&crate::db::lock(&self.catalog))
+        }
+    }
+
+    /// Why nothing of it is read, whatever its catalog still holds; none for one that is.
+    pub fn why_not(&self) -> Option<&str> {
+        match &self.inbox.at {
+            At::Nowhere(why) => Some(why),
+            At::Asking(_) => Some(ASKING),
+            At::Disk | At::Cloud(_) => None,
+        }
     }
 }
 
@@ -258,8 +273,15 @@ pub struct Inboxes {
     named: Vec<String>,
     kept: Mutex<Kept>,
     served: RwLock<Vec<Arc<ServedInbox>>>,
+    /// Held while the list served is changed, so a pass's list never replaces what was taken back meanwhile. Taken before
+    /// `kept`, and never by a request that only reads.
+    changing: Mutex<()>,
     /// The person allowed a folder, or took that back, since the last pass.
     asked: AtomicBool,
+    /// The content of photos that were listed in an Inbox no longer read: their thumbnails are to go.
+    dropped: Mutex<HashSet<[u8; 32]>>,
+    /// The folders known since the helper started that its configuration doesn't name: not for everyone to read.
+    private: Mutex<BTreeSet<String>>,
 }
 
 /// What `inboxes.json` keeps.
@@ -269,18 +291,20 @@ struct Kept {
     of: Option<String>,
     /// The folders allowed on the status page.
     allowed: Vec<String>,
-    /// The IDs of those no longer allowed, whose base layers are still to be removed from the library.
-    withdrawn: Vec<String>,
+    /// The Inboxes whose base layers this helper wrote: each library (`of`) and ID. One that's no longer read has its
+    /// layer removed. Not those the configuration names, which are indexed whether or not a Mac calls them its Inbox.
+    published: BTreeSet<(String, String)>,
     inboxes: Vec<Inbox>,
 }
 
 impl Kept {
     fn to_json(&self) -> Json {
+        let layer = |(of, id): &(String, String)| ObjectBuilder::new().set("id", id.as_str()).set("of", of.as_str()).build();
         ObjectBuilder::new()
             .set("allowed", Json::Array(self.allowed.iter().map(|folder| folder.as_str().into()).collect()))
             .set("inboxes", Json::Array(self.inboxes.iter().map(Inbox::to_json).collect()))
             .maybe("of", self.of.as_deref())
-            .set("withdrawn", Json::Array(self.withdrawn.iter().map(|id| id.as_str().into()).collect()))
+            .set("published", Json::Array(self.published.iter().map(layer).collect()))
             .build()
     }
 
@@ -289,7 +313,9 @@ impl Kept {
         Kept {
             of: json.get("of").and_then(Json::as_str).map(String::from),
             allowed: items("allowed").filter_map(Json::as_str).map(String::from).collect(),
-            withdrawn: items("withdrawn").filter_map(Json::as_str).filter(|id| is_id(id)).map(String::from).collect(),
+            published: items("published")
+                .filter_map(|layer| Some((layer.get("of")?.as_str()?.to_string(), layer.get("id")?.as_str().filter(|id| is_id(id))?.to_string())))
+                .collect(),
             inboxes: items("inboxes").filter_map(Inbox::from_json).collect(),
         }
     }
@@ -311,7 +337,10 @@ impl Inboxes {
             named: named.to_vec(),
             kept: Mutex::new(kept),
             served: RwLock::default(),
+            changing: Mutex::default(),
             asked: AtomicBool::new(false),
+            dropped: Mutex::default(),
+            private: Mutex::default(),
         };
         // What the configuration no longer has goes now, not at the first pass.
         let still = |inbox: &Inbox| {
@@ -322,7 +351,7 @@ impl Inboxes {
                     At::Asking(_) | At::Nowhere(_) => true,
                 }
         };
-        let _ = inboxes.replace(before.into_iter().filter(still).collect());
+        let _ = inboxes.put(before.into_iter().filter(still).collect());
         inboxes
     }
 
@@ -332,47 +361,52 @@ impl Inboxes {
 
     /// Whether the helper may read this folder of the cloud account.
     pub fn is_allowed(&self, folder: &str) -> bool {
+        self.allows(&crate::db::lock(&self.kept), folder)
+    }
+
+    fn allows(&self, kept: &Kept, folder: &str) -> bool {
         // One in an allowed folder is read with it anyway.
         let allows = |allowed: &String| {
             same_folder(allowed, folder) || file_key(&normal_folder(folder)).starts_with(&format!("{}/", file_key(&normal_folder(allowed))))
         };
-        self.named.iter().any(allows) || crate::db::lock(&self.kept).allowed.iter().any(allows)
+        self.named.iter().any(allows) || kept.allowed.iter().any(allows)
     }
 
-    /// Lets the helper read `folder`, one a Mac records as its Inbox, or takes that back. False for another folder, and
-    /// for one the configuration names, which is changed there. It's served, or not any more, from the next pass on,
-    /// which starts at once (`take_asked`).
+    fn names(&self, folder: &str) -> bool {
+        self.named.iter().any(|named| same_folder(named, folder))
+    }
+
+    /// Lets the helper read `folder`, one a Mac records as its Inbox, or takes that back (also of one no Mac records any
+    /// more). False for another folder, and for one the configuration names, which is changed there. Allowed, it's served
+    /// from the next pass on, which starts at once (`is_asked`). Taken back, nothing more of it is answered, read or
+    /// published from now on; with an error, that lasts only until the helper starts again.
     pub fn allow(&self, folder: &str, allowed: bool) -> Result<bool, String> {
-        let is = |inbox: &Inbox| matches!(&inbox.at, At::Cloud(f) | At::Asking(f) if same_folder(f, folder));
-        if self.named.iter().any(|named| same_folder(named, folder)) || !self.all().iter().any(|served| is(&served.inbox)) {
-            return Ok(false);
-        }
-        {
+        let _changing = crate::db::lock(&self.changing);
+        if allowed {
+            let is = |served: &Arc<ServedInbox>| matches!(&served.inbox.at, At::Cloud(f) | At::Asking(f) if same_folder(f, folder));
+            if self.names(folder) || !self.all().iter().any(is) {
+                return Ok(false);
+            }
             let mut kept = crate::db::lock(&self.kept);
             let mut next = kept.clone();
             next.allowed.retain(|known| !same_folder(known, folder));
-            if allowed {
-                next.allowed.push(normal_folder(folder));
-            }
-            let ids = self.all().iter().filter(|served| is(&served.inbox)).map(|served| served.inbox.id.clone()).collect::<Vec<_>>();
-            next.withdrawn.retain(|id| !ids.contains(id));
-            if !allowed {
-                next.withdrawn.extend(ids);
-            }
+            next.allowed.push(normal_folder(folder));
             self.save(&next)?;
             *kept = next;
+            self.asked.store(true, Ordering::SeqCst);
+            return Ok(true);
         }
-        if !allowed {
-            // Nothing of it is answered from now on, whatever the pass finds.
-            let asks = |mut inbox: Inbox| {
-                if is(&inbox) {
-                    inbox.at = At::Asking(normal_folder(folder));
-                }
-                inbox
-            };
-            self.set(self.all().iter().map(|served| asks(served.inbox.clone())).collect())?;
+        {
+            let mut kept = crate::db::lock(&self.kept);
+            let before = kept.allowed.len();
+            kept.allowed.retain(|known| !same_folder(known, folder));
+            if kept.allowed.len() == before {
+                return Ok(false);
+            }
         }
         self.asked.store(true, Ordering::SeqCst);
+        // Every Inbox it was allowed through goes with it, such as one inside it.
+        self.put(self.all().iter().map(|served| served.inbox.clone()).collect())?;
         Ok(true)
     }
 
@@ -385,50 +419,82 @@ impl Inboxes {
         self.asked.store(false, Ordering::SeqCst);
     }
 
-    /// Those whose base layers are to be removed from the library, until `removed` says they are.
-    pub fn withdrawn(&self) -> Vec<String> {
-        crate::db::lock(&self.kept).withdrawn.clone()
+    /// Whether the Inbox `id`'s base layer may be written now (`folder`: where it is in the cloud account), and notes that it
+    /// is, for `outdated`.
+    pub fn publishing(&self, id: &str, folder: Option<&str>) -> Result<bool, String> {
+        let mut kept = crate::db::lock(&self.kept);
+        if folder.is_some_and(|folder| !self.allows(&kept, folder)) {
+            return Ok(false);
+        }
+        if folder.is_some_and(|folder| self.names(folder)) {
+            return Ok(true);
+        }
+        let layer = (kept.of.clone().unwrap_or_default(), id.to_string());
+        if kept.published.insert(layer) {
+            self.save(&kept)?;
+        }
+        Ok(true)
+    }
+
+    /// The Inboxes no longer read whose base layers are to be removed from the library, until `removed` says they are.
+    pub fn outdated(&self) -> Vec<String> {
+        let read: BTreeSet<String> = self.all().iter().filter(|served| served.why_not().is_none()).map(|served| served.inbox.id.clone()).collect();
+        let kept = crate::db::lock(&self.kept);
+        let of = kept.of.as_deref().unwrap_or_default();
+        kept.published.iter().filter(|(library, id)| library == of && !read.contains(id)).map(|(_, id)| id.clone()).collect()
     }
 
     pub fn removed(&self, id: &str) -> Result<(), String> {
         let mut kept = crate::db::lock(&self.kept);
-        kept.withdrawn.retain(|withdrawn| withdrawn != id);
+        let layer = (kept.of.clone().unwrap_or_default(), id.to_string());
+        kept.published.remove(&layer);
         self.save(&kept)
     }
 
-    /// For the status page of the person who runs the helper: the cloud folders that can be allowed there, and whether they are.
+    /// For the status page of the person who runs the helper: the cloud folders waiting to be allowed there, and every one
+    /// that was, also when no Mac names it now: it would be served again as soon as one did.
     pub fn choices(&self) -> Json {
-        let choice = |served: &Arc<ServedInbox>| {
-            let (folder, allowed) = match &served.inbox.at {
-                At::Cloud(folder) => (folder, true),
-                At::Asking(folder) => (folder, false),
-                At::Disk | At::Nowhere(_) => return None,
-            };
-            // Only what a click there changes.
-            let is_choice = !allowed || crate::db::lock(&self.kept).allowed.iter().any(|known| same_folder(known, folder));
-            is_choice.then(|| ObjectBuilder::new().set("allowed", allowed).set("folder", folder.as_str()).build())
-        };
-        Json::Array(self.all().iter().filter_map(choice).collect())
+        let allowed = crate::db::lock(&self.kept).allowed.clone();
+        let asking = self.all().into_iter().filter_map(|served| match &served.inbox.at {
+            At::Asking(folder) => Some((folder.clone(), false)),
+            _ => None,
+        });
+        let mut choices: Vec<(String, bool)> = allowed.into_iter().map(|folder| (folder, true)).chain(asking).collect();
+        choices.sort();
+        Json::Array(
+            choices.iter().map(|(folder, allowed)| ObjectBuilder::new().set("allowed", *allowed).set("folder", folder.as_str()).build()).collect(),
+        )
+    }
+
+    /// The folders of the account that the configuration doesn't name, the longest first: for the person who runs the helper
+    /// alone to read.
+    pub fn private_folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = crate::db::lock(&self.private).iter().cloned().collect();
+        folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+        folders
+    }
+
+    /// The content of photos that were listed in Inboxes no longer read, once.
+    pub fn take_dropped(&self) -> HashSet<[u8; 32]> {
+        std::mem::take(&mut *crate::db::lock(&self.dropped))
     }
 
     /// Says which account and library what follows is of. All that was kept of another goes: its Inboxes, and what was
-    /// allowed there.
+    /// allowed there. With an error that's so all the same, until the helper starts again.
     pub fn belong_to(&self, of: &str) -> Result<(), String> {
-        let before = crate::db::lock(&self.kept).of.clone();
-        if before.as_deref() == Some(of) {
-            return Ok(());
-        }
-        if before.is_some() {
-            {
-                let mut kept = crate::db::lock(&self.kept);
-                kept.allowed.clear();
-                kept.withdrawn.clear();
+        let _changing = crate::db::lock(&self.changing);
+        {
+            let mut kept = crate::db::lock(&self.kept);
+            let before = kept.of.replace(of.into());
+            if before.as_deref() == Some(of) {
+                return Ok(());
             }
-            self.replace(self.all().iter().map(|served| served.inbox.clone()).filter(|inbox| inbox.at == At::Disk).collect())?;
+            if before.is_none() {
+                return self.save(&kept);
+            }
+            kept.allowed.clear();
         }
-        let mut kept = crate::db::lock(&self.kept);
-        kept.of = Some(of.into());
-        self.save(&kept)
+        self.put(self.all().iter().map(|served| served.inbox.clone()).filter(|inbox| inbox.at == At::Disk).collect())
     }
 
     fn catalog_file(&self, id: &str) -> PathBuf {
@@ -500,40 +566,47 @@ impl Inboxes {
     /// Serves `found` in place of what was served. One no longer served loses its catalog, and one out of reach says so
     /// and lists nothing.
     pub fn set(&self, found: Vec<Inbox>) -> Result<(), String> {
-        for inbox in &found {
-            let why = match &inbox.at {
-                At::Nowhere(why) => Some(why.as_str()),
-                At::Asking(_) => Some(ASKING),
-                At::Disk | At::Cloud(_) => None,
-            };
-            if let Some(why) = why {
-                let catalog = self.catalog(&inbox.id)?;
-                let fill = || -> rusqlite::Result<()> {
-                    let pass = catalog.next_pass()?;
-                    if catalog.forget_unseen(pass)? > 0 {
-                        catalog.set_state("generation", Some(&pass.to_string()))?;
-                    }
-                    set_unread(&catalog, 0)?;
-                    catalog.finish_pass(Some(why))
-                };
-                fill().map_err(|e| format!("inbox catalog: {e}"))?;
-            }
-        }
-        self.replace(found)
+        let _changing = crate::db::lock(&self.changing);
+        self.put(found)
     }
 
-    /// Serves `inboxes`, keeps that list for a later start, and removes the catalog of every other.
-    fn replace(&self, inboxes: Vec<Inbox>) -> Result<(), String> {
-        {
+    /// Serves `inboxes`, as far as they're still allowed, then clears up after what's no longer read and keeps the list for a
+    /// later start. A failure comes after what's served changed. `changing` is held.
+    fn put(&self, inboxes: Vec<Inbox>) -> Result<(), String> {
+        let inboxes: Vec<Inbox> = {
             let mut kept = crate::db::lock(&self.kept);
-            if kept.inboxes != inboxes {
-                let next = Kept { inboxes: inboxes.clone(), ..kept.clone() };
-                self.save(&next)?;
-                *kept = next;
+            let still = |mut inbox: Inbox| {
+                if let At::Cloud(folder) = &inbox.at {
+                    if !self.allows(&kept, folder) {
+                        inbox.at = At::Asking(folder.clone());
+                    }
+                }
+                inbox
+            };
+            let inboxes: Vec<Inbox> = inboxes.into_iter().map(still).collect();
+            kept.inboxes.clone_from(&inboxes);
+            inboxes
+        };
+        for inbox in &inboxes {
+            if let At::Cloud(folder) | At::Asking(folder) = &inbox.at {
+                if !self.names(folder) {
+                    crate::db::lock(&self.private).insert(folder.clone());
+                }
             }
         }
         let ids: BTreeSet<String> = inboxes.iter().map(|inbox| inbox.id.clone()).collect();
-        self.serve(inboxes)?;
+        let before = self.all();
+        let done = self.serve(inboxes);
+        let now = self.all();
+        for gone in before.iter().filter(|b| b.why_not().is_none() && !now.iter().any(|n| n.inbox.id == b.inbox.id && n.why_not().is_none())) {
+            if let Ok(digests) = crate::db::lock(&gone.catalog).digests() {
+                crate::db::lock(&self.dropped).extend(digests);
+            }
+        }
+        for served in now.iter().filter(|served| served.why_not().is_some()) {
+            // One a pass is writing to is emptied by the next: nothing of it is listed meanwhile (`why_not`).
+            let _ = self.empty(&served.inbox.id);
+        }
         for file in std::fs::read_dir(self.data.join("inboxes")).into_iter().flatten().flatten() {
             // `<id>.sqlite`, and what SQLite keeps beside it.
             let is_gone = file.file_name().to_str().and_then(|name| name.split_once(".sqlite")).is_some_and(|(id, _)| is_id(id) && !ids.contains(id));
@@ -541,30 +614,57 @@ impl Inboxes {
                 let _ = std::fs::remove_file(file.path());
             }
         }
-        Ok(())
+        let kept = crate::db::lock(&self.kept);
+        self.save(&kept).and(done)
     }
 
+    /// Empties the catalog of an Inbox that isn't read.
+    fn empty(&self, id: &str) -> Result<(), String> {
+        let catalog = self.catalog(id)?;
+        let empty = || -> rusqlite::Result<()> {
+            if catalog.count(false)? > 0 {
+                let pass = catalog.next_pass()?;
+                catalog.forget_unseen(pass)?;
+                catalog.set_state("generation", Some(&pass.to_string()))?;
+            }
+            Ok(())
+        };
+        empty().map_err(|e| format!("inbox catalog: {e}"))
+    }
+
+    /// One whose catalog can't be opened is left out.
     fn serve(&self, inboxes: Vec<Inbox>) -> Result<(), String> {
         let before = self.all();
+        let mut done = Ok(());
         let mut served = Vec::new();
         for inbox in inboxes {
-            if let Some(same) = before.iter().find(|s| s.inbox == inbox) {
+            let known = before.iter().find(|s| s.inbox.id == inbox.id);
+            if let Some(same) = known.filter(|known| known.inbox == inbox) {
                 served.push(same.clone());
                 continue;
             }
-            // Made first: a reader never makes one.
-            drop(self.catalog(&inbox.id)?);
-            let catalog = Catalog::open_reader(&self.catalog_file(&inbox.id)).map_err(|e| format!("inbox catalog: {e}"))?;
-            served.push(Arc::new(ServedInbox { inbox, catalog: Mutex::new(catalog) }));
+            let catalog = match known {
+                Some(known) => Ok(known.catalog.clone()),
+                // Made first: a reader never makes one.
+                None => self.catalog(&inbox.id).and_then(|made| {
+                    drop(made);
+                    let reader = Catalog::open_reader(&self.catalog_file(&inbox.id)).map_err(|e| format!("inbox catalog: {e}"))?;
+                    Ok(Arc::new(Mutex::new(reader)))
+                }),
+            };
+            match catalog {
+                Ok(catalog) => served.push(Arc::new(ServedInbox { inbox, catalog })),
+                Err(e) => done = Err(e),
+            }
         }
         *self.served.write().unwrap_or_else(|e| e.into_inner()) = served;
-        Ok(())
+        done
     }
 
     /// The content of every photo listed: what thumbnails are kept for.
-    pub fn digests(&self) -> rusqlite::Result<std::collections::HashSet<[u8; 32]>> {
-        let mut digests = std::collections::HashSet::new();
-        for served in self.all() {
+    pub fn digests(&self) -> rusqlite::Result<HashSet<[u8; 32]>> {
+        let mut digests = HashSet::new();
+        for served in self.all().iter().filter(|served| served.why_not().is_none()) {
             digests.extend(crate::db::lock(&served.catalog).digests()?);
         }
         Ok(digests)

@@ -130,6 +130,7 @@ pub fn fetch(
     now: i64,
     status: &Status,
     stop: &AtomicBool,
+    is_allowed: &dyn Fn() -> bool,
     downloaded: Option<Downloaded>,
 ) -> Fetched {
     let mut fetched = Fetched::default();
@@ -165,7 +166,8 @@ pub fn fetch(
         p.reading_since = Some(Instant::now());
     });
     for ((file, hash, size), planned) in queue.into_iter().zip(plan) {
-        if !planned || stop.load(Ordering::SeqCst) {
+        // Asked each time: this can go on for hours.
+        if !planned || stop.load(Ordering::SeqCst) || !is_allowed() {
             fetched.left += 1;
             continue;
         }
@@ -173,7 +175,7 @@ pub fn fetch(
         match download_and_read(store, folder, &file.path, size, scratch, stop) {
             Ok(Some((hashes, facts, bytes))) if hex(&hashes.dropbox) == hash => {
                 let _ = reads.record(hash, &hashes, &facts, now);
-                if let Some(downloaded) = downloaded {
+                if let Some(downloaded) = downloaded.filter(|_| is_allowed()) {
                     downloaded(file, scratch, &hashes, &facts);
                 }
                 fetched.read += 1;

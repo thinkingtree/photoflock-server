@@ -196,6 +196,17 @@ impl Thumbnails {
         }
     }
 
+    /// Forgets the thumbnails of these.
+    pub fn forget(&self, digests: &HashSet<[u8; 32]>) -> rusqlite::Result<()> {
+        let mut db = self.db();
+        let transaction = db.transaction()?;
+        for digest in digests {
+            transaction.execute("DELETE FROM thumbs WHERE sha256=?1", params![digest.as_slice()])?;
+            transaction.execute("DELETE FROM missing WHERE sha256=?1", params![digest.as_slice()])?;
+        }
+        transaction.commit()
+    }
+
     /// Makes what `wanted` lacks (a photo in two folders once), then (when `complete`, so `wanted` is every file of
     /// every served folder read here) forgets thumbnails of content no longer in any of them, nor in `elsewhere` (what's
     /// served from the cloud).

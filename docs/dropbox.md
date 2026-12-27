@@ -151,8 +151,12 @@ Devices read the Inboxes through the helper as they read the Archive ([connectin
 - **Allowed.** Whoever can write in the library's folder can write a device file, and that folder may be shared, while the helper's access
   is to the whole account. So a folder that only a device file names isn't read. It has to be in `PHOTOFLOCK_OTHER_FOLDERS` (`/Camera Uploads`
   unless set), inside a folder that is, or allowed on the status page by someone signed in there. Until then it's listed to devices with a
-  `problem` that says so, and nothing in it is listed, opened or published. Allowing one starts a pass. Taking that back ends its serving at once,
-  and the next pass removes what was published of it (`index/folder-<hash>.base/`). What's allowed is kept in the data folder with the account
+  `problem` that says so, and nothing in it is listed, opened or published. Allowing one starts a pass. Taking that back, for
+  every Inbox that was allowed through it, ends its listing and opening at once, and a pass under way reads no further photo of it
+  and publishes nothing more. The next pass, which follows at once, removes what was published of it
+  (`index/folder-<hash>.base/`) and its photos' thumbnails, which until then a device that has the old listing can still ask for. A folder
+  that was allowed stays on the status page while no Mac names it, since it would be served again once one did. Those not signed in
+  there never see the names of such folders. What's allowed is kept in the data folder with the account
   and the library's folder, and forgotten when either changes.
 - **A folder on this machine.** `PHOTOFLOCK_INBOX=/inbox` serves that folder, read by each timed pass, not watched. It must be on the
   machine's own disks, apart from the photos, the library and the data folder. When it's the synced copy of an Inbox in a cloud account (most

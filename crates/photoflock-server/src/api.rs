@@ -242,6 +242,12 @@ fn data_files(root: &Path) -> std::io::Result<Vec<DataEntry>> {
     Ok(found)
 }
 
+/// The generation of a listing with nothing in it, of a folder that isn't read, whose catalog may still be at `generation`:
+/// never one its photos were listed at.
+fn unlisted(generation: i64) -> i64 {
+    -1 - generation
+}
+
 impl Api {
     fn served(&self, folder: Folder) -> Option<Place<'_>> {
         let served = self.folders.iter().find(|f| f.folder == folder)?;
@@ -342,7 +348,17 @@ impl Api {
         let mut folders: Vec<_> = self.folders.iter().map(|f| describe(f.folder, &f.catalog, f.paired_only, None)).collect();
         folders.extend(self.inboxes.all().iter().map(|served| {
             let inbox = flock_protocol::ServedInbox { id: served.inbox.id.clone(), place: served.inbox.place.clone(), unread: served.unread() };
-            describe(Folder::Inbox, &served.catalog, false, Some(inbox))
+            let folder = describe(Folder::Inbox, &served.catalog, false, Some(inbox));
+            match served.why_not() {
+                None => folder,
+                Some(why) => flock_protocol::ServedFolder {
+                    files: 0,
+                    generation: unlisted(folder.generation),
+                    ready: true,
+                    problem: Some(why.into()),
+                    ..folder
+                },
+            }
         }));
         let (waiting, review) = if known.grant.is_some() { self.access.to_decide(known.grant.as_deref()) } else { (0, false) };
         let edits = known.grant.is_some() && self.access.may_edit(&known.device);
@@ -425,6 +441,9 @@ impl Api {
         let catalog = crate::db::lock(served.catalog);
         // The generation is read first: a pass that changes the catalog meanwhile makes it newer, never older.
         let generation = catalog.generation();
+        if matches!(served.at, At::Nowhere) {
+            return Response::json(200, &ListingPage { generation: unlisted(generation), entries: vec![], next: None }.to_json());
+        }
         let files = match catalog.page(after, limit + 1, served.paired_only) {
             Ok(files) => files,
             Err(e) => return error(ErrorCode::Busy, &format!("catalog: {e}")),
