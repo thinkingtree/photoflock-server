@@ -7,7 +7,7 @@ PhotoFlock apps, on the LAN and, optionally, away from home. No face detection, 
 Today it runs in a container on a NAS, and a Synology (Container Manager) is the documented target. The daemon itself
 isn't tied to a NAS: the same binary is meant to run natively on a Mac or Windows PC later.
 
-Version 0.9.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
+Version 0.17.0. Pre-1.0: settings, files in `/data` and the API may still change between versions. The design notes
 are in [`docs/`](docs/README.md).
 
 The `.photoflock` library format is documented in full in [`docs/format/`](docs/format/README.md): every file the
@@ -89,8 +89,8 @@ The PhotoFlock apps use `flock-protocol` and `flock-remote` through their own bi
 cargo test --workspace                      # includes the conformance and protocol goldens
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-docker buildx build --platform linux/amd64 -t photoflock-server:0.9.0 --load .         # an Intel NAS
-docker buildx build --platform linux/arm64 -t photoflock-server:0.9.0-arm64 --load .
+docker buildx build --platform linux/amd64 -t photoflock-server:0.17.0 --load .         # an Intel NAS
+docker buildx build --platform linux/arm64 -t photoflock-server:0.17.0-arm64 --load .
 ```
 
 Windows is checked from a Mac or Linux by cross-compiling (`rustup target add x86_64-pc-windows-gnu`, and MinGW-w64:
@@ -111,7 +111,8 @@ line endings, which Git for Windows would otherwise turn into CRLF (a clone made
 
 The build cross-compiles with zig on the builder's platform, so an Apple Silicon Mac builds the amd64 image without
 emulation. The image is the static binary on `scratch`, a few megabytes, run as a non-root user, with a read-only root
-file system. Prebuilt images are published as `ghcr.io/thinkingtree/photoflock-server`, tagged by version.
+file system. Prebuilt images, for Intel and AMD (`linux/amd64`) only, are published as `ghcr.io/thinkingtree/photoflock-server`,
+tagged by version.
 
 ## Conformance fixtures
 
@@ -137,18 +138,29 @@ release.
 
 ## On a Synology (Container Manager)
 
-1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.9.0`, or build it (above) and copy it over:
-   `docker save photoflock-server:0.9.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
-   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.9.0`.
+1. Get the image: pull `ghcr.io/thinkingtree/photoflock-server:0.17.0`, or build it (above, after
+   `git checkout v0.17.0`, since `main` can be ahead of the version it names; then `git checkout main` for the
+   `docker-compose.yml` described here) and copy it over:
+   `docker save photoflock-server:0.17.0 | gzip > photoflock-server.tar.gz`, then Container Manager → Image → Import →
+   from file. With your own build, change `image:` in `docker-compose.yml` to `photoflock-server:0.17.0`.
+   The prebuilt image is for Intel and AMD only: for a 64-bit ARM NAS, build the `linux/arm64` one and use its tag,
+   `photoflock-server:0.17.0-arm64`, in `docker save` and in `image:`.
 2. Make a folder for its data, e.g. `/volume1/docker/photoflock-server`, owned by the user that will run it.
 3. Find that user's IDs: Control Panel → User; or `id <user>` over SSH (the first user DSM made is usually 1026, group
    `users` is 100). Put them in `user:` in `docker-compose.yml`.
-4. Set the paths in `docker-compose.yml`: the photo shared folder (mounted read-only), the library (a mirror of it, its
-   `.photoflock` folder, or nothing for a library in Dropbox), and the data folder.
+4. Set the paths in `docker-compose.yml`: the photo shared folder (mounted read-only), the library (nothing for one in
+   Dropbox; for a mirror of it or a library on the NAS, the lines given there, with `PHOTOFLOCK_LIBRARY`), and the data
+   folder. Replace `192.168.1.10` with the NAS's own LAN address in all three places (`PHOTOFLOCK_ADDRESSES` and both
+   `ports:`), and give the NAS a fixed address, or the container stops starting when it changes.
 5. Container Manager → Project → Create → choose the folder holding `docker-compose.yml` → Done. The log shows one
    line per pass, e.g. `pass: 52113 files (12 read, 52101 unchanged), 41.0 MB hashed in 9.3s; archive …`.
 
-Then open `http://<nas-address>:8787/` for the status page.
+Then open `http://<nas-address>:8787/` for the status page, and sign in with the code in the container's log
+("Status page", below). For a library in Dropbox, connect it there ("With Dropbox", below): no app can connect before.
+
+The first device to connect is allowed. Each one after it reads at home only, until you allow it on a device that already
+is or on the status page, unless it's paired with an allowed device's code ("Allowing a device", under "Connecting the
+apps"). Check there that the first was yours.
 
 Until a Mac with this folder as its Archive has opened the library (so its device file records the folder's samples),
 the helper only records itself and logs that it's waiting.
@@ -263,7 +275,7 @@ how many. A drive's
 | `--config FILE` | `PHOTOFLOCK_CONFIG` | none: a file of these settings as `KEY=value` lines (`#` comments), read after the environment, which wins |
 | `--photos DIR` / `--no-photos` | `PHOTOFLOCK_PHOTOS` (a folder, or `off` for no Archive) | `/photos` (on Windows none) |
 | `--library DIR` | `PHOTOFLOCK_LIBRARY_FOLDER` | `/library/.photoflock` (on Windows none: Dropbox unless one is named) |
-| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox |
+| `--dropbox` | `PHOTOFLOCK_LIBRARY` (`dropbox`, `folder`, `auto`) | unset: the folder at `--library` when something is mounted there or it holds a `library.json`, else Dropbox. Set `folder` for a library kept on this machine, not in Dropbox |
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox (none for a library in a folder on disk) |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
@@ -455,10 +467,11 @@ your relay admits is up to its own configuration.
 
 When the library lives in Dropbox, the helper reads and writes its `.photoflock` through Dropbox's API: no sync client
 and no synced copy needed. That's the default when nothing is mounted at `/library/.photoflock`. With a folder mounted
-(a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, something mounted is taken as the library's
-folder, never quietly swapped for Dropbox. With Dropbox chosen, the helper never reads or writes the mounted
-`.photoflock` itself: the photos beside it are read, read-only, as the library's ("With a Cloud Sync mirror"), and the
-API serves the mirror's `.photoflock` to devices only while it names the library the helper reads through Dropbox.
+(a mirror of the library, say), set `PHOTOFLOCK_LIBRARY=dropbox`: unset, a mounted library is taken as the library's
+folder (set `folder` for one kept on this machine, not in Dropbox: see [Settings](#settings)). With Dropbox chosen, the
+helper never reads or writes the mounted `.photoflock` itself: the photos beside it are read, read-only, as the
+library's ("With a Cloud Sync mirror"), and the API serves the mirror's `.photoflock` to devices only while it names the
+library the helper reads through Dropbox.
 
 1. Open the status page, signed in (above), and, under **Library in Dropbox**, choose **Open Dropbox to allow the
    helper**. Dropbox asks you to sign in and allow "PhotoFlock NAS Helper", then shows a code.
