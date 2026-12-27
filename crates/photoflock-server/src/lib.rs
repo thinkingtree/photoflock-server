@@ -277,8 +277,11 @@ impl Helper {
         config.check()?;
         crate::ffmpeg::set(config.ffmpeg.clone());
         let id = identity(&config)?;
+        config.keep_source()?;
         let now = config.now.unwrap_or_else(flock_format::time::now);
-        let (library, link) = if config.uses_dropbox() {
+        let (library, link) = if config.library_source == config::LibrarySource::Undecided {
+            (Arc::new(library::Library::empty(&id, config::UNDECIDED)), None)
+        } else if config.uses_dropbox() {
             let library = Arc::new(library::Library::empty(&id, NOT_CONNECTED));
             let link = dropbox::Link::open(
                 &config.dropbox_app_key,
@@ -517,14 +520,14 @@ impl Helper {
                 if writing {
                     self.publish(scan, &mut report)
                 } else {
-                    report.note = Some(NOT_CONNECTED.into());
+                    report.note = Some(self.config.no_library().into());
                     Ok(())
                 }
             }
             None => {
                 report.complete = true;
                 if !writing {
-                    report.note = Some(NOT_CONNECTED.into());
+                    report.note = Some(self.config.no_library().into());
                 }
                 Ok(())
             }
@@ -714,15 +717,16 @@ impl Helper {
             wanted.extend(scan.wanted(Folder::Library));
         }
         let note = |report: &mut LibraryReport, note: String| report.note = Some(note);
-        if !writing {
-            // Not connected (or disconnected): nothing is paired with Dropbox's listing, so nothing of the mirror is
-            // served as the library's.
-            if self.config.uses_dropbox() {
-                if let Err(e) = catalog.set_cloud_stamps(&[], pass) {
-                    problems.push(format!("the library catalog: {e}"));
-                }
+        // Not connected (or disconnected): nothing is paired with Dropbox's listing, so nothing of the mirror is served as
+        // the library's. Nor is anything of a folder's library, where pairs an earlier Dropbox one left would say it's
+        // still that.
+        if !writing || !self.config.uses_dropbox() {
+            if let Err(e) = catalog.set_cloud_stamps(&[], pass) {
+                problems.push(format!("the library catalog: {e}"));
             }
-            note(&mut report, NOT_CONNECTED.into());
+        }
+        if !writing {
+            note(&mut report, self.config.no_library().into());
             return (report, problems);
         }
         if !scan.complete {
@@ -848,7 +852,7 @@ impl Helper {
         let mut problems = Vec::new();
         let outcome = (|| -> Result<(), String> {
             if !writing {
-                return Err(NOT_CONNECTED.into());
+                return Err(self.config.no_library().into());
             }
             let listed_at = Instant::now();
             let listing = self.store.cloud_files(CloudFolder::Other(folder)).map_err(|e| format!("its listing: {e}"))?;

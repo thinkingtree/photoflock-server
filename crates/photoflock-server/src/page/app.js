@@ -283,8 +283,15 @@ function renderOwner(s, sent) {
 
 function renderLibrary(s) {
   const l = s.library;
-  $("library-card").hidden = !l || l.kind !== "dropbox";
-  if (!l || l.kind !== "dropbox") return;
+  const undecided = l?.kind === "undecided";
+  $("library-card").hidden = !undecided && l?.kind !== "dropbox";
+  $("library-title").textContent = undecided ? "Where is the library?" : "Library in Dropbox";
+  if (undecided) {
+    $("library-line").textContent = `The helper ${l.problem}.`;
+    for (const id of ["library-problem", "library-connect", "library-folder", "dropbox-disconnect"]) $(id).hidden = true;
+    return;
+  }
+  if (l?.kind !== "dropbox") return;
   // The account is left out of the status for a browser not signed in.
   const who = l.account ? ` as ${l.account}${l.email ? ` (${l.email})` : ""}` : "";
   let line;

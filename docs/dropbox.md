@@ -153,7 +153,26 @@ timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` run
 
 `PHOTOFLOCK_LIBRARY=dropbox|folder`. Unset, it's decided once at start: the mounted folder when something is mounted
 at the library path or it holds a `library.json`, otherwise Dropbox. So a compose file with a library mount keeps
-working, and one without uses Dropbox. Set `folder` for a library kept on this machine, not in Dropbox.
+working, and one without uses Dropbox. Set `folder` for a library kept on this machine, not in Dropbox, where the helper is
+0.17.0: it doesn't see a mount from the same disk as the folder around it (a library's `.photoflock` beside its photos),
+and takes a new library, without a `library.json` yet, for one in Dropbox.
+
+A later helper sees that mount, and keeps in `/data` what it settled on for it. With no `library.json` there yet:
+
+- it goes on with what it used for the same mount before (Dropbox only while it's still connected, or named by
+  `PHOTOFLOCK_DROPBOX_LIBRARY`);
+- else it uses Dropbox when `PHOTOFLOCK_DROPBOX_LIBRARY` names a folder there, and the folder when Dropbox isn't connected;
+- coming from 0.17.0 or before, which kept nothing, it goes on with Dropbox when its last pass paired these photos with
+  Dropbox's;
+- with a Dropbox connection and nothing else to tell by, it uses neither: it writes nothing, and the status page asks for
+  `PHOTOFLOCK_LIBRARY` to be set. A working Dropbox setup can meet this too: set `dropbox`. It happens when the library's
+  folder was moved or renamed on the machine, or on the update from 0.17.0, if the library's photos aren't read there or
+  Dropbox couldn't be reached in the last pass.
+
+A disk whose name changed counts as the same while its photos are the ones paired with Dropbox's.
+
+One case from 0.17.0 can't be told: a helper moved from Dropbox to `folder` with the same photos and the connection left.
+Start the new version once with `PHOTOFLOCK_LIBRARY` still set to `folder`: it keeps that for the mount.
 
 ## Testing
 

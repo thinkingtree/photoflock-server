@@ -1,4 +1,4 @@
-use photoflock_server::config::Config;
+use photoflock_server::config::{Config, LibrarySource, UNDECIDED};
 use photoflock_server::server::{check_health, Server};
 use photoflock_server::status::{Finished, Phase};
 use photoflock_server::{Helper, Next};
@@ -143,6 +143,7 @@ fn run(args: Vec<String>) -> i32 {
                 _ => "library: Dropbox, not connected yet: connect it on the status page".into(),
             });
         }
+        None if helper.config.library_source == LibrarySource::Undecided => log(&format!("library: {UNDECIDED}")),
         None => log(&format!("library: the folder {}", helper.config.library.display())),
     }
     log(&match &helper.config.library_photos {
@@ -193,6 +194,7 @@ fn run(args: Vec<String>) -> i32 {
             access,
             keys,
             link: helper.link.clone(),
+            undecided: helper.config.library_source == LibrarySource::Undecided,
         };
         match server.start(address) {
             Ok(bound) => log(&format!("status page on http://{bound}/")),

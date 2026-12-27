@@ -1,6 +1,8 @@
 //! Where the helper reads and writes, and who it is. Every path is checked before anything is written: the photos
 //! and the library folder must not contain each other, so no write can land among the photos.
 
+use crate::platform::{Mount, Mounted};
+use flock_format::json::{Json, ObjectBuilder};
 use flock_format::library::HelperKind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,6 +86,9 @@ pub enum LibrarySource {
     /// The folder when something is mounted at `--library` (or a library is there), else Dropbox: decided once, as
     /// the helper starts ([`Config::resolve_source`]).
     Auto,
+    /// Settled as neither: a folder is mounted without a library in it, and a Dropbox connection is there from before.
+    /// Nothing is read from or written to either until `PHOTOFLOCK_LIBRARY` says ([`UNDECIDED`]).
+    Undecided,
 }
 
 /// Where the library's own photos are, as asked.
@@ -134,6 +139,19 @@ pub const STATUS_PORT: u16 = 8787;
 
 /// The folders indexed beside the library unless others are named.
 pub const OTHER_FOLDERS: &[&str] = &["/Camera Uploads"];
+/// What the page and the log say while the helper can't tell where the library is.
+pub const UNDECIDED: &str = "can't tell whether the library is in the folder mounted for it, where there's no library yet, or in Dropbox, which this helper was connected to: nothing is written to either. Set PHOTOFLOCK_LIBRARY to \"folder\" or \"dropbox\", then start the helper again (in Docker, recreate the container)";
+/// What each pass says meanwhile.
+pub const UNDECIDED_NOTE: &str = "nothing written: see \"Where is the library?\" on the status page";
+/// The file in `/data` that keeps where the library is, with what was mounted for it then ([`Config::keep_source`]).
+const SOURCE_FILE: &str = "library-source.json";
+
+/// What [`SOURCE_FILE`] keeps.
+struct KeptSource {
+    source: LibrarySource,
+    /// Nil when nothing was mounted from the disk around it: it says nothing of a mount that is.
+    mounted: Option<Mounted>,
+}
 /// Gigabytes a pass may download to read photos unless another amount is given.
 pub const DROPBOX_READ_GB: u64 = 10;
 
@@ -160,7 +178,8 @@ photoflock-server service install | uninstall | start | stop    (Windows: the Ph
                  default on a Mac: make and keep previews; off), PHOTOFLOCK_PREVIEW_SIZE (generate's long edge, default 2048),
                PHOTOFLOCK_PREVIEW_LIMIT_GB (generate's most kept, whole gigabytes; unset: no limit),
                PHOTOFLOCK_LIBRARY (\"dropbox\": the library through Dropbox's API, connected on the status page;
-                 \"folder\": the folder mounted at --library; unset: that folder when it holds a library, else Dropbox),
+                 \"folder\": the folder mounted at --library; unset: that folder when it holds a library or is mounted, else Dropbox,
+                 and neither when it can't tell: the status page says so),
                PHOTOFLOCK_DROPBOX_LIBRARY (the library's folder in Dropbox to start with, e.g. /Photos),
                PHOTOFLOCK_LIBRARY_PHOTOS (the library's own photos, read-only: a mirror of its cloud folder, or the library's
                  own folder, which the API serves with its .photoflock when the library is a folder; \"off\", or unset:
@@ -415,11 +434,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Settles `Auto` once: the folder when it holds a library or is a mount point of its own (a library mounted but
-    /// not there yet is then the folder's error to report, never a quiet switch to Dropbox), else Dropbox. The image
-    /// has an empty `/library/.photoflock` of its own, which is no mount point.
+    /// Settles where the library is, and its photos, once.
     pub fn resolve_source(&mut self) {
-        self.resolve_library_source();
         self.library_photos = match &self.library_photos_setting {
             LibraryPhotos::Off => None,
             LibraryPhotos::At(path) => Some(path.clone()),
@@ -427,26 +443,106 @@ impl Config {
                 self.library.parent().filter(|parent| std::fs::read_dir(parent).is_ok_and(crate::scan::holds_more_than_hidden)).map(Path::to_path_buf)
             }
         };
+        if self.library_source == LibrarySource::Auto {
+            self.library_source = self.found_source(&crate::platform::mount_at(&self.library));
+        }
     }
 
-    fn resolve_library_source(&mut self) {
-        if self.library_source != LibrarySource::Auto {
-            return;
+    /// `Auto` settled: the folder when it holds a library or something is mounted there (a library mounted but not there
+    /// yet is then the folder's error to report, never a quiet switch to Dropbox), else Dropbox. The image has an empty
+    /// `/library/.photoflock` of its own, which is no mount.
+    ///
+    /// Helpers up to 0.17 didn't see a mount from the same disk as the folder around it, and took Dropbox. One that works
+    /// with Dropbox so goes on, as does whatever was kept for the same mount; where a connection was only left behind by
+    /// another library, neither is guessed at.
+    fn found_source(&self, mount: &Mount) -> LibrarySource {
+        if self.library.join(flock_format::library::LIBRARY_PATH).is_file() {
+            return LibrarySource::Folder;
         }
-        // A container's mount: on Windows, where nothing is mounted for the server, only a library found counts.
-        #[cfg(unix)]
-        let mounted = || {
-            use std::os::unix::fs::MetadataExt;
-            let (Ok(folder), Some(parent)) = (std::fs::metadata(&self.library), self.library.parent()) else { return false };
-            std::fs::metadata(parent).is_ok_and(|p| p.dev() != folder.dev())
+        let mounted = match mount {
+            Mount::None => return LibrarySource::Dropbox,
+            Mount::OtherDisk => return LibrarySource::Folder,
+            Mount::SameDisk(mounted) => mounted,
         };
-        #[cfg(not(unix))]
-        let mounted = || false;
-        self.library_source = if self.library.join(flock_format::library::LIBRARY_PATH).is_file() || mounted() {
-            LibrarySource::Folder
-        } else {
-            LibrarySource::Dropbox
+        let connected = self.data.join(crate::dropbox::CONNECTION_FILE).exists();
+        let named = self.dropbox_library.is_some();
+        let kept = self.kept_source();
+        let before = kept.as_ref().and_then(|k| Some((k.source, k.mounted.as_ref()?)));
+        match before {
+            Some((LibrarySource::Folder, at)) if at == mounted => LibrarySource::Folder,
+            Some((LibrarySource::Dropbox, at)) if at == mounted && (connected || named) => LibrarySource::Dropbox,
+            _ if named => LibrarySource::Dropbox,
+            _ if !connected => LibrarySource::Folder,
+            // The same folder on a disk named anew, with the same photos beside it.
+            Some((LibrarySource::Dropbox, at)) if at.folder == mounted.folder && self.paired_with_dropbox() => LibrarySource::Dropbox,
+            // From a helper that kept nothing (0.17 or before).
+            None if kept.is_none() && self.paired_with_dropbox() => LibrarySource::Dropbox,
+            _ => LibrarySource::Undecided,
+        }
+    }
+
+    /// Keeps where the library is, once settled, with what's mounted for it, before anything is read or written: the same
+    /// mount means the same at every later start. Undecided changes nothing kept.
+    pub(crate) fn keep_source(&self) -> Result<(), String> {
+        self.keep_source_with(crate::platform::mount_at(&self.library))
+    }
+
+    fn keep_source_with(&self, mount: Mount) -> Result<(), String> {
+        let source = match self.library_source {
+            LibrarySource::Folder => "folder",
+            LibrarySource::Dropbox => "dropbox",
+            LibrarySource::Auto | LibrarySource::Undecided => return Ok(()),
         };
+        let kept = self.kept_source();
+        let mounted = match mount {
+            Mount::SameDisk(mounted) => Some(mounted),
+            Mount::None | Mount::OtherDisk => None,
+        };
+        let known = match (&kept, &mounted) {
+            (Some(kept), Some(_)) => kept.source == self.library_source && kept.mounted == mounted,
+            // Kept only to say that this helper keeps it; what was kept for a mount that's away for now stays.
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if known {
+            return Ok(());
+        }
+        let path = self.data.join(SOURCE_FILE);
+        let json = ObjectBuilder::new()
+            .set("source", source)
+            .maybe("folder", mounted.as_ref().map(|m| m.folder.as_str()))
+            .maybe("disk", mounted.as_ref().map(|m| m.disk.as_str()))
+            .build();
+        crate::write_private(&path, json.to_pretty().as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Where the library was last, and what was mounted for it; nil when no helper has kept it. A file that can't be read
+    /// says only that one did.
+    fn kept_source(&self) -> Option<KeptSource> {
+        let data = match std::fs::read(self.data.join(SOURCE_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            data => data.unwrap_or_default(),
+        };
+        let json = Json::parse(&data).ok();
+        let text = |key: &str| json.as_ref()?.get(key)?.as_str().map(String::from);
+        let source = match text("source").as_deref() {
+            Some("folder") => LibrarySource::Folder,
+            Some("dropbox") => LibrarySource::Dropbox,
+            _ => LibrarySource::Undecided,
+        };
+        Some(KeptSource { source, mounted: text("folder").zip(text("disk")).map(|(folder, disk)| Mounted { folder, disk }) })
+    }
+
+    /// Whether the photos here are ones the last pass paired with a library in Dropbox, which only such a library's does.
+    fn paired_with_dropbox(&self) -> bool {
+        let Some(photos) = &self.library_photos else { return false };
+        let catalog = self.data.join(crate::catalog_file(flock_protocol::Folder::Library));
+        let here = |path: &str, size: i64, modified_ns: i64, inode: i64| {
+            std::fs::metadata(photos.join(path)).is_ok_and(|now| {
+                now.len() as i64 == size && (crate::photos::file_number(&now) == inode || crate::photos::modified_ns(&now) == modified_ns)
+            })
+        };
+        crate::catalog::Catalog::open_reader(&catalog).is_ok_and(|catalog| catalog.any_paired(here).unwrap_or(false))
     }
 
     /// The folders the API serves and passes make thumbnails and previews for: the Archive, and the library's own
@@ -466,9 +562,18 @@ impl Config {
         Some(if self.uses_dropbox() { photos.join(flock_format::library::SHARED_FOLDER) } else { self.library.clone() })
     }
 
-    /// Whether the library is read and written through Dropbox's API (`Auto` counts as Dropbox until resolved).
+    /// Whether the library counts as Dropbox's rather than the folder's (`Auto` until resolved, and `Undecided`, which
+    /// reads and writes neither but serves only what's certain to be the library's, as a mirror of Dropbox's is).
     pub fn uses_dropbox(&self) -> bool {
         self.library_source != LibrarySource::Folder
+    }
+
+    /// What a pass says while there's no library to write to.
+    pub fn no_library(&self) -> &'static str {
+        match self.library_source {
+            LibrarySource::Undecided => UNDECIDED_NOTE,
+            _ => crate::NOT_CONNECTED,
+        }
     }
 
     /// Fails unless the folders exist and none is inside another (a library inside the photos, say, would put the
@@ -617,6 +722,234 @@ mod tests {
         let config = parse(&["--name", "Studio"], &[("PHOTOFLOCK_CONFIG", file.to_str().unwrap())]).unwrap();
         assert_eq!((config.name.as_str(), config.device_kind), ("Studio", HelperKind::Mac));
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// A server's folders: `/library` with a photo in it, its `.photoflock`, and `/data`.
+    struct Folders(PathBuf);
+
+    impl Folders {
+        fn new(name: &str) -> Folders {
+            let root = std::env::temp_dir().join(format!("photoflock-source-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for folder in ["library/.photoflock", "data"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            std::fs::write(root.join("library/a.jpg"), b"photo").unwrap();
+            Folders(root)
+        }
+
+        fn connected(self) -> Folders {
+            std::fs::write(self.0.join("data").join(crate::dropbox::CONNECTION_FILE), b"{}").unwrap();
+            self
+        }
+
+        fn with_library(self) -> Folders {
+            std::fs::write(self.0.join("library/.photoflock").join(flock_format::library::LIBRARY_PATH), b"{}").unwrap();
+            self
+        }
+
+        /// Read by 0.17 with its library in Dropbox: the photo is paired with Dropbox's, and nothing else is kept.
+        fn paired(self) -> Folders {
+            let catalog = crate::catalog::Catalog::open(&self.0.join("data/library.sqlite")).unwrap();
+            let meta = std::fs::metadata(self.0.join("library/a.jpg")).unwrap();
+            let known = crate::catalog::Known {
+                path: "a.jpg".into(),
+                size: meta.len() as i64,
+                modified_ns: 1,
+                inode: crate::photos::file_number(&meta),
+                sidecar: String::new(),
+                hashes: flock_format::hashes::ContentHashes { sha256: [1; 32], dropbox: [2; 32] },
+                facts: Default::default(),
+            };
+            catalog.record(&known, 1).unwrap();
+            catalog.set_cloud_stamps(&[("a.jpg".into(), [1; 32], 1)], 1).unwrap();
+            self
+        }
+
+        /// Another photo in place of the one read.
+        fn with_other_photos(self) -> Folders {
+            std::fs::write(self.0.join("library/a.jpg"), b"another photo").unwrap();
+            self
+        }
+
+        fn config(&self) -> Config {
+            let mut config = parse(&["--data", self.0.join("data").to_str().unwrap()], &[]).unwrap();
+            // As in a container, where the folder is found, not named (on Windows it's named, or it's Dropbox).
+            config.library = self.0.join("library/.photoflock");
+            config.library_source = LibrarySource::Auto;
+            config.photos = None;
+            config.resolve_source();
+            config
+        }
+
+        fn found(&self, mount: Mount) -> LibrarySource {
+            self.config().found_source(&mount)
+        }
+
+        /// A start with `library` mounted from the same disk, as the helper opens: settled (unless `set`), then kept.
+        fn start(&self, library: &str, set: Option<LibrarySource>) -> LibrarySource {
+            let mut config = self.config();
+            config.library_source = set.unwrap_or_else(|| config.found_source(&same(library)));
+            config.keep_source_with(same(library)).unwrap();
+            config.library_source
+        }
+
+        /// A pass that can't reach Dropbox, with `source` settled.
+        fn pass(&self, source: LibrarySource) -> crate::Report {
+            let mut config = self.config();
+            config.library_source = source;
+            config.previews = crate::previews::Mode::Off;
+            // The connection is put aside meanwhile: a pass that has none to write through is the same, and asks nobody.
+            let (connection, aside) = (self.0.join("data").join(crate::dropbox::CONNECTION_FILE), self.0.join("aside.json"));
+            if source == Dropbox {
+                std::fs::rename(&connection, &aside).unwrap();
+            }
+            let report = crate::Helper::open(config).unwrap().pass().unwrap();
+            if source == Dropbox {
+                std::fs::rename(&aside, &connection).unwrap();
+            }
+            report
+        }
+
+        fn disconnect(&self) {
+            std::fs::remove_file(self.0.join("data").join(crate::dropbox::CONNECTION_FILE)).unwrap();
+        }
+    }
+
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn same(library: &str) -> Mount {
+        on_disk(library, "/dev/a")
+    }
+
+    fn on_disk(library: &str, disk: &str) -> Mount {
+        Mount::SameDisk(Mounted { folder: library.into(), disk: disk.into() })
+    }
+
+    fn mounts() -> [Mount; 3] {
+        [Mount::None, Mount::OtherDisk, same("a")]
+    }
+
+    use LibrarySource::{Dropbox, Folder, Undecided};
+
+    #[test]
+    fn a_folder_that_holds_a_library_is_the_library() {
+        let (new, connected) = (Folders::new("holds").with_library(), Folders::new("holds-connected").connected().paired().with_library());
+        assert_eq!(mounts().map(|m| new.found(m)), [Folder; 3]);
+        assert_eq!(mounts().map(|m| connected.found(m)), [Folder; 3]);
+    }
+
+    #[test]
+    fn without_a_library_yet_a_mount_says_where_it_is() {
+        let new = Folders::new("new");
+        assert_eq!(mounts().map(|m| new.found(m)), [Dropbox, Folder, Folder]);
+        // A connection left from before: Dropbox and the folder as ever, but neither on one disk.
+        let connected = Folders::new("left").connected();
+        assert_eq!(mounts().map(|m| connected.found(m)), [Dropbox, Folder, Undecided]);
+        // A folder in Dropbox named in the settings says Dropbox.
+        let mut config = connected.config();
+        config.dropbox_library = Some("/Photos".into());
+        assert_eq!(config.found_source(&same("a")), Dropbox);
+    }
+
+    #[test]
+    fn a_dropbox_library_from_before_goes_on_through_an_outage() {
+        let folders = Folders::new("mirror").connected().paired();
+        assert_eq!(folders.start("a", None), Dropbox);
+        // Dropbox can't be reached: nothing is paired any more.
+        folders.pass(Dropbox);
+        assert!(!folders.config().paired_with_dropbox());
+        assert_eq!(folders.start("a", None), Dropbox);
+        // Photos moved, or not read at all, say nothing against it.
+        let folders = folders.with_other_photos();
+        assert_eq!(folders.start("a", None), Dropbox);
+    }
+
+    #[test]
+    fn another_folder_never_becomes_the_dropbox_library_connected_before() {
+        for kept in [false, true] {
+            let folders = Folders::new(if kept { "other-kept" } else { "other" }).connected().paired();
+            if kept {
+                assert_eq!(folders.start("a", None), Dropbox);
+            }
+            let folders = folders.with_other_photos();
+            // However often it starts, and whatever its passes read.
+            for _ in 0..3 {
+                assert_eq!(folders.start("b", None), Undecided, "kept: {kept}");
+                folders.pass(Undecided);
+            }
+            // The first folder again is what it was, where that was kept.
+            assert_eq!(folders.found(same("a")), if kept { Dropbox } else { Undecided });
+            // Told once that it's the folder, it stays so without the setting, before there's a library in it.
+            folders.start("b", Some(Folder));
+            folders.pass(Folder);
+            assert_eq!(folders.start("b", None), Folder, "kept: {kept}");
+        }
+    }
+
+    #[test]
+    fn a_mirror_of_dropbox_says_nothing_of_a_folder_mounted_later() {
+        // This helper ran with Dropbox and only the photos mounted, and paired them.
+        let folders = Folders::new("later").connected().paired();
+        let mut config = folders.config();
+        config.library_source = Dropbox;
+        config.keep_source_with(Mount::None).unwrap();
+        assert_eq!(folders.start("a", None), Undecided);
+        // Kept for a mount, it outlasts a start without that mount.
+        folders.start("a", Some(Dropbox));
+        config.keep_source_with(Mount::None).unwrap();
+        assert_eq!(folders.start("a", None), Dropbox);
+    }
+
+    #[test]
+    fn a_disk_named_anew_keeps_its_library() {
+        let folders = Folders::new("renamed").connected().paired();
+        assert_eq!(folders.start("a", None), Dropbox);
+        assert_eq!(folders.found(on_disk("a", "/dev/b")), Dropbox);
+        // The same path on a disk with other photos isn't it.
+        assert_eq!(folders.with_other_photos().found(on_disk("a", "/dev/b")), Undecided);
+    }
+
+    #[test]
+    fn a_kept_source_that_cant_be_read_is_not_guessed_past() {
+        let folders = Folders::new("unreadable").connected().paired();
+        std::fs::write(folders.0.join("data").join(SOURCE_FILE), b"{").unwrap();
+        assert_eq!(folders.found(same("a")), Undecided);
+    }
+
+    #[test]
+    fn a_folder_pass_leaves_nothing_paired() {
+        let folders = Folders::new("stale").connected().paired();
+        folders.pass(Folder);
+        assert!(!folders.config().paired_with_dropbox());
+    }
+
+    #[test]
+    fn a_disconnected_dropbox_library_gives_way_to_the_folder() {
+        let folders = Folders::new("disconnected").connected().paired();
+        assert_eq!(folders.start("a", None), Dropbox);
+        folders.disconnect();
+        assert_eq!(folders.start("a", None), Folder);
+        // Not connected yet, but told to use Dropbox's folder by name.
+        let mut config = folders.config();
+        config.library_source = Dropbox;
+        config.keep_source_with(same("a")).unwrap();
+        config.dropbox_library = Some("/Photos".into());
+        assert_eq!(config.found_source(&same("a")), Dropbox);
+    }
+
+    #[test]
+    fn undecided_writes_to_neither_library() {
+        let folders = Folders::new("undecided").connected();
+        let report = folders.pass(Undecided);
+        assert_eq!(report.library.and_then(|l| l.note).as_deref(), Some(UNDECIDED_NOTE));
+        assert_eq!(std::fs::read_dir(folders.0.join("library/.photoflock")).unwrap().count(), 0);
+        assert_eq!(std::fs::read(folders.0.join("data").join(crate::dropbox::CONNECTION_FILE)).unwrap(), b"{}", "the connection is kept");
+        assert!(!folders.0.join("data").join(SOURCE_FILE).exists(), "nothing is kept of what isn't known");
     }
 
     #[test]

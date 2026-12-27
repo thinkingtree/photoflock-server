@@ -1590,6 +1590,7 @@ fn removing_a_device_ends_what_it_was_given() {
         access: Some(running.access.clone()),
         keys: Some(running.keys.clone()),
         link: None,
+        undecided: false,
     };
     let acts = |session: &str| {
         use photoflock_server::http::{Handler, Request};

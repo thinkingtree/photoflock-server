@@ -31,6 +31,7 @@ fn server() -> (Server, Arc<Status>) {
             access: None,
             keys: None,
             link: None,
+            undecided: false,
         },
         status,
     )
@@ -463,4 +464,18 @@ fn dropbox_is_connected_only_from_a_signed_in_browser_and_its_token_never_shows(
     assert_eq!(post(&managed, "/api/dropbox/disconnect", &[host, auth, json_type], "{}").code, 200);
     assert!(!library.is_ready());
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_library_that_cant_be_told_is_said_with_the_setting_to_make() {
+    let (mut server, _) = server();
+    let library = |server: &Server| {
+        let answer = respond(server, "GET", "/api/status", Some("192.168.1.10"), None);
+        Json::parse(answer.bytes()).unwrap().get("library").unwrap().clone()
+    };
+    assert_eq!(library(&server).get("kind").and_then(Json::as_str), Some("folder"));
+    server.undecided = true;
+    let said = library(&server);
+    assert_eq!(said.get("kind").and_then(Json::as_str), Some("undecided"));
+    assert!(said.get("problem").and_then(Json::as_str).unwrap().contains("PHOTOFLOCK_LIBRARY"));
 }
