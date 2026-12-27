@@ -112,8 +112,15 @@ pub enum Mount {
     /// From another disk than the folder around it.
     OtherDisk,
     /// From the same disk as the folder around it, as when a container is given both a library's photos and, on its own,
-    /// the `.photoflock` inside them. Names what's mounted: the folder on its disk, and the disk.
-    SameDisk(String),
+    /// the `.photoflock` inside them.
+    SameDisk(Mounted),
+}
+
+/// What's mounted: a folder's path on its disk, and the disk's name, which can change when the machine restarts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mounted {
+    pub folder: String,
+    pub disk: String,
 }
 
 /// What's mounted at `folder` itself. One from another disk shows by its device number; one from the same disk only in
@@ -145,7 +152,7 @@ pub fn mount_at(folder: &Path) -> Mount {
 /// the folder on its disk, the fifth where it's mounted, with a space, tab, newline or backslash in it written as a
 /// backslash and three octal digits, and the disk is the second after a lone `-`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn listed_mount(mountinfo: &[u8], folder: &[u8]) -> Option<String> {
+fn listed_mount(mountinfo: &[u8], folder: &[u8]) -> Option<Mounted> {
     let unescaped = |field: &[u8]| {
         let mut path = Vec::with_capacity(field.len());
         let mut rest = field;
@@ -168,7 +175,7 @@ fn listed_mount(mountinfo: &[u8], folder: &[u8]) -> Option<String> {
         .map(|line| line.split(|b| *b == b' ').collect::<Vec<_>>())
         .rfind(|fields| fields.get(4).is_some_and(|at| unescaped(at) == folder))?;
     let disk = line.iter().skip(6).skip_while(|field| **field != b"-").nth(2).copied().unwrap_or_default();
-    Some(format!("{} on {}", String::from_utf8_lossy(line[3]), String::from_utf8_lossy(disk)))
+    Some(Mounted { folder: String::from_utf8_lossy(line[3]).into(), disk: String::from_utf8_lossy(disk).into() })
 }
 
 /// Whether `folder` is on one of this machine's own disks rather than a network share; an error when it can't be
@@ -259,7 +266,8 @@ mod mounts {
     #[test]
     fn a_mount_is_found_in_the_kernels_list_whatever_its_name() {
         let list = b"145 136 0:52 /share/li\\040b /library ro,relatime - btrfs /dev/x rw\n149 145 0:52 /share/li\\040b/.photoflock /library/.photoflock rw - btrfs /dev/x rw\n150 145 0:52 /a /my\\040photos\\134x/\xc3\xa9 rw - btrfs /dev/x rw\n";
-        let at = |folder: &str| listed_mount(list, folder.as_bytes());
+        let named = |m: Mounted| format!("{} on {}", m.folder, m.disk);
+        let at = |folder: &str| listed_mount(list, folder.as_bytes()).map(named);
         assert_eq!(at("/library/.photoflock").as_deref(), Some("/share/li\\040b/.photoflock on /dev/x"));
         assert_eq!(at("/library").as_deref(), Some("/share/li\\040b on /dev/x"));
         assert_eq!(at("/my photos\\x/\u{e9}").as_deref(), Some("/a on /dev/x"));
@@ -270,7 +278,7 @@ mod mounts {
         assert_eq!(listed_mount(b"", b"/library"), None);
         // Mounted over: the last is the one seen. Any number of tags come before the `-`.
         let over = b"1 0 0:1 /old /library rw - ext4 /dev/a rw\n2 1 0:2 /new /library rw shared:3 master:4 - btrfs /dev/b rw";
-        assert_eq!(listed_mount(over, b"/library").as_deref(), Some("/new on /dev/b"));
+        assert_eq!(listed_mount(over, b"/library").map(named).as_deref(), Some("/new on /dev/b"));
     }
 
     #[test]
