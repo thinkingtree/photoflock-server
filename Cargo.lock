@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "flock-client"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-format",
  "flock-protocol",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "flock-dropbox"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "flock-format",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "flock-format"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "flock-media"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-format",
  "imagesize",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "flock-protocol"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-format",
  "sha2",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "flock-reader"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-client",
  "flock-format",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "flock-remote"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-format",
  "flock-protocol",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "flock-store"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flock-format",
  "libc",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "photoflock-server"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "flock-client",
