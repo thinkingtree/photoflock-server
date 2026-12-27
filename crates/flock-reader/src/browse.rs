@@ -7,7 +7,7 @@
 use crate::index_cache::IndexCache;
 use crate::library::Library;
 use crate::matching::match_rows;
-use crate::source::{ListedFile, Listing, ListingHash, Readiness, ServedArchive, Source};
+use crate::source::{InboxSource, ListedFile, Listing, ListingHash, Readiness, ServedArchive, Source};
 use crate::Result;
 use flock_format::browse_index::{self, Row, UNDATED};
 use flock_store::Store;
@@ -85,6 +85,11 @@ pub fn browse(source: &dyn Source, cache: &dyn Store, stop: &AtomicBool) -> Resu
 /// Reads an Archive served beside a library (`Source::archive`), as `browse` reads the library and as of the last `browse`.
 pub fn browse_archive(archive: &ServedArchive, cache: &dyn Store, stop: &AtomicBool) -> Browsed {
     browse_root(archive.source.as_ref(), archive.id.clone(), cache, stop)
+}
+
+/// Reads an Inbox served beside a library (`Source::inboxes`), as `browse` reads the library and as of the last `browse`.
+pub fn browse_inbox(inbox: &InboxSource, cache: &dyn Store, stop: &AtomicBool) -> Browsed {
+    browse_root(inbox.source.as_ref(), Some(inbox.id.clone()), cache, stop)
 }
 
 fn browse_root(source: &dyn Source, id: Option<String>, cache: &dyn Store, stop: &AtomicBool) -> Browsed {

@@ -190,6 +190,13 @@ impl Catalog {
         self.state("generation").ok().flatten().and_then(|g| g.parse().ok()).unwrap_or(0)
     }
 
+    /// The SHA-256 of every file listed.
+    pub fn digests(&self) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut statement = self.db.prepare_cached("SELECT DISTINCT sha256 FROM files")?;
+        let rows = statement.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|b| b.try_into().ok()).collect())
+    }
+
     pub fn begin(&self) -> rusqlite::Result<()> {
         self.db.execute_batch("BEGIN")
     }
@@ -245,6 +252,14 @@ impl Catalog {
     /// Why the last pass through the folder couldn't make its listing whole (`ServedFolder.problem`).
     pub fn problem(&self) -> Option<String> {
         self.state(PROBLEM_STATE).ok().flatten()
+    }
+
+    /// Lists nothing, as a catalog no pass has been through.
+    pub fn start_over(&self) -> rusqlite::Result<()> {
+        let pass = self.next_pass()?;
+        self.forget_unseen(pass)?;
+        self.set_state("generation", Some(&pass.to_string()))?;
+        self.set_state(TRIED_STATE, None)
     }
 
     /// A pass got through the folder, with what kept its listing from being whole, if anything (`ready`, `problem`).

@@ -14,7 +14,7 @@ Each index is a [manifested folder](writing.md#manifested-folders) under `index/
 | `index/<library-id>/` | A Mac's index of the library | One Mac at a time |
 | `index/<archive-id>.base/` | A base layer for an Archive | A helper |
 | `index/<library-id>.base/` | A base layer for the library | A helper |
-| `index/folder-<hash16>.base/` | A base layer for another folder of the library's cloud account, such as `/Camera Uploads` | A helper |
+| `index/folder-<hash16>.base/` | A base layer for another folder of the library's cloud account, such as `/Camera Uploads`, or for an Inbox on the helper's own disks | A helper |
 
 A **base layer** holds only the cheap fields a helper can read from a photo's bytes: path, size, time, hashes, date,
 size in pixels, location, camera. It sits beside the Mac's index and never inside it, so the Mac's manifest never
@@ -31,6 +31,10 @@ The helper names a folder layer's directory `folder-` followed by the first 16 l
 the folder's path, lower-cased, with one leading `/` and no trailing `/` (`/Camera Uploads` gives
 `index/folder-5174f90db635878f.base/`; `flock_format::browse_index::folder_layer_id`). That name only keeps one
 helper writing to one place: no reader derives it, so a writer may name a layer differently.
+
+**An Inbox on the helper's own disks** (`PHOTOFLOCK_INBOX`) is no folder of a cloud account, so its layer has `role` `folder`
+and no `folder` attribute. A reader that looks for a folder by that attribute doesn't find it, and should skip it. A device that reads the
+Inbox from the helper finds it by the ID the helper gives that Inbox (`inbox.id` in `Info.folders`), which is the layer's `id`.
 
 Each folder holds:
 
@@ -55,7 +59,7 @@ A browse index's manifest has `attributes`, all string values:
 | `kind` | yes | `browseIndex`. |
 | `role` | yes | `archive`, `library` or `folder`: which kind of root the rows describe. |
 | `id` | yes | The Archive ID, the library ID, or for `folder` the layer's directory name (without `.base`). |
-| `folder` | for `folder` | The folder a folder layer describes, from the top of the cloud account, with one leading `/` and no trailing `/`, for example `/Camera Uploads`. How readers find the layer (above). |
+| `folder` | for `folder`, but for an Inbox on a helper's disks | The folder a folder layer describes, from the top of the cloud account, with one leading `/` and no trailing `/`, for example `/Camera Uploads`. How readers find the layer (above). |
 | `writer` | yes | The device ID of the writer. |
 | `writerName` | no | Its name. |
 | `rowFormat` | yes | `1`. A reader must refuse an index whose `rowFormat` is missing, not a number, or above what it reads. A writer must not publish into a folder whose manifest names a higher one, nor take or keep its lease: that index belongs to a newer app ([versions](versions.md#how-each-kind-of-change-is-made)). |

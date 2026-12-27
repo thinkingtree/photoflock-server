@@ -252,8 +252,8 @@ fn info() {
         version: "0.2.0".into(),
         indexed_at: Some(1_797_200_000),
         folders: vec![
-            ServedFolder { folder: Folder::Archive, files: 74_187, generation: 42, ready: true, problem: None },
-            ServedFolder { folder: Folder::Library, files: 12_345, generation: 7, ready: true, problem: None },
+            ServedFolder { folder: Folder::Archive, files: 74_187, generation: 42, ready: true, problem: None, inbox: None },
+            ServedFolder { folder: Folder::Library, files: 12_345, generation: 7, ready: true, problem: None, inbox: None },
         ],
         device: DEVICE.into(),
         protocols: PROTOCOLS.to_vec(),
@@ -262,6 +262,7 @@ fn info() {
         waiting: 0,
         review: false,
         edits: None,
+        serves_inboxes: None,
     };
     let bytes = info.to_json().to_compact().into_bytes();
     check("info.json", &bytes);
@@ -491,4 +492,33 @@ fn messages_without_a_protocol_list() {
     assert_eq!(Hello::decode(ranged).unwrap().protocols, vec![2, 3], "sorted, without repeats");
     let encoded = Hello { protocols: vec![2, 3], ..Hello::decode(ranged).unwrap() }.to_json().to_compact();
     assert!(encoded.contains(r#""protocol":2,"protocols":[2,3]"#), "{encoded}");
+}
+
+/// Several Inboxes, each its own folder; a reader that knows none of them, or one it can't name, skips it.
+#[test]
+fn inboxes_are_told_apart_by_their_ids() {
+    let place = InboxPlace { provider: "Dropbox".into(), path: "Camera Uploads".into() };
+    let inbox = |id: &str, place, unread, problem: Option<&str>| ServedFolder {
+        folder: Folder::Inbox,
+        files: 3,
+        generation: 7,
+        ready: true,
+        problem: problem.map(String::from),
+        inbox: Some(ServedInbox { id: id.into(), place, unread }),
+    };
+    let folders = vec![inbox("folder-0123456789abcdef", Some(place), 2, None), inbox("folder-fedcba9876543210", None, 0, Some("it's gone"))];
+    let json = format!(
+        r#"{{"folders":[{}],"helper":"h","name":"NAS","version":"0.18.0","device":"d","protocol":1,"protocols":[1],"servesInboxes":true}}"#,
+        folders
+            .iter()
+            .map(|f| f.to_json().to_compact())
+            .chain([r#"{"folder":"inbox","files":1,"generation":1}"#.to_string()])
+            .chain(["", "a/b", "../x", "a:b", "é"].map(|id| format!(r#"{{"folder":"inbox","files":1,"generation":1,"inbox":{{"id":"{id}"}}}}"#)))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let info = Info::decode(json.as_bytes()).unwrap();
+    assert_eq!(info.folders, folders);
+    assert_eq!(info.serves_inboxes, Some(true));
+    assert_eq!(info.inboxes().map(|(_, inbox)| inbox.id.as_str()).collect::<Vec<_>>(), ["folder-0123456789abcdef", "folder-fedcba9876543210"]);
 }

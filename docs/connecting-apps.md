@@ -275,12 +275,31 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
 - **Batches.** Thumbnails are asked for in batches (the Mac asks for 64 at a time) with the answer framed in one
   response (`thumbnails-request.json` and `thumbnails-response.bin` in `conformance/protocol/`).
 - **Folders.** `Info.folders` lists what the helper serves, each with its file count and listing generation:
-  `archive`, and `library` when the library is a folder on its own disks. Each has its own routes,
+  `archive`, `library` when the library is a folder on its own disks, and `inbox`, once for each Inbox (below). Each has its own routes,
   `/v1/<folder>/listing`, `/v1/<folder>/original?path=` and `/v1/<folder>/preview?path=`, with paths relative to that
   folder; the library's also has `data-listing` and `data` for `.photoflock`, read when asked (the Macs change it
   between passes), never its hidden files or `helpers/<id>/connect.json`. A folder it doesn't serve answers
   `not-found`. Thumbnails and previews are by content, whichever folder holds the photo (`conformance/protocol/`:
   `info.json`, `data-page.json`, `pairing-key.json`, `pairing-code.txt`, `pairing-code-others.txt`).
+- **Inboxes.** The Inbox is where new photos arrive before a Mac sorts them into the library, and Macs can have different ones, so
+  `Info.folders` can have several entries whose `folder` is `inbox`. Each has an `inbox` object: `id` (at most 100 ASCII letters, digits and `-`), which stays the same; `place`
+  (`provider` and `path`, as the Macs' device files record it), absent for a folder no Mac records in a cloud account; and `unread`, how
+  many photos there the helper hasn't read yet, absent when none. Its routes are the others' with the ID: `/v1/inbox/listing?inbox=<id>`,
+  `/v1/inbox/original?inbox=<id>&path=`, `/v1/inbox/preview?inbox=<id>&path=`. Without `inbox` a request is refused, so one Inbox is
+  never answered with another's photos.
+  - One the helper can't reach is listed all the same, with no files and a `problem` that says why, so an app can say that rather than
+    show an Inbox with nothing in it. One in Dropbox nobody has
+    allowed the helper to read yet is such an entry ([dropbox.md](dropbox.md#serving-the-inbox)). `Info.servesInboxes` is `true` from a
+    helper that serves Inboxes and `false` from one told to serve none; without it the helper is older than this, and an app says it needs
+    an update.
+  - From Dropbox, a file is passed on as it arrives and kept nowhere, a range at a time when a range is asked for, and only while
+    Dropbox says it's still the content listed: a photo replaced or moved since is `not-found`, and Dropbox out of reach is `busy`.
+    RAW `preview` isn't answered for one; ask for the original.
+  - A photo sorted into the library is listed there after a pass over the library, which comes a few minutes after photos leave an Inbox
+    (at most every 15 minutes). For a while it can be in both or neither; the `sha256` tells that two listed
+    photos are the same.
+  - Several entries, an entry with a `folder` it doesn't know and one without an `inbox` it can read are skipped by an app that doesn't
+    know them.
 - **Still reading.** A folder no pass has got through since the helper started keeping it has `"ready": false` in
   `Info.folders` (absent means ready, as from older helpers): its listing may be empty or partial, so an app says the
   helper is still reading rather than that the folder is empty, and asks again. A pass that got through but couldn't
@@ -316,4 +335,4 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
 - Serving a RAW's XMP sidecar, so the phone can turn a RAW the helper has no thumbnail of.
 - The apps' ranged reads sending `If-Range` (the server honours it, and `flock-client` sends it), so a file changed
   between two ranges isn't stitched together.
-- Previews of Camera Uploads and other folders read only through the cloud.
+- Previews (`/v1/previews`) of an Inbox read through the cloud, which would take a second copy of each photo; its thumbnails are there.

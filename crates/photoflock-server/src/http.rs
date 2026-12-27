@@ -102,13 +102,18 @@ pub enum Body {
         start: u64,
         length: u64,
     },
+    /// `length` bytes as they arrive from elsewhere (a file in the cloud), kept nowhere.
+    Stream {
+        reader: Box<dyn Read + Send>,
+        length: u64,
+    },
 }
 
 impl Body {
     fn len(&self) -> u64 {
         match self {
             Body::Bytes(bytes) => bytes.len() as u64,
-            Body::File { length, .. } => *length,
+            Body::File { length, .. } | Body::Stream { length, .. } => *length,
         }
     }
 }
@@ -138,7 +143,7 @@ impl Response {
     pub fn bytes(&self) -> &[u8] {
         match &self.body {
             Body::Bytes(bytes) => bytes,
-            Body::File { .. } => &[],
+            Body::File { .. } | Body::Stream { .. } => &[],
         }
     }
 }
@@ -366,6 +371,11 @@ fn write_response<S: Write>(stream: &mut S, response: Response, head_only: bool,
                 if copied != length {
                     // The file shrank while it was sent: the length promised can't be kept, so the connection ends.
                     return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "file shorter than announced"));
+                }
+            }
+            Body::Stream { reader, length } => {
+                if io::copy(&mut reader.take(length), stream)? != length {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "stream shorter than announced"));
                 }
             }
         }

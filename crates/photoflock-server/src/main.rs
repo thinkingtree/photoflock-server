@@ -195,6 +195,7 @@ fn run(args: Vec<String>) -> i32 {
             keys,
             link: helper.link.clone(),
             undecided: helper.config.library_source == LibrarySource::Undecided,
+            inboxes: Some(helper.inboxes.clone()),
         };
         match server.start(address) {
             Ok(bound) => log(&format!("status page on http://{bound}/")),

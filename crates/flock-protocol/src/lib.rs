@@ -85,22 +85,26 @@ pub fn connect_path(helper: &str) -> String {
 }
 
 /// The folders a helper serves, by their role in the library: what `<folder>` names in a folder's paths. A helper
-/// serves only folders on its own disks, and lists the ones it serves in `Info.folders`.
+/// serves those it can reach, on its own disks or in the library's cloud account, and lists them in `Info.folders`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Folder {
     /// The Archive.
     Archive,
     /// The library's own folder, the one holding `.photoflock`.
     Library,
+    /// A folder new photos arrive in, before a Mac sorts them into the library. Macs can have different ones, so there
+    /// can be several: each is listed on its own, and requests name it (`paths::INBOX_QUERY`).
+    Inbox,
 }
 
 impl Folder {
-    pub const ALL: [Folder; 2] = [Folder::Archive, Folder::Library];
+    pub const ALL: [Folder; 3] = [Folder::Archive, Folder::Library, Folder::Inbox];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Folder::Archive => "archive",
             Folder::Library => "library",
+            Folder::Inbox => "inbox",
         }
     }
 
@@ -137,6 +141,8 @@ pub mod paths {
     /// `POST /v1/remote-proof`: the server's signature with its remote access key over the device's nonce
     /// (`RemoteProofRequest`, `RemoteProof`), for a device at home to learn which endpoint is the server's.
     pub const REMOTE_PROOF: &str = "/v1/remote-proof";
+    /// The query item that says which Inbox a request to `/v1/inbox/…` means: its `ServedInbox.id`. Required there.
+    pub const INBOX_QUERY: &str = "inbox";
 
     /// What a folder's own paths ask for: `/v1/<folder>/<route>`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +239,8 @@ mod tests {
         }
         assert_eq!(paths::folder(Folder::Archive, paths::FolderRoute::Listing), "/v1/archive/listing");
         assert_eq!(paths::parse_folder("/v1/archive/data"), None, "the Archive has no .photoflock");
-        assert_eq!(paths::parse_folder("/v1/inbox/listing"), None);
+        assert_eq!(paths::parse_folder("/v1/inbox/data"), None, "nor has an Inbox");
+        assert_eq!(paths::parse_folder("/v1/other/listing"), None);
         assert_eq!(paths::parse_folder("/v1/listing"), None);
         assert_eq!(paths::parse_folder("/v1/archive/listing/more"), None);
     }

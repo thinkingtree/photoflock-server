@@ -17,6 +17,7 @@
 use crate::access::Access;
 use crate::dropbox::Link;
 use crate::http::{self, Handler, Request, Response};
+use crate::inboxes::Inboxes;
 use crate::keys::Keys;
 use crate::owner::{Owner, Refused, Session};
 use crate::status::Status;
@@ -26,6 +27,22 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Leaves the names of `folders` (the longest first) out of every text in `json`.
+fn hide(json: &mut Json, folders: &[String]) {
+    match json {
+        Json::String(text) => {
+            for folder in folders.iter().filter(|folder| folder.len() > 1) {
+                if text.contains(folder.as_str()) {
+                    *text = text.replace(folder.as_str(), "an Inbox");
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(|item| hide(item, folders)),
+        Json::Object(map) => map.values_mut().for_each(|value| hide(value, folders)),
+        _ => {}
+    }
+}
 
 const PAGE: &str = include_str!("page/index.html");
 const SCRIPT: &str = include_str!("page/app.js");
@@ -54,6 +71,8 @@ pub struct Server {
     pub link: Option<Arc<Link>>,
     /// The helper couldn't tell where the library is (`LibrarySource::Undecided`): the page says what to set.
     pub undecided: bool,
+    /// The Inboxes, for allowing the folders the Macs name.
+    pub inboxes: Option<Arc<Inboxes>>,
 }
 
 impl Server {
@@ -118,6 +137,18 @@ impl Server {
                 "owner".into(),
                 ObjectBuilder::new().set("signedIn", signed_in).maybe("browsers", signed_in.then(|| self.owner.browsers())).build(),
             );
+            // Names of folders in someone's Dropbox: not for anyone on the LAN.
+            if let (Some(inboxes), true) = (&self.inboxes, signed_in) {
+                map.insert("inboxChoices".into(), inboxes.choices());
+            }
+            if !signed_in {
+                // It names folders as each Mac spells them, also ones never served.
+                if let Some(Json::Object(inbox)) = map.get_mut("inbox") {
+                    inbox.insert("text".into(), "sign in to see which folders are watched".into());
+                }
+                let private = self.inboxes.as_ref().map(|inboxes| inboxes.private_folders()).unwrap_or_default();
+                map.values_mut().for_each(|value| hide(value, &private));
+            }
             if let Some(access) = &self.access {
                 // Anyone on the LAN reads the status: names and times, not what names a device to the server.
                 let mut list = access.list(viewer.and_then(|v| v.grant.as_deref())).to_json();
@@ -258,6 +289,25 @@ impl Server {
         }
     }
 
+    /// `POST /api/inbox/allow` (`{"folder", "allowed"}`): whether the helper reads a folder a Mac names as its Inbox.
+    fn inbox(&self, request: &Request) -> Response {
+        if let Some(refusal) = self.refuse(request) {
+            return refusal;
+        }
+        let Some(inboxes) = &self.inboxes else { return Response::text(404, "no Inbox is served\n") };
+        let body = Json::parse(&request.body).ok();
+        let folder = body.as_ref().and_then(|j| j.get("folder")).and_then(Json::as_str);
+        let allowed = body.as_ref().and_then(|j| j.get("allowed")).and_then(Json::as_bool);
+        let (Some(folder), Some(allowed), "/api/inbox/allow") = (folder, allowed, request.path.as_str()) else {
+            return Response::text(400, "which folder, and is it allowed?\n");
+        };
+        match inboxes.allow(folder, allowed) {
+            Ok(true) => Response::json(200, &self.snapshot(self.session(request).as_ref())),
+            Ok(false) => Response::text(404, "no Mac names that folder as its Inbox any more\n"),
+            Err(e) => Response::text(503, &format!("{e}\n")),
+        }
+    }
+
     /// `POST /api/devices/allow`, `/remove` (`{"device"}`, its `DeviceEntry.id`), `/edits` (`{"device", "edits"}`), `/reviewed`; `/api/key/rotate`.
     fn act(&self, request: &Request) -> Response {
         if let Some(refusal) = self.refuse(request) {
@@ -299,6 +349,9 @@ impl Handler for Server {
         }
         if request.method == "POST" && path.starts_with("/api/owner/") {
             return self.owner_action(request);
+        }
+        if request.method == "POST" && path.starts_with("/api/inbox/") {
+            return self.inbox(request);
         }
         if request.method == "POST" && path.starts_with("/api/dropbox/") {
             return self.dropbox(request);

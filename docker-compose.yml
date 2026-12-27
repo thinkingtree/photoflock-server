@@ -35,7 +35,10 @@ services:
       # up to this many gigabytes a pass ("0": none), and Camera Uploads gets a base layer of its own.
       # PHOTOFLOCK_DROPBOX_READ_GB: "10"
       # PHOTOFLOCK_OTHER_FOLDERS: "/Camera Uploads"
-      # A Mac's Inbox in Dropbox that's one of those folders is watched, and passed over within seconds of new photos.
+      # The Macs' Inboxes in Dropbox are read and served when they're among the folders above, or allowed on the status
+      # page ("off": none). One in a folder on this NAS needs a read-only volume and its path here.
+      # PHOTOFLOCK_INBOX: "/inbox"
+      # An Inbox in Dropbox is watched, and passed over within seconds of new photos.
       # PHOTOFLOCK_WATCH_INBOX: "off"
       # Previews, larger than grid thumbnails, for the Mac's face detection and the phone away from home (README.md:
       # "Previews"). "reuse" (the default) serves Synology Photos' own 1280 px thumbnails and stores nothing;

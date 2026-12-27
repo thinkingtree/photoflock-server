@@ -158,9 +158,69 @@ impl Thumbnails {
         Ok(rows.flatten().filter_map(|(b, o)| Some((b.try_into().ok()?, o as u16))).collect())
     }
 
+    /// Those of `digests` there's neither a thumbnail of nor a note, lately, that none could be made.
+    pub fn lacking(&self, digests: &[[u8; 32]], now: i64) -> rusqlite::Result<HashSet<[u8; 32]>> {
+        // One look by key each: `known` reads everything kept.
+        let db = self.db();
+        let mut statement = db.prepare(
+            "SELECT EXISTS(SELECT 1 FROM thumbs WHERE sha256=?1 AND maker=?2) \
+             OR EXISTS(SELECT 1 FROM missing WHERE sha256=?1 AND maker=?4 AND tried_at>?3)",
+        )?;
+        let (since, missing) = (now - RETRY_MISSING, missing_maker());
+        let mut lacking = HashSet::new();
+        for digest in digests {
+            if !statement.query_row(params![digest.as_slice(), MAKER_VERSION, since, missing], |r| r.get::<_, bool>(0))? {
+                lacking.insert(*digest);
+            }
+        }
+        Ok(lacking)
+    }
+
+    /// Keeps a thumbnail the cloud made (upright, as it makes them), or notes that it made none.
+    pub fn keep_cloud(&self, sha256: &[u8; 32], picture: Option<&[u8]>, now: i64) -> rusqlite::Result<()> {
+        let made = picture.and_then(|data| thumbnail::make(data, GRID_EDGE, QUALITY));
+        let outcome = made.map_or(Outcome::None, |(jpeg, _, _)| Outcome::Made(jpeg, "cloud", 0));
+        keep(&self.db(), sha256, outcome, now).map(|_| ())
+    }
+
+    /// Makes the thumbnail of a file downloaded to `full` to be read, while it's there, unless there is one: the cloud
+    /// makes none of a video.
+    pub fn make_downloaded(&self, full: &Path, wanted: &Wanted, now: i64, stop: &AtomicBool) -> rusqlite::Result<()> {
+        if self.lacking(&[wanted.sha256], now)?.is_empty() {
+            return Ok(());
+        }
+        // Left to the cloud, not noted, when nothing here makes one.
+        match make_from(full, wanted, &|| stop.load(Ordering::SeqCst)) {
+            Outcome::None => Ok(()),
+            made => keep(&self.db(), &wanted.sha256, made, now).map(|_| ()),
+        }
+    }
+
+    /// Forgets the thumbnails of these.
+    pub fn forget(&self, digests: &HashSet<[u8; 32]>) -> rusqlite::Result<()> {
+        let mut db = self.db();
+        let transaction = db.transaction()?;
+        for digest in digests {
+            transaction.execute("DELETE FROM thumbs WHERE sha256=?1", params![digest.as_slice()])?;
+            transaction.execute("DELETE FROM missing WHERE sha256=?1", params![digest.as_slice()])?;
+        }
+        transaction.commit()
+    }
+
     /// Makes what `wanted` lacks (a photo in two folders once), then (when `complete`, so `wanted` is every file of
-    /// every served folder) forgets thumbnails of content no longer in any of them.
-    pub fn make(&self, roots: &Roots, wanted: &[Wanted], complete: bool, now: i64, status: &Status, stop: &AtomicBool) -> rusqlite::Result<Made> {
+    /// every served folder read here) forgets thumbnails of content no longer in any of them, nor in `elsewhere` (what's
+    /// served from the cloud).
+    #[allow(clippy::too_many_arguments)]
+    pub fn make(
+        &self,
+        roots: &Roots,
+        wanted: &[Wanted],
+        elsewhere: &HashSet<[u8; 32]>,
+        complete: bool,
+        now: i64,
+        status: &Status,
+        stop: &AtomicBool,
+    ) -> rusqlite::Result<Made> {
         let mut made = Made::default();
         let known = self.known(now)?;
         let mut seen = HashSet::new();
@@ -189,23 +249,10 @@ impl Thumbnails {
             db.execute_batch("BEGIN")?;
             let mut checkpoint = Instant::now();
             for (wanted, result) in receive {
-                match result {
-                    Outcome::Made(jpeg, source, orientation) => {
-                        db.execute(
-                            "INSERT OR REPLACE INTO thumbs(sha256,jpeg,source,maker,orientation) VALUES(?1,?2,?3,?4,?5)",
-                            params![wanted.sha256.as_slice(), jpeg, source, MAKER_VERSION, orientation],
-                        )?;
-                        db.execute("DELETE FROM missing WHERE sha256=?1", params![wanted.sha256.as_slice()])?;
-                        made.made += 1;
-                    }
-                    Outcome::Changed => {}
-                    Outcome::None => {
-                        db.execute(
-                            "INSERT OR REPLACE INTO missing(sha256,maker,tried_at) VALUES(?1,?2,?3)",
-                            params![wanted.sha256.as_slice(), missing_maker(), now],
-                        )?;
-                        made.missing += 1;
-                    }
+                match keep(&db, &wanted.sha256, result, now)? {
+                    Some(true) => made.made += 1,
+                    Some(false) => made.missing += 1,
+                    None => {}
                 }
                 status.progress(|p| p.thumbnails_made += 1);
                 if checkpoint.elapsed() >= Duration::from_secs(5) {
@@ -217,7 +264,7 @@ impl Thumbnails {
         })?;
         made.stopped = stop.load(Ordering::SeqCst);
         if complete && !made.stopped {
-            let keep: HashSet<[u8; 32]> = wanted.iter().map(|w| w.sha256).collect();
+            let keep: HashSet<[u8; 32]> = wanted.iter().map(|w| w.sha256).chain(elsewhere.iter().copied()).collect();
             let db = self.db();
             let all: Vec<Vec<u8>> = {
                 let mut statement = db.prepare("SELECT sha256 FROM thumbs UNION SELECT sha256 FROM missing")?;
@@ -235,10 +282,36 @@ impl Thumbnails {
     }
 }
 
+/// Stores what became of one file: whether there's a thumbnail now, nil when it's left as it was.
+fn keep(db: &Connection, sha256: &[u8; 32], outcome: Outcome, now: i64) -> rusqlite::Result<Option<bool>> {
+    match outcome {
+        Outcome::Made(jpeg, source, orientation) => {
+            db.execute(
+                "INSERT OR REPLACE INTO thumbs(sha256,jpeg,source,maker,orientation) VALUES(?1,?2,?3,?4,?5)",
+                params![sha256.as_slice(), jpeg, source, MAKER_VERSION, orientation],
+            )?;
+            db.execute("DELETE FROM missing WHERE sha256=?1", params![sha256.as_slice()])?;
+            Ok(Some(true))
+        }
+        Outcome::Changed => Ok(None),
+        Outcome::None => {
+            db.execute("INSERT OR REPLACE INTO missing(sha256,maker,tried_at) VALUES(?1,?2,?3)", params![sha256.as_slice(), missing_maker(), now])?;
+            Ok(Some(false))
+        }
+    }
+}
+
 /// The thumbnail for one file, and where it came from: read only while the file is as the catalog read it.
 fn make_one(roots: &Roots, wanted: &Wanted, stopped: &dyn Fn() -> bool) -> Outcome {
-    let Some(full) = wanted.full_path(roots) else { return Outcome::None };
-    let Ok(file) = photos::open(&full) else { return Outcome::None };
+    match wanted.full_path(roots) {
+        Some(full) => make_from(&full, wanted, stopped),
+        None => Outcome::None,
+    }
+}
+
+/// As `make_one`, for the file at `full`.
+fn make_from(full: &Path, wanted: &Wanted, stopped: &dyn Fn() -> bool) -> Outcome {
+    let Ok(file) = photos::open(full) else { return Outcome::None };
     if !wanted.is_as_read(&file) {
         return Outcome::Changed;
     }
@@ -253,7 +326,7 @@ fn make_one(roots: &Roots, wanted: &Wanted, stopped: &dyn Fn() -> bool) -> Outco
     // catalog's orientation even when the frameworks' stood: a sidecar read later differs, and makes it again.)
     // Elsewhere Synology Photos' (made upright) when it has one, else a video's frame by ffmpeg: the NAS's CPU spared.
     let system = || crate::platform::picture(&file, wanted, GRID_EDGE, QUALITY, stopped).map(|p| (p.jpeg, "system", wanted.orientation));
-    let nas = || synology(&full, wanted.modified_ns).map(|t| (t, "synology", 0));
+    let nas = || synology(full, wanted.modified_ns).map(|t| (t, "synology", 0));
     let made = match crate::platform::MAKES_PICTURES {
         true => made.or_else(system).or_else(nas),
         false => made.or_else(nas).or_else(system),
@@ -341,7 +414,9 @@ mod tests {
             });
         }
         let thumbs = Thumbnails::open(&temp.join("thumbs.sqlite")).unwrap();
-        let made = thumbs.make(&Roots::archive(photos.clone()), &wanted, true, 1000, &Status::new("h", "Mac", 0), &AtomicBool::new(false)).unwrap();
+        let made = thumbs
+            .make(&Roots::archive(photos.clone()), &wanted, &HashSet::new(), true, 1000, &Status::new("h", "Mac", 0), &AtomicBool::new(false))
+            .unwrap();
         assert_eq!((made.made, made.missing), (2, 0));
         for w in &wanted {
             let (width, height) = thumbnail::jpeg_size(&thumbs.get(&w.sha256).unwrap()).unwrap();
@@ -386,7 +461,15 @@ mod tests {
             .execute("INSERT INTO missing(sha256,maker,tried_at) VALUES(?1,?2,999)", params![wanted.sha256.as_slice(), MAKER_VERSION * 2])
             .unwrap();
         let made = thumbs
-            .make(&Roots::archive(photos.clone()), std::slice::from_ref(&wanted), true, 1000, &Status::new("h", "NAS", 0), &AtomicBool::new(false))
+            .make(
+                &Roots::archive(photos.clone()),
+                std::slice::from_ref(&wanted),
+                &HashSet::new(),
+                true,
+                1000,
+                &Status::new("h", "NAS", 0),
+                &AtomicBool::new(false),
+            )
             .unwrap();
         assert_eq!((made.made, made.missing), (1, 0));
         let (width, height) = thumbnail::jpeg_size(&thumbs.get(&wanted.sha256).unwrap()).unwrap();
@@ -432,18 +515,24 @@ mod tests {
         };
         // A file that changed since the catalog read it gets nothing, and isn't marked as having none.
         let changed = Wanted { size: a_size + 1, sha256: [3; 32], ..a.clone() };
-        let made = thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&changed), false, 1000, &status, &stop).unwrap();
+        let made =
+            thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&changed), &HashSet::new(), false, 1000, &status, &stop).unwrap();
         assert_eq!((made.made, made.missing), (0, 0));
-        let made = thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 1000, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], &HashSet::new(), true, 1000, &status, &stop).unwrap();
         assert_eq!((made.made, made.missing), (1, 1));
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[1; 32]).unwrap()), Some((384, 288)));
         // Nothing is tried again the same day, even what had none.
-        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 2000, &status, &stop).unwrap(), Made::default());
+        assert_eq!(
+            thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], &HashSet::new(), true, 2000, &status, &stop).unwrap(),
+            Made::default()
+        );
         // A day later the one with none is tried again (Synology may have made its own by then).
-        let made = thumbs.make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], true, 1001 + RETRY_MISSING, &status, &stop).unwrap();
+        let made = thumbs
+            .make(&Roots::archive(photos.clone()), &[a.clone(), clip.clone()], &HashSet::new(), true, 1001 + RETRY_MISSING, &status, &stop)
+            .unwrap();
         assert_eq!((made.made, made.missing), (0, 1));
         // A file gone from a complete pass loses its thumbnail.
-        let made = thumbs.make(&Roots::archive(photos.clone()), &[clip], true, 3000, &status, &stop).unwrap();
+        let made = thumbs.make(&Roots::archive(photos.clone()), &[clip], &HashSet::new(), true, 3000, &status, &stop).unwrap();
         assert_eq!(made.forgotten, 1);
         assert!(thumbs.get(&[1; 32]).is_none());
         let _ = std::fs::remove_dir_all(temp);
@@ -470,12 +559,21 @@ mod tests {
             width: None,
             height: None,
         };
-        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(
+            thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), &HashSet::new(), true, 1000, &status, &stop).unwrap().made,
+            1
+        );
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((288, 384)));
-        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), true, 1000, &status, &stop).unwrap().made, 0);
+        assert_eq!(
+            thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&p), &HashSet::new(), true, 1000, &status, &stop).unwrap().made,
+            0
+        );
         // A sidecar turned it back: made again, the same content.
         let flat = Wanted { orientation: 1, ..p };
-        assert_eq!(thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&flat), true, 1000, &status, &stop).unwrap().made, 1);
+        assert_eq!(
+            thumbs.make(&Roots::archive(photos.clone()), std::slice::from_ref(&flat), &HashSet::new(), true, 1000, &status, &stop).unwrap().made,
+            1
+        );
         assert_eq!(thumbnail::jpeg_size(&thumbs.get(&[4; 32]).unwrap()), Some((384, 288)));
         let _ = std::fs::remove_dir_all(temp);
     }

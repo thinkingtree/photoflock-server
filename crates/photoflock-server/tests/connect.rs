@@ -275,6 +275,7 @@ fn config_with(root: &Path, previews: photoflock_server::previews::Mode) -> Conf
         library_photos: None,
         library_photos_setting: LibraryPhotos::Off,
         other_folders: vec![],
+        inbox: photoflock_server::inboxes::InboxSetting::Auto,
         watch_inbox: false,
         dropbox_read_bytes: 0,
         ffmpeg: None,
@@ -1054,7 +1055,7 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_ne!(token, "f".repeat(64));
 
     // Listings, thumbnails and previews by content.
-    let listing = client.listing(Folder::Archive).unwrap();
+    let listing = client.listing(&flock_client::Served::Archive).unwrap();
     assert_eq!(listing.generation, info.folders[0].generation);
     let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, vec!["2024/Summer/IMG 1+2 é.jpg", "2024/clip.mov", "2024/empty.mov"]);
@@ -1066,7 +1067,8 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
     assert_eq!(previews[&sha256_hex(&big)].header.preview.map(|p| p.width), Some(2048));
 
     // Originals whole and by range: fewer at the end, none past it or of an empty file, and only the content asked for.
-    let original = |path: &str, range: Option<std::ops::Range<u64>>, sha256: Option<&str>| client.original(Folder::Archive, path, range, sha256);
+    let original =
+        |path: &str, range: Option<std::ops::Range<u64>>, sha256: Option<&str>| client.original(&flock_client::Served::Archive, path, range, sha256);
     let bytes = |data: &[u8], total: usize| Original { data: data.to_vec(), total: total as u64 };
     assert_eq!(original("2024/Summer/IMG 1+2 é.jpg", None, None).unwrap(), bytes(&big, big.len()));
     let clip_digest = sha256_hex(&clip);
@@ -1081,10 +1083,10 @@ fn flock_client_enrols_and_reads_what_a_device_reads() {
         let refused = original("missing.jpg", range.clone(), None).unwrap_err();
         assert!(matches!(&refused, ClientError::Refused(e) if e.code == ErrorCode::NotFound), "{range:?}: {refused:?}");
     }
-    assert_eq!(client.raw_preview(Folder::Archive, "2024/clip.mov").unwrap(), None);
+    assert_eq!(client.raw_preview(&flock_client::Served::Archive, "2024/clip.mov").unwrap(), None);
 
     // The library's own photos and its .photoflock.
-    let entries = client.listing(Folder::Library).unwrap().entries;
+    let entries = client.listing(&flock_client::Served::Library).unwrap().entries;
     assert_eq!(entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["beach.jpg"]);
     let data = client.data_listing().unwrap();
     assert!(data.iter().any(|e| e.path == "settings/people.json"), "{data:?}");
@@ -1166,8 +1168,8 @@ fn flock_client_reaches_the_server_over_remote_access() {
     let token = at_home.enrol().unwrap();
     let roaming = flock_client::Client::new(Arc::new(away(1)), DEVICE, "Sam's iPhone", Some(token.clone()), Some(library_key.clone()));
     assert_eq!(roaming.info().unwrap().device, DEVICE);
-    assert_eq!(roaming.listing(Folder::Archive).unwrap().entries.len(), 1);
-    let part = roaming.original(Folder::Archive, "clip.mov", Some(100..200), Some(&sha256_hex(&clip))).unwrap();
+    assert_eq!(roaming.listing(&flock_client::Served::Archive).unwrap().entries.len(), 1);
+    let part = roaming.original(&flock_client::Served::Archive, "clip.mov", Some(100..200), Some(&sha256_hex(&clip))).unwrap();
     assert_eq!((part.data.as_slice(), part.total), (&clip[100..200], 5000));
     assert_eq!(roaming.pairing_key().unwrap_err(), ClientError::NotAtHome);
     // More requests at once than a connection has streams: they wait their turn on the one connection.
@@ -1591,6 +1593,7 @@ fn removing_a_device_ends_what_it_was_given() {
         keys: Some(running.keys.clone()),
         link: None,
         undecided: false,
+        inboxes: None,
     };
     let acts = |session: &str| {
         use photoflock_server::http::{Handler, Request};

@@ -3,8 +3,8 @@
 //! that folder alone within seconds, rather than at the next timed pass. Every other folder waits for the timed pass.
 //!
 //! **Which folder.** Each Mac records where its Inbox is in its device file (`folders.unsorted`), when it's on a NAS
-//! or in cloud storage. The folders watched are those Dropbox Inboxes of active Macs that the helper indexes anyway
-//! (`PHOTOFLOCK_OTHER_FOLDERS`): watching one it doesn't read would start passes that read nothing new. A pass works
+//! or in cloud storage. The folders watched are those Dropbox Inboxes of active Macs that the helper indexes anyway (named
+//! in `PHOTOFLOCK_OTHER_FOLDERS`, or allowed on the status page: `inboxes.rs`): watching one it doesn't read would start passes that read nothing new. A pass works
 //! them out from the device files it reads ([`targets`]); the watch follows.
 //!
 //! **Watching.** One thread per folder runs `flock_dropbox::watch::watch_folder` (a cursor, Dropbox's long poll, its
@@ -53,13 +53,13 @@ const SUPERVISE_EVERY: Duration = Duration::from_millis(500);
 /// The folders to watch, and why the Inboxes the Macs record aren't, when some aren't.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Targets {
-    /// As `PHOTOFLOCK_OTHER_FOLDERS` spells them (a pass over one indexes it under that name).
+    /// As the folders indexed are spelled (a pass over one indexes it under that name).
     pub folders: Vec<String>,
     pub note: Option<String>,
 }
 
 /// The Inboxes active Macs record in Dropbox (`others`: the device files a pass read) that the helper indexes
-/// (`indexed`: `Config::other_folders`), matched by `FileKeys` (Dropbox's paths ignore case).
+/// (`indexed`: `Helper::indexed_folders`), matched by `FileKeys` (Dropbox's paths ignore case).
 pub fn targets(others: &[Envelope], indexed: &[String], now: i64) -> Targets {
     let recorded: BTreeSet<String> = others
         .iter()
@@ -80,11 +80,9 @@ pub fn targets(others: &[Envelope], indexed: &[String], now: i64) -> Targets {
     let note = match (recorded.is_empty(), unread.is_empty()) {
         (true, _) => Some("not watched: no Mac records an Inbox in Dropbox (passes run on the timer)".to_string()),
         (false, true) => None,
-        (false, false) => Some(format!(
-            "{} not watched: the helper doesn't index {} (PHOTOFLOCK_OTHER_FOLDERS)",
-            unread.join(", "),
-            if unread.len() == 1 { "it" } else { "them" }
-        )),
+        (false, false) => {
+            Some(format!("{} not watched: the helper isn't allowed to read {}", unread.join(", "), if unread.len() == 1 { "it" } else { "them" }))
+        }
     };
     Targets { folders, note }
 }

@@ -112,9 +112,53 @@ pub const UPLOAD_LIMIT: usize = 150 * 1024 * 1024;
 const READ_LIMIT: u64 = 200 * 1024 * 1024;
 /// How long a download waits for Dropbox to start answering (its body then takes as long as it takes).
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(120);
+/// A small JPEG of a file, with the metadata of the file it was made of.
+pub type Picture = (Metadata, Vec<u8>);
+
+/// The most pictures one `pictures` call may ask for (Dropbox's limit).
+pub const PICTURES_AT_ONCE: usize = 25;
+/// How long someone opening a photo waits for Dropbox to start answering.
+const OPEN_WAIT: Duration = Duration::from_secs(30);
+/// How much of a file being opened is asked for first (its start is wanted soon), and at a time after that.
+const FIRST_PIECE: u64 = 512 * 1024;
+const PIECE: u64 = 4 * 1024 * 1024;
+/// How often a piece is asked for while Dropbox asks to wait or can't be reached, and the longest wait between: someone is
+/// waiting for the photo. The first is asked for less often, since nothing of the file was handed on yet.
+const PIECE_ATTEMPTS: u32 = 5;
+const FIRST_ATTEMPTS: u32 = 2;
+const PIECE_WAIT: Duration = Duration::from_secs(15);
 /// The slowest a download may arrive at on average before it's given up (and tried again): a quarter of a megabyte a
 /// second, so a body that stops arriving can't hold a pass for ever.
 const DOWNLOAD_RATE: u64 = 256 * 1024;
+
+/// A file being handed on (`Client::open`): the piece at hand, and where the next starts.
+struct Pieces {
+    client: std::sync::Arc<Client>,
+    path: String,
+    content_hash: Option<String>,
+    data: std::io::Cursor<Vec<u8>>,
+    next: u64,
+    end: u64,
+}
+
+impl std::io::Read for Pieces {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.data.position() >= self.data.get_ref().len() as u64 && self.next < self.end {
+            let range = self.next..self.end.min(self.next + PIECE);
+            let (meta, data) = self
+                .client
+                .piece(&self.path, range, PIECE_ATTEMPTS)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+                .ok_or(std::io::ErrorKind::NotFound)?;
+            if meta.content_hash != self.content_hash || data.is_empty() {
+                return Err(std::io::Error::other("the file changed while it was read"));
+            }
+            self.next += data.len() as u64;
+            self.data = std::io::Cursor::new(data);
+        }
+        self.data.read(into)
+    }
+}
 
 /// Where a download goes, how large it's listed as (for how long it may take), and the flag that stops it part way.
 #[derive(Clone, Copy)]
@@ -507,6 +551,138 @@ impl Client {
                 other => Err(other),
             },
         }
+    }
+
+    /// Dropbox's own small JPEGs of the files at `paths` (at most `PICTURES_AT_ONCE`), in order, each with the metadata
+    /// of the file it was made of; nil for one whose content Dropbox makes none of (a video, a broken file), and an error
+    /// for one refused for another reason (a file that's gone or moved, or something passing). About 480 by 320 pixels,
+    /// upright.
+    pub fn pictures(&self, paths: &[String]) -> Result<Vec<Result<Option<Picture>>>> {
+        let tag = |tag: &str| ObjectBuilder::new().set(".tag", tag).build();
+        let entries: Vec<Json> = paths
+            .iter()
+            .map(|path| {
+                ObjectBuilder::new()
+                    .set("path", path.as_str())
+                    .set("format", tag("jpeg"))
+                    .set("size", tag("w480h320"))
+                    .set("mode", tag("fitone_bestfit"))
+                    .build()
+            })
+            .collect();
+        let body = ObjectBuilder::new().set("entries", Json::Array(entries)).build().to_compact();
+        let call = Call {
+            url: format!("{}/2/files/get_thumbnail_batch", self.endpoints.content),
+            arg: None,
+            content_type: Some("application/json"),
+            body: body.as_bytes(),
+            sink: None,
+            timeout: None,
+        };
+        let answer = self.authorized(&call)?;
+        if answer.status != 200 {
+            return Err(answer.error());
+        }
+        let json = answer.json()?;
+        let made = json.get("entries").and_then(Json::as_array).ok_or(Error::Malformed("no thumbnail entries".into()))?;
+        // Answered in the order asked: a different number can't be told apart.
+        if made.len() != paths.len() {
+            return Err(Error::Malformed("thumbnail entries missing".into()));
+        }
+        let picture = |entry: &Json| {
+            if entry.get(".tag").and_then(Json::as_str) != Some("success") {
+                let why = entry.get("failure").and_then(|f| f.get(".tag")).and_then(Json::as_str).unwrap_or("no reason given");
+                let is_final = ["unsupported_extension", "unsupported_image", "encrypted_content", "conversion_error"].contains(&why);
+                return if is_final { Ok(None) } else { Err(Error::Unavailable(format!("no thumbnail: {why}"))) };
+            }
+            let read = || {
+                let meta = Metadata::from_json(&with_tag(entry.get("metadata")?.clone(), "file"))?;
+                let jpeg = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, entry.get("thumbnail")?.as_str()?).ok()?;
+                Some((meta, jpeg))
+            };
+            read().map(Some).ok_or(Error::Malformed("a thumbnail entry".into()))
+        };
+        Ok(made.iter().map(picture).collect())
+    }
+
+    /// Opens the file at `path` for reading a piece at a time, all of it or `range` of it: for handing a photo on without
+    /// keeping it. Its metadata comes first, so a caller can tell that it's still the content it means before a byte is
+    /// passed on; a piece of other content fails the reading. Nil when there's no file at `path`. In pieces, since
+    /// whoever reads it may be slow (a phone away from home): only Dropbox is held to a time, and no connection to it
+    /// waits on them.
+    pub fn open(
+        self: &std::sync::Arc<Self>,
+        path: &str,
+        range: Option<std::ops::Range<u64>>,
+    ) -> Result<Option<(Metadata, Box<dyn std::io::Read + Send>)>> {
+        let start = range.as_ref().map_or(0, |range| range.start);
+        let until = range.map(|range| range.end);
+        let first = start..until.unwrap_or(u64::MAX).min(start + FIRST_PIECE);
+        let Some((meta, data)) = self.piece(path, first, FIRST_ATTEMPTS)? else { return Ok(None) };
+        let next = start + data.len() as u64;
+        let end = until.or(meta.size).unwrap_or(next);
+        let pieces =
+            Pieces { client: self.clone(), path: path.into(), content_hash: meta.content_hash.clone(), data: std::io::Cursor::new(data), next, end };
+        Ok(Some((meta, Box::new(pieces))))
+    }
+
+    /// `range` of the file at `path`, and the file's metadata; nil when there's no file there. Waits as long as Dropbox asks
+    /// before asking again, up to `attempts` times.
+    fn piece(&self, path: &str, range: std::ops::Range<u64>, attempts: u32) -> Result<Option<(Metadata, Vec<u8>)>> {
+        let mut wait = self.retry.first_wait;
+        for _ in 1..attempts {
+            let mut asked = None;
+            match self.piece_once(path, range.clone(), &mut asked) {
+                Err(Error::Unavailable(_)) => {}
+                other => return other,
+            }
+            std::thread::sleep(asked.unwrap_or(wait).min(PIECE_WAIT));
+            wait *= 2;
+        }
+        self.piece_once(path, range, &mut None)
+    }
+
+    /// `asked`: how long Dropbox asks to wait, when it does.
+    fn piece_once(&self, path: &str, range: std::ops::Range<u64>, asked: &mut Option<Duration>) -> Result<Option<(Metadata, Vec<u8>)>> {
+        let length = range.end.saturating_sub(range.start);
+        for renewed in [false, true] {
+            let token = if renewed { self.refresh()? } else { self.token()? };
+            let request = self
+                .agent
+                .post(format!("{}/2/files/download", self.endpoints.content))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Dropbox-API-Arg", header_json(&ObjectBuilder::new().set("path", path).build()))
+                .header("Range", format!("bytes={}-{}", range.start, range.end.saturating_sub(1)))
+                .config()
+                .timeout_global(None)
+                .timeout_recv_response(Some(OPEN_WAIT))
+                .timeout_recv_body(Some(OPEN_WAIT + Duration::from_secs(length / DOWNLOAD_RATE)))
+                .build();
+            let mut response = request.send_empty().map_err(|e| Error::Unavailable(e.to_string()))?;
+            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(String::from);
+            let (status, result_header) = (response.status().as_u16(), header("dropbox-api-result"));
+            let retry_after = header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+            *asked = retry_after.map(Duration::from_secs);
+            // A range answered with the whole file would be handed on as its middle.
+            if status == 206 {
+                let result = result_header.as_deref().ok_or(Error::Malformed("no Dropbox-API-Result".into()))?;
+                let json = Json::parse(result.as_bytes()).map_err(|e| Error::Malformed(e.to_string()))?;
+                let meta = Metadata::from_json(&with_tag(json, "file")).ok_or(Error::Malformed("download metadata".into()))?;
+                let data = response.body_mut().with_config().limit(length + 1).read_to_vec().map_err(|e| Error::Unavailable(e.to_string()))?;
+                return Ok(Some((meta, data)));
+            }
+            let body = response.body_mut().with_config().limit(64 * 1024).read_to_vec().unwrap_or_default();
+            let answer = Answer { status, retry_after, result_header, body };
+            if status == 401 && !renewed {
+                continue;
+            }
+            return match answer.error() {
+                Error::NotFound => Ok(None),
+                _ if answer.asks_to_wait() => Err(Error::Unavailable(answer.summary())),
+                other => Err(other),
+            };
+        }
+        unreachable!("the second attempt always returns")
     }
 
     /// Downloads the file at `path` into `to` (from its start, replacing what it held), streamed rather than held in

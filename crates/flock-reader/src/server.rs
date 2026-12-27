@@ -1,26 +1,26 @@
 //! A library read through a PhotoFlock server (`flock-client`), as a device that can't open the library's folder does:
 //! its `.photoflock` files from the server's data routes, and its photos from the server's library listing and
 //! originals (docs/connecting-apps.md), and those of the library's Archive when the server serves it too
-//! (`Source::archive`), or when another server does (`ServerSource::with_archive_on`). A server that doesn't serve the
-//! library answers with errors, never with an empty library.
+//! (`Source::archive`), or when another server does (`ServerSource::with_archive_on`), and of the Inboxes it serves
+//! (`Source::inboxes`). A server that doesn't serve the library answers with errors, never with an empty library.
 
-use crate::source::{ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
+use crate::source::{InboxPlace, InboxSource, ListedFile, Listing, ListingHash, Readiness, Reading, ServedArchive, Source};
 use crate::Result;
-use flock_client::{Client, ClientError};
+use flock_client::{Client, ClientError, Served};
 use flock_format::browse_index;
 use flock_format::library::{is_valid_id, DIGESTS_FOLDER, FACTS_FOLDER};
 use flock_format::media_kind::MediaKind;
-use flock_protocol::messages::{DataEntry, FileKind, Info};
+use flock_protocol::messages::{DataEntry, FileKind, Info, ServedFolder, ServedInbox};
 use flock_protocol::{ErrorCode, Folder};
 use flock_store::paths::is_hidden;
 use flock_store::{Download, ManifestedFolder, ScopedStore, Store, StoreError};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct ServerSource {
-    /// Whose photos it lists: the library's, or for the library's `archive`, the Archive's.
-    folder: Folder,
+    /// Whose photos it lists: the library's, or for the library's `archive` or one of its `inboxes`, that one's.
+    folder: Served,
     client: Arc<Client>,
     data: Arc<ServerData>,
     store: Arc<dyn Store>,
@@ -31,6 +31,8 @@ pub struct ServerSource {
     archive: Option<Arc<ServerSource>>,
     /// The Archive on another server, for when this one serves none.
     elsewhere: Option<Elsewhere>,
+    /// The Inboxes found so far, by ID, each with the listing it keeps.
+    inboxes: Mutex<BTreeMap<String, Arc<ServerSource>>>,
 }
 
 /// An Archive on another server than the library.
@@ -75,23 +77,38 @@ impl ServerSource {
     fn with(client: Arc<Client>, elsewhere: Option<Arc<Client>>) -> ServerSource {
         let data = Arc::new(ServerData { client: client.clone(), entries: Mutex::new(None) });
         let store: Arc<dyn Store> = Arc::new(ScopedStore::read_only(data.clone()));
-        let source = |folder, client: &Arc<Client>, info: &Arc<Mutex<Option<Info>>>, archive, elsewhere| ServerSource {
-            folder,
-            client: client.clone(),
-            data: data.clone(),
-            store: store.clone(),
+        let library = ServerSource {
+            folder: Served::Library,
+            client,
+            data,
+            store,
             photos: Mutex::new(None),
-            info: info.clone(),
-            archive,
-            elsewhere,
+            info: Arc::default(),
+            archive: None,
+            elsewhere: None,
+            inboxes: Mutex::default(),
         };
-        let info = Arc::default();
-        let archive = Arc::new(source(Folder::Archive, &client, &info, None, None));
+        let archive = library.beside(Served::Archive);
         let elsewhere = elsewhere.map(|client| Elsewhere {
-            source: Arc::new(source(Folder::Archive, &client, &Arc::default(), None, None)),
+            source: Arc::new(ServerSource { client, info: Arc::default(), ..library.beside(Served::Archive) }),
             asked: AtomicBool::new(false),
         });
-        source(Folder::Library, &client, &info, Some(archive), elsewhere)
+        ServerSource { archive: Some(Arc::new(archive)), elsewhere, ..library }
+    }
+
+    /// Another folder of the same server, whose dates the library's files have.
+    fn beside(&self, folder: Served) -> ServerSource {
+        ServerSource {
+            folder,
+            client: self.client.clone(),
+            data: self.data.clone(),
+            store: self.store.clone(),
+            photos: Mutex::new(None),
+            info: self.info.clone(),
+            archive: None,
+            elsewhere: None,
+            inboxes: Mutex::default(),
+        }
     }
 
     /// The server's `Info`, kept for `readiness` and `archive`.
@@ -109,12 +126,12 @@ impl ServerSource {
     /// The folder's photos: the listing kept, unless the server's generation moved on.
     fn photos(&self) -> std::result::Result<Arc<Photos>, StoreError> {
         let info = self.info()?;
-        let served = info.folder(self.folder).ok_or_else(|| not_served(self.folder))?;
+        let served = self.folder.found(&info).ok_or_else(|| not_served(self.folder.folder()))?;
         let kept = self.photos.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(kept) = kept.filter(|kept| kept.generation == served.generation) {
             return Ok(kept);
         }
-        let listing = self.client.listing(self.folder).map_err(store_error)?;
+        let listing = self.client.listing(&self.folder).map_err(store_error)?;
         let mut files: Vec<ListedFile> = listing
             .entries
             .into_iter()
@@ -176,7 +193,7 @@ impl Source for ServerSource {
         let listed = self.photos.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let sha256 = listed.as_ref().and_then(|photos| photos.sha256.get(path));
         let range = offset..offset.saturating_add(length);
-        match self.client.original(self.folder, path, Some(range), sha256.map(String::as_str)) {
+        match self.client.original(&self.folder, path, Some(range), sha256.map(String::as_str)) {
             Ok(original) => Ok(Some(original.data)),
             // A photo that isn't there, of a folder this server served when it was listed (one that stopped serving it
             // since says so at the next list).
@@ -250,10 +267,24 @@ impl Source for ServerSource {
         Ok(Some(ServedArchive { id, source: archive }))
     }
 
+    fn inboxes(&self) -> Vec<InboxSource> {
+        // Only the library's own source has any beside it.
+        let Some(info) = self.last_info().filter(|_| self.folder == Served::Library) else { return Vec::new() };
+        let mut kept = self.inboxes.lock().unwrap_or_else(|p| p.into_inner());
+        kept.retain(|id, _| info.inboxes().any(|(_, inbox)| inbox.id == *id));
+        let source = |(_, inbox): (&ServedFolder, &ServedInbox)| InboxSource {
+            id: inbox.id.clone(),
+            place: inbox.place.as_ref().map(|p| InboxPlace { provider: p.provider.clone(), path: p.path.clone() }),
+            unread: inbox.unread.max(0) as u64,
+            source: kept.entry(inbox.id.clone()).or_insert_with(|| Arc::new(self.beside(Served::Inbox(inbox.id.clone())))).clone(),
+        };
+        info.inboxes().map(source).collect()
+    }
+
     /// What the server said of the folder at the last `refresh` (or listing).
     fn readiness(&self) -> Option<Readiness> {
         let info = self.last_info()?;
-        info.folder(self.folder).map(|served| Readiness {
+        self.folder.found(&info).map(|served| Readiness {
             ready: served.ready,
             problem: served.problem.clone(),
             reading: info.reading.as_ref().map(|r| Reading {
@@ -319,6 +350,7 @@ fn not_served(folder: Folder) -> StoreError {
     let name = match folder {
         Folder::Library => "the library",
         Folder::Archive => "an Archive",
+        Folder::Inbox => "an Inbox",
     };
     StoreError::Refused(format!("this server doesn't serve {name}"))
 }

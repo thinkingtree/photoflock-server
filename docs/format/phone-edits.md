@@ -8,7 +8,7 @@ write the same file, so nothing here is merged and no lease is needed.
   entry's `changedAt` is the change's, `changedBy` the phone's device ID, and the `id` of a new entry the change's `id`. The newest `changedAt` wins, as
   between Macs.
 - A **turn or a mark for Trash** waits on the Mac until a person there applies it. It is only for a photo in the library's
-  folder, not in an Archive, and only for a file with exactly the `sha256` the change names.
+  folder or in the Inbox, not in an Archive, and only for a file with exactly the `sha256` the change names.
 
 Both files are [envelopes](envelopes.md). Like device files, their value's `version` never locks anything: each is written for
 only one device.
@@ -60,7 +60,7 @@ hyphens). One phone's whole list, replaced each time. A PhotoFlock server writes
 | Key in a change | Meaning |
 |---|---|
 | `id` | A lowercase UUID, made with the change. Setting the same thing on the same photo again is a new change with a new ID, which replaces the old one in the list. An ID is never used again. |
-| `root`, `path` | The photo's main file: `library` or `archive`, and its path in that root, `/` between folders, with no empty, `.` or `..` part, at most 4,096 bytes of UTF-8. Spelled exactly as the browse index has it, Unicode form included. |
+| `root`, `path` | The photo's main file: `library` or `archive` (for a photo in the Inbox, see [below](#photos-in-the-inbox)), and its path in that root, `/` between folders, with no empty, `.` or `..` part, at most 4,096 bytes of UTF-8. Spelled exactly as the browse index has it, Unicode form included. |
 | `sha256` | The content the phone showed, lowercase hex. Required for `quarterTurns` and `trash`; for the others it helps find a photo that moved. |
 | one of `favorite`, `rating`, `quarterTurns`, `trash` | What the change sets: `true` or `false`; 0 (none) to 5; clockwise quarter turns 1 to 3 of the file as it is; `true`. A turn can't name a RAW file, whose turns are kept in a sidecar: its own content doesn't say whether it was turned. A Mac refuses it. |
 | `replaced` | Optional, for `favorite` and `rating`: what the phone showed before. For putting it back. |
@@ -92,6 +92,42 @@ Rules:
   read one with two of them. So a new kind never adds its key beside an old one. Unknown keys are ignored.
 - **A newer `version`** means the file isn't read. It locks nothing: only that phone's server writes it.
 
+### Photos in the Inbox
+
+The Inbox is the folder of new photos a Mac sorts into the library ([`folders.unsorted`](devices.md#folders)). Macs can have
+different ones. A change to a photo in one that's in a cloud account has everything about the change under one key, `inbox`:
+
+```json
+{
+  "changedAt": "2026-12-26T21:41:03Z",
+  "id": "c2b4a7de-0d0e-4a86-8a3e-5b1f0f6f7a10",
+  "inbox": { "favorite": true, "path": "Camera Uploads", "provider": "Dropbox", "replaced": false, "size": 2481193 },
+  "path": "2026-12-26 09.14.02.heic",
+  "root": "library",
+  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+}
+```
+
+| Key in `inbox` | Meaning |
+|---|---|
+| `provider`, `path` | The Inbox, as the Mac's device file records it (`folders.unsorted`, of kind `cloud`). Compared without regard to letter case. The change's own `path` is within it. |
+| `size` | The size in bytes of the file the phone showed. |
+| one of `favorite`, `rating`, `quarterTurns`, `trash`, and `replaced` | As in any change. None of them is beside `inbox`. |
+
+- **`root` is `library`**, and the kind of change is only inside `inbox`: a reader that doesn't know the key finds no kind of change
+  it knows, and skips the change. It must never look for the photo in the library.
+- **A Mac says that it carries them out**, by [`phoneEdits`](devices.md#device-files-devicesdevice-idjson) in its device file. A phone
+  offers changes only for an Inbox recorded by such a Mac that isn't [inactive](devices.md#activity).
+- **Only a Mac with that Inbox says anything of the change.** To the others it's as if it weren't listed.
+- **Names are used again** once a photo is sorted, so the photo is told by its content: its `sha256` where both are known, else its
+  `size`, and by that only when no other photo can be meant. In doubt a Mac waits a day, then refuses.
+- **Sorting.** A change read after its photo was sorted follows it into the library. One already waiting is carried out by sorting
+  itself, and waits again after sorting is undone. A photo that sorting moved to the Trash refuses a favorite, a rating or a turn, and
+  counts as `applied` for a mark for Trash.
+- **Favorites and ratings** of a photo in the Inbox have no [photo record](settings.md#photo-records) until it's sorted, and no index
+  has them, so a phone goes by the change and its outcome: `taken` stands while a file by that name is in the Inbox, becomes `removed`
+  when the value is changed on a Mac, and `taken` again when that is undone.
+
 ## `edit-outcomes/<mac-id>.json`
 
 Envelope kind `photoEditOutcomes`, one per Mac, named by the Mac's device ID. Made the first time the Mac does something about a
@@ -114,6 +150,8 @@ change.
 | `removed` | It was taken out of Pending Changes there, or a newer change to the photo stands. |
 | `refused` | This Mac can't do it. `reason` is `changed` (the file isn't the one the phone showed), `unsupported` (it can't be turned) `readOnly` (it's in an Archive) or `missing` (this Mac has known the change for a day, and nothing is where the phone showed the photo); more may be added. `message` says it in English, in at most 200 Unicode code points. |
 
+- `file`, only for a `taken` change to a photo in the Inbox: `{"size": integer, "sha256"?: string}`, the photo's file as it is now, since
+  applying a turn there makes another.
 - `at` is when that was decided. For a change that waits and that nobody has decided about, it is the change's own `changedAt`. After an Undo
   or ⌘Z, `waiting` has the time of that. **Each decision is dated later than the one before it**: a Mac whose clock says otherwise adds a
   second to the latest `at` it knows for the change, its own or another Mac's, and to `changedAt`.

@@ -158,6 +158,20 @@ impl Store for Library {
     fn cloud_download(&self, folder: flock_store::CloudFolder, path: &str, to: flock_store::Download) -> Result<bool> {
         self.store()?.cloud_download(folder, path, to)
     }
+    fn cloud_open(
+        &self,
+        folder: flock_store::CloudFolder,
+        path: &str,
+        range: Option<std::ops::Range<u64>>,
+    ) -> Result<Option<flock_store::CloudBody>> {
+        self.store()?.cloud_open(folder, path, range)
+    }
+    fn cloud_pictures(&self, folder: flock_store::CloudFolder, paths: &[&str]) -> Result<Vec<Result<Option<flock_store::CloudPicture>>>> {
+        self.store()?.cloud_pictures(folder, paths)
+    }
+    fn cloud_library_folder(&self) -> Option<String> {
+        self.pinned()?.cloud_library_folder()
+    }
 }
 
 #[cfg(test)]

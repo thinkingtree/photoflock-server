@@ -111,6 +111,9 @@ pub struct Fetched {
     pub problems: Vec<String>,
 }
 
+/// What's told of each file read, with the file it was downloaded to, while that's there.
+pub type Downloaded<'a> = &'a dyn Fn(&CloudFile, &Path, &ContentHashes, &MediaFacts);
+
 /// Downloads and reads what's `wanted` of `folder` (files the cloud lists with no current read of their content),
 /// newest first, each content once, while `budget` (bytes, shared by every folder this pass) lasts: a file larger than
 /// what's left waits, unless nothing was downloaded yet this pass (so one larger than a whole pass's budget is read in
@@ -127,6 +130,8 @@ pub fn fetch(
     now: i64,
     status: &Status,
     stop: &AtomicBool,
+    is_allowed: &dyn Fn() -> bool,
+    downloaded: Option<Downloaded>,
 ) -> Fetched {
     let mut fetched = Fetched::default();
     let mut queue: Vec<(&CloudFile, &str, u64)> =
@@ -147,7 +152,11 @@ pub fn fetch(
         fetched.left = queue.len();
         return fetched;
     }
-    let served = matches!(folder, CloudFolder::Library).then_some(flock_protocol::Folder::Library);
+    let served = match folder {
+        CloudFolder::Library => Some(flock_protocol::Folder::Library),
+        // Only what's served as an Inbox has its thumbnails made here.
+        CloudFolder::Other(_) => downloaded.map(|_| flock_protocol::Folder::Inbox),
+    };
     status.begin_folder(&format!("{name} from Dropbox"), served);
     status.phase(Phase::Reading);
     status.progress(|p| {
@@ -157,7 +166,8 @@ pub fn fetch(
         p.reading_since = Some(Instant::now());
     });
     for ((file, hash, size), planned) in queue.into_iter().zip(plan) {
-        if !planned || stop.load(Ordering::SeqCst) {
+        // Asked each time: this can go on for hours.
+        if !planned || stop.load(Ordering::SeqCst) || !is_allowed() {
             fetched.left += 1;
             continue;
         }
@@ -165,6 +175,9 @@ pub fn fetch(
         match download_and_read(store, folder, &file.path, size, scratch, stop) {
             Ok(Some((hashes, facts, bytes))) if hex(&hashes.dropbox) == hash => {
                 let _ = reads.record(hash, &hashes, &facts, now);
+                if let Some(downloaded) = downloaded.filter(|_| is_allowed()) {
+                    downloaded(file, scratch, &hashes, &facts);
+                }
                 fetched.read += 1;
                 fetched.bytes += bytes;
                 status.progress(|p| {

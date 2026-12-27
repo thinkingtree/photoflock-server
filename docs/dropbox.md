@@ -96,10 +96,10 @@ covers those.
 role), never as an absolute path: the Archive always, and the Inbox (role `unsorted`) and Documents folder only on a
 NAS or in cloud storage, where another device could reach them. A Dropbox Inbox reads
 `{"kind": "cloud", "provider": "Dropbox", "path": "Camera Uploads", "samples": [...]}`, its path from the top of the
-Dropbox folder. A full pass reads the device files anyway; it takes the Dropbox Inboxes of active Macs that are also
-in `PHOTOFLOCK_OTHER_FOLDERS` (matched ignoring case, as Dropbox's paths do) and hands them to the watch. An Inbox the
-helper doesn't index isn't watched (a pass would read nothing new), and the status page says so. No format change: the
-helper reads what the Macs already write.
+Dropbox folder. A full pass reads the device files anyway; it takes the Dropbox Inboxes of active Macs
+(matched ignoring case, as Dropbox's paths do) that it's allowed to read ("Serving the Inbox", below), indexes and
+serves each, and hands them to the watch. With `PHOTOFLOCK_INBOX=off`, only those also in `PHOTOFLOCK_OTHER_FOLDERS`
+are indexed and watched. The status page says so of another. No format change: the helper reads what the Macs already write.
 
 **The watch.** `flock_dropbox::watch::watch_folder` runs in a thread per folder. It takes a cursor for the folder as
 it is now (`files/list_folder/get_latest_cursor`, recursive), then long polls
@@ -139,6 +139,39 @@ timed pass by as long as it takes. The timed pass's time doesn't move otherwise.
 
 With the library in a mounted folder, or the Inbox on a NAS share or a Mac's own disk, nothing is watched and only the
 timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` runs no watch either.
+
+## Serving the Inbox
+
+Devices read the Inboxes through the helper as they read the Archive ([connecting-apps.md](connecting-apps.md#details-of-the-contract)).
+
+- **Which.** `PHOTOFLOCK_INBOX` unset or `auto`: every Inbox an active Mac records in the library's Dropbox account that's allowed (next). Each is its own, under
+  its own ID, when Macs have different ones; one inside another lists its own photos and the outer one leaves them out. One that is the
+  library's folder, inside it or around it isn't served: its photos are the library's. `off`: none. Unset with
+  `PHOTOFLOCK_OTHER_FOLDERS=off` is `off` too, so a helper told to read nothing else keeps to that; `auto` serves them all the same.
+- **Allowed.** Whoever can write in the library's folder can write a device file, and that folder may be shared, while the helper's access
+  is to the whole account. So a folder that only a device file names isn't read. It has to be in `PHOTOFLOCK_OTHER_FOLDERS` (`/Camera Uploads`
+  unless set), inside a folder that is, or allowed on the status page by someone signed in there. Until then it's listed to devices with a
+  `problem` that says so, and nothing in it is listed, opened or published. Allowing one starts a pass. Taking that back, for
+  every Inbox that was allowed through it, ends its listing and opening at once, and a pass under way reads no further photo of it
+  and publishes nothing more. The next pass, which follows at once, removes what was published of it
+  (`index/folder-<hash>.base/`) and its photos' thumbnails (after a restart in between, the next complete pass does), which until then a device that has the old listing can still ask for. A folder
+  that was allowed stays on the status page while no Mac names it, since it would be served again once one did. Those not signed in
+  there never see the names of such folders. What's allowed is kept in the data folder with the account
+  and the library's folder, and forgotten when either changes.
+- **A folder on this machine.** `PHOTOFLOCK_INBOX=/inbox` serves that folder, read by each timed pass, not watched. It must be on the
+  machine's own disks, apart from the photos, the library and the data folder. When it's the synced copy of an Inbox in a cloud account (most
+  of the samples a Mac recorded with that one are in it), it's served as that one and Dropbox isn't read for it. In Docker, mount it read-only.
+- **Out of reach.** An Inbox on a network share, in another cloud service, or in Dropbox when the library isn't, is listed with the reason. A
+  Mac doesn't record one on its own disk, so the helper knows nothing of it.
+- **What it costs.** Each photo is downloaded once, to be read, within the budgets above; its content hash remembers it when it moves
+  into the library. Its thumbnail is made then, while it's here. One read before that, or that this machine can't make one of, gets
+  Dropbox's own, a few tens of kilobytes, asked for in batches of 25. A device opening a photo has just that file, or the range it asks
+  for, passed through, up to 4 MB at a time, so a slow device keeps no connection to Dropbox waiting. Listing an Inbox to a device,
+  or describing a file, asks nothing of Dropbox.
+- **Leaving it.** When photos leave an Inbox and the helper reads the library's photos, the next full pass comes about 2 minutes later, but at
+  least 15 minutes after the last began, so a sorted photo is soon listed in the library. A pass brought forward like this
+  spends what's left of the timed pass's download budget; it isn't refilled.
+- **A folder that's gone** from Dropbox lists nothing, with a `problem`. While Dropbox can't be reached, what was listed stays.
 
 ## Not connected, or down
 

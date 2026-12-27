@@ -536,6 +536,47 @@ pub struct ServedFolder {
     /// Why the last pass couldn't make its listing whole (Dropbox not connected, a folder it couldn't read): its
     /// listing is what's served, which may be none of it.
     pub problem: Option<String>,
+    /// For `Folder::Inbox`: which one.
+    pub inbox: Option<ServedInbox>,
+}
+
+/// Which Inbox a served folder is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedInbox {
+    /// What names it in requests (`paths::INBOX_QUERY`), and its browse index's base layer when it has one. The same
+    /// from one start of the helper to the next.
+    pub id: String,
+    /// Where it is, as the Macs' device files record it (`folders.unsorted`), which is how a change made to one of its
+    /// photos names it. None for a folder the helper was given that no Mac records: its photos can only be looked at.
+    pub place: Option<InboxPlace>,
+    /// Photos there the helper hasn't read yet, so its listing doesn't have them.
+    pub unread: i64,
+}
+
+/// Where an Inbox is, for every device alike: a cloud provider's name and the folder's path in the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxPlace {
+    pub provider: String,
+    /// `/`-separated, with no leading `/`.
+    pub path: String,
+}
+
+impl ServedInbox {
+    fn to_json(&self) -> Json {
+        let place = self.place.as_ref().map(|p| ObjectBuilder::new().set("path", p.path.as_str()).set("provider", p.provider.as_str()).build());
+        ObjectBuilder::new().set("id", self.id.as_str()).maybe("place", place).maybe("unread", (self.unread > 0).then_some(self.unread)).build()
+    }
+
+    fn from_json(json: &Json) -> Result<ServedInbox> {
+        let place =
+            json.get("place").and_then(|place| Some(InboxPlace { provider: string(place, "provider").ok()?, path: string(place, "path").ok()? }));
+        let id = string(json, "id")?;
+        // Apps name files and requests by it.
+        if id.is_empty() || id.len() > 100 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(ProtocolError("inbox id: up to 100 ASCII letters, digits and -".into()));
+        }
+        Ok(ServedInbox { id, place, unread: json.get("unread").and_then(Json::as_i64).unwrap_or(0) })
+    }
 }
 
 impl ServedFolder {
@@ -544,6 +585,7 @@ impl ServedFolder {
             .set("files", self.files)
             .set("folder", self.folder.as_str())
             .set("generation", self.generation)
+            .maybe("inbox", self.inbox.as_ref().map(ServedInbox::to_json))
             .maybe("problem", self.problem.as_deref())
             .maybe("ready", (!self.ready).then_some(false))
             .build()
@@ -552,7 +594,13 @@ impl ServedFolder {
     /// Nil for a folder this reader doesn't know (one a later helper serves).
     pub fn from_json(json: &Json) -> Result<Option<ServedFolder>> {
         let Some(folder) = Folder::parse(&string(json, "folder")?) else { return Ok(None) };
+        // An Inbox no request could name is one this reader doesn't know.
+        let inbox = json.get("inbox").and_then(|inbox| ServedInbox::from_json(inbox).ok());
+        if folder == Folder::Inbox && inbox.is_none() {
+            return Ok(None);
+        }
         Ok(Some(ServedFolder {
+            inbox,
             folder,
             files: int(json, "files")?,
             generation: int(json, "generation")?,
@@ -590,6 +638,8 @@ pub struct Info {
     /// Whether this device may send the changes made on it (`POST /v1/edits`): it's allowed, and they aren't switched off
     /// for it. None from a server that takes none.
     pub edits: Option<bool>,
+    /// Whether it serves the Macs' Inboxes (`inboxes`): false when it's told not to. None from a server older than that.
+    pub serves_inboxes: Option<bool>,
 }
 
 /// How far the helper is through reading a served folder (`Info.reading`).
@@ -629,6 +679,7 @@ impl Info {
             .set("protocols", self.protocols.clone())
             .maybe("reading", self.reading.as_ref().map(Reading::to_json))
             .maybe("review", self.review.then_some(true))
+            .maybe("servesInboxes", self.serves_inboxes)
             .set("version", self.version.as_str())
             .maybe("waiting", (self.waiting > 0).then_some(self.waiting))
             .build()
@@ -650,10 +701,16 @@ impl Info {
             waiting: json.get("waiting").and_then(Json::as_i64).unwrap_or(0),
             review: json.get("review").and_then(Json::as_bool).unwrap_or(false),
             edits: json.get("edits").and_then(Json::as_bool),
+            serves_inboxes: json.get("servesInboxes").and_then(Json::as_bool),
         })
     }
 
-    /// The folder it serves as `folder`, if it serves one.
+    /// The Inboxes it serves, or would: one it can't reach is listed with a `problem`.
+    pub fn inboxes(&self) -> impl Iterator<Item = (&ServedFolder, &ServedInbox)> {
+        self.folders.iter().filter_map(|f| Some((f, f.inbox.as_ref().filter(|_| f.folder == Folder::Inbox)?)))
+    }
+
+    /// The folder it serves as `folder`, if it serves one (the Archive or the library; `inboxes` has the Inboxes).
     pub fn folder(&self, folder: Folder) -> Option<&ServedFolder> {
         self.folders.iter().find(|f| f.folder == folder)
     }

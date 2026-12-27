@@ -63,6 +63,7 @@ removal: a person can remove another Mac from the library on any Mac, which move
 | `seenAt` | date string | When the device last said it uses the library. |
 | `folders` | object, optional | Where this Mac's folders are, by role. Macs only. |
 | `archiveIDs` | object, optional | The Archive ID this Mac uses. Macs only. |
+| `phoneEdits` | object, optional | What this Mac carries out of the [changes made on phones](phone-edits.md) beyond those to the library's and the Archive's photos: `{"inbox": true}` for photos in its Inbox. Without it, or without the key, a phone offers none there. Macs only. |
 | `helper` | object, optional | Present only in a helper's file, and marks it as a helper. |
 
 Readers must ignore value keys they don't know, and a device file whose envelope `id` isn't its file name.
@@ -99,6 +100,11 @@ Each value describes where the folder is:
 | `volumeName` | string, network and external | The mounted volume's name. |
 | `provider` | string, cloud only | The cloud service's name: `Dropbox`, `OneDrive`, `iCloud Drive`, `Google Drive`, `Synology Drive`. |
 | `samples` | array, optional | Up to 5 files inside the folder, so another device can tell whether a folder it sees is the same. |
+
+A helper reads `unsorted` to find the Inboxes it serves: a `cloud` one in the account it reads the library from, once
+the person who runs the helper allowed that folder (a device file alone never makes a helper read one), or one whose
+samples match a folder it was told is an Inbox. There can be as many as there are Macs, and no reader should take one for
+the only one.
 
 A `local` folder is written as `{"kind": "local", "path": ""}`, with samples like any other: no other Mac can reach it,
 but a helper running on a Mac (`helper.kind` `mac`) finds the Archive it serves by them: usually that Mac's own server,

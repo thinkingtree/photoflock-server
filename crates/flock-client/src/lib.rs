@@ -12,7 +12,7 @@ pub mod https;
 pub mod remote;
 pub mod transport;
 
-pub use client::{Client, KeySource, Listing, Original, Preview};
+pub use client::{Client, KeySource, Listing, Original, Preview, Served};
 pub use flock_protocol::http1::{Answer, ExchangeError};
 #[cfg(feature = "remote")]
 pub use flock_remote::Route;
