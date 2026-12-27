@@ -137,8 +137,10 @@ pub const STATUS_PORT: u16 = 8787;
 
 /// The folders indexed beside the library unless others are named.
 pub const OTHER_FOLDERS: &[&str] = &["/Camera Uploads"];
-/// What the page and each pass say while the helper can't tell where the library is.
+/// What the page and the log say while the helper can't tell where the library is.
 pub const UNDECIDED: &str = "can't tell whether the library is in the folder mounted for it, where there's no library yet, or in Dropbox, which this helper was connected to: nothing is written to either. Set PHOTOFLOCK_LIBRARY to \"folder\" or \"dropbox\", then restart the helper";
+/// What each pass says meanwhile.
+pub const UNDECIDED_NOTE: &str = "nothing written: see \"Where is the library?\" on the status page";
 /// How many of the photos last listed are looked for, to tell that the same folder is mounted: a few may have gone since.
 const USED_PHOTOS_CHECKED: usize = 200;
 /// Gigabytes a pass may download to read photos unless another amount is given.
@@ -505,7 +507,7 @@ impl Config {
     /// What a pass says while there's no library to write to.
     pub fn no_library(&self) -> &'static str {
         match self.library_source {
-            LibrarySource::Undecided => UNDECIDED,
+            LibrarySource::Undecided => UNDECIDED_NOTE,
             _ => crate::NOT_CONNECTED,
         }
     }
@@ -785,7 +787,7 @@ mod tests {
         let mut helper = crate::Helper::open(config).unwrap();
         assert!(helper.link.is_none(), "Dropbox isn't asked anything");
         let report = helper.pass().unwrap();
-        assert_eq!(report.library.and_then(|l| l.note).as_deref(), Some(UNDECIDED));
+        assert_eq!(report.library.and_then(|l| l.note).as_deref(), Some(UNDECIDED_NOTE));
         assert_eq!(std::fs::read_dir(folders.0.join("library/.photoflock")).unwrap().count(), 0);
         assert_eq!(std::fs::read(folders.0.join("data").join(crate::dropbox::CONNECTION_FILE)).unwrap(), b"{}", "the connection is kept");
     }

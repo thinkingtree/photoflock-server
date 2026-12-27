@@ -153,7 +153,16 @@ timed passes run. `PHOTOFLOCK_WATCH_INBOX=off` turns the watch off; `--once` run
 
 `PHOTOFLOCK_LIBRARY=dropbox|folder`. Unset, it's decided once at start: the mounted folder when something is mounted
 at the library path or it holds a `library.json`, otherwise Dropbox. So a compose file with a library mount keeps
-working, and one without uses Dropbox. Set `folder` for a library kept on this machine, not in Dropbox.
+working, and one without uses Dropbox. Set `folder` for a library kept on this machine, not in Dropbox, where the helper is
+0.17.0: it doesn't see a mount from the same disk as the folder around it (a library's `.photoflock` beside its photos),
+and takes a new library, without a `library.json` yet, for one in Dropbox.
+
+A later helper sees that mount. With no `library.json` there yet:
+
+- it goes on with what it used before, folder or Dropbox, when a pass has read the library beside these same photos;
+- it uses Dropbox when `PHOTOFLOCK_DROPBOX_LIBRARY` names a folder there, and the folder when Dropbox isn't connected;
+- with a Dropbox connection left from before and nothing else to tell by, it uses neither: it writes nothing, and the
+  status page asks for `PHOTOFLOCK_LIBRARY` to be set.
 
 ## Testing
 
