@@ -216,7 +216,7 @@ in between. One lease covers every file it guards:
 - `categories/`, `places/`, `people/`, `faces/` and `devices/`, for a Mac's writes there: moving a deleted item or a
   merged conflicted copy to `trash/` included.
 
-It doesn't cover `metadata/`, `boxes/`, `searches/`, `books/`, `cards/` or anything else. A helper doesn't take it: of the
+It doesn't cover `metadata/`, `boxes/`, `searches/`, `shares/`, `books/`, `cards/` or anything else. A helper doesn't take it: of the
 files above it writes only its own device file, which no other device rewrites.
 
 It is an envelope of kind `lease` with the value keys above, except that:

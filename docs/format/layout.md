@@ -19,6 +19,7 @@ inside it. Paths below are relative to `.photoflock/`.
   metadata/<00..3f>.json            ratings, captions, keywords, favorites (64 shards) envelope, kind photoMetadata
   boxes/<uuid>.json                 photo boxes                                        envelope, kind photoBox
   searches/<uuid>.json              saved searches                                     envelope, kind savedSearch
+  shares/<uuid>.json                links to shared boxes, books and cards             envelope, kind photoShare
   books/<uuid>.json                 photo books                                        envelope, kind photoBook
   books/<uuid>.print/<sha256>.<ext> a book's print files (PDF, JPEG)
   cards/<uuid>.json                 photo cards                                        envelope, kind photoCard
@@ -62,6 +63,7 @@ lowercase hex digits of the SHA-256 of the file's own bytes. Each is described o
 | `library.json`, `collection.json`, `templates.json` | Macs | every device |
 | `devices/<id>.json` | that device only | every device |
 | `categories/`, `places/`, `people/`, `faces/`, `metadata/`, `boxes/`, `searches/`, `books/`, `cards/` | Macs | Macs, and the phone for some |
+| `shares/` | Macs | Macs |
 | `orders/`, `*.print/`, `snapshots/`, `project-covers/`, `designs/` | Macs | Macs |
 | `activity/`, `batches/`, `lease.json` | Macs | Macs |
 | `helpers/<id>/` | that helper only | Macs, phones |

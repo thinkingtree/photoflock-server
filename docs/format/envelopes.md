@@ -52,7 +52,7 @@ Every settings file, device file, lease and activity record is an envelope: a JS
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | integer | The envelope format. Currently **2**. |
-| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoBook`, `photoCard`, `printOrder`, `photoEdits`, `photoEditOutcomes`, `lease`, `activity`, `batches`, `helper-connect`. |
+| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoShare`, `photoBook`, `photoCard`, `printOrder`, `photoEdits`, `photoEditOutcomes`, `lease`, `activity`, `batches`, `helper-connect`. |
 | `id` | string | The item's ID: usually the file name without `.json`. Empty for `collection.json`. |
 | `revision` | integer | Counts the file's versions. A writer writes one more than the highest it has seen. |
 | `modifiedAt` | date string | When it was last written. |
@@ -130,7 +130,7 @@ the Mac app takes the item for deleted only when
 - `trash/` holds its entry (below) at the revision the Mac last saw or a later one, or
 - it can't be opened by name either, and is still missing at least 20 seconds after the Mac first missed it.
 
-Until then the Mac keeps what it has. Files in `boxes/`, `searches/`, `books/` and `cards/` always wait out the 20 seconds. A
+Until then the Mac keeps what it has. Files in `boxes/`, `searches/`, `shares/`, `books/` and `cards/` always wait out the 20 seconds. A
 tool should be as careful.
 
 ## Conflicted copies

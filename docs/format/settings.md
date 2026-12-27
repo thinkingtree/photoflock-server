@@ -225,6 +225,55 @@ Each chip has a `type` and an optional display `name`, plus a value by type: `fa
 (`model`); and Mac-only `subject`, `storage` and `area`. A reader that meets a chip it doesn't know should keep it and
 treat the search as read-only.
 
+## `shares/<uuid>.json`
+
+Kind `photoShare`. A photo box, book or card shared as a link. The file holds what opens the link, so anyone who can
+read the library's folder can open it. Don't copy it anywhere more people can read. A record with a `mark` doesn't hold
+what changes or stops the link: that takes the remote access code of the account that made it, which is never in the
+library. An older record with `manage` does: anyone who can read it can also change or stop its link.
+
+| Value key | Type | Meaning |
+|---|---|---|
+| `version` | integer | 1. |
+| `id` | string | The record's ID, the same as the file's name. |
+| `createdAt` | date string | |
+| `createdBy` | string | Device ID. |
+| `fields` | object | As in a [book](#booksuuidjson-and-cardsuuidjson): `{key: {"value", "changedAt", "changedBy"}}`, merged the same way. |
+| `photos` | array | Empty. |
+
+| Field key | Type | Meaning |
+|---|---|---|
+| `box` | string, optional | The ID of the photo box the link shares. The box may have been deleted since. |
+| `book` | string, optional | The ID of the [book](#booksuuidjson-and-cardsuuidjson) the link shares, in the same way. |
+| `card` | string, optional | The ID of the card the link shares, in the same way. |
+| `share` | string | The link's ID at the service: 16 bytes, base64url without padding. With a `mark`, the first 16 bytes of the SHA-256 of `photoflock-share/1 id\|` followed by the text of `mark`; never use a code for a link whose ID isn't its mark's. |
+| `secret` | string | The key the photos are encrypted with: 32 random bytes, base64url without padding. It's the part of the link after `#`. |
+| `mark` | string, optional | A random key that tells the link's photos apart in its list, and gives the link its ID: 32 random bytes, base64url without padding. It gives no right to the link. Missing only in older links, which have `manage`. |
+| `manage` | string, optional | Only in older links, instead of `mark`: a secret that lets whoever has it change or stop the link. Don't write it in a new record, and keep it in one that has it: such a link goes on with it until it ends. |
+| `end` | number | When the link stops opening, in seconds since 1970. |
+| `originals` | bool | The original files are shared too, beside the smaller copies. |
+| `sender` | string, optional | The name shown to whoever opens the link. |
+| `cover` | string, optional | Stands for the photo chosen for the top of the page, keyed with the record's `mark` (or `manage`), so it can't be matched to a photo without the record. Without it the page picks one. |
+| `captions` | bool, optional | The page shows the photos' captions. Without it, it doesn't. |
+| `eventNames` | bool, optional | The page shows the names of the events the photos are from. Without it, it doesn't. |
+| `keepUpdated` | bool | The link follows changes to what it shares. |
+| `openPhotos` | bool, optional | A book's or card's photos open larger. Without it, they don't. |
+| `savePhotos` | bool, optional | Its photos can be saved too. Without it, they can't. |
+| `pdf` | bool, optional | It can be saved as a PDF. Without it, it can't. |
+| `uploader` | string | Device ID of the Mac that uploads for the link. |
+| `published` | object, optional | What the link shows: `{"at": number, "photos": integer, "bytes": integer, "missing": integer, "signature": string}`. `at` is in seconds since 1970, `missing` counts photos that couldn't be read, and `signature` changes when the link would show something else. Missing until the first upload is done. |
+| `stopping` | bool, optional | True once a person chose to stop the link. It may still open until a Mac that can manage it (with the account's code, or the record's `manage`) has stopped it. |
+
+Exactly one of `box`, `book` and `card` is there. A reader that finds none of the three should keep the file as it is,
+and may still stop the link.
+
+A reader that finds neither `mark` nor `manage`, or a `share` that isn't its mark's, leaves the file as it is and
+doesn't list the link.
+
+The file goes to the trash once a person has stopped the link and the service has confirmed that it no longer opens.
+Otherwise it goes 30 days after `end`, if the Mac knows what the link shares. One with `stopping` waits for the
+service, however long ago it ended.
+
 ## Print orders and print files
 
 ### `orders/<uuid>.json`
