@@ -172,6 +172,19 @@ impl Catalog {
         }
     }
 
+    /// Whether `found` holds for the path, size, modification time and inode of any file the last pass paired with the
+    /// cloud's listing, read by any build.
+    pub fn any_paired(&self, found: impl Fn(&str, i64, i64, i64) -> bool) -> rusqlite::Result<bool> {
+        let mut statement = self.db.prepare("SELECT path, size, modified_ns, inode FROM files JOIN cloud_stamps USING(path, sha256)")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            if found(&row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Changes when a pass changes what's listed (the pass that last did).
     pub fn generation(&self) -> i64 {
         self.state("generation").ok().flatten().and_then(|g| g.parse().ok()).unwrap_or(0)

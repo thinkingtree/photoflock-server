@@ -217,10 +217,6 @@ pub fn catalog_file(folder: Folder) -> &'static str {
 /// list in a pass that couldn't read `library.json`.
 pub(crate) const LIBRARY_ID_STATE: &str = "library-id";
 
-/// The catalog state that keeps where the library was when a pass read it (`folder`, `dropbox`), so the helper goes on with
-/// it where the mounts alone don't tell (`Config::resolve_source`).
-pub(crate) const LIBRARY_SOURCE_STATE: &str = "library-source";
-
 pub struct Helper {
     pub config: Config,
     pub id: String,
@@ -281,6 +277,7 @@ impl Helper {
         config.check()?;
         crate::ffmpeg::set(config.ffmpeg.clone());
         let id = identity(&config)?;
+        config.keep_source()?;
         let now = config.now.unwrap_or_else(flock_format::time::now);
         let (library, link) = if config.library_source == config::LibrarySource::Undecided {
             (Arc::new(library::Library::empty(&id, config::UNDECIDED)), None)
@@ -720,6 +717,12 @@ impl Helper {
             wanted.extend(scan.wanted(Folder::Library));
         }
         let note = |report: &mut LibraryReport, note: String| report.note = Some(note);
+        // A folder's library has nothing paired: what an earlier Dropbox one left would say it's still that.
+        if !self.config.uses_dropbox() {
+            if let Err(e) = catalog.set_cloud_stamps(&[], pass) {
+                problems.push(format!("the library catalog: {e}"));
+            }
+        }
         if !writing {
             // Not connected (or disconnected): nothing is paired with Dropbox's listing, so nothing of the mirror is
             // served as the library's.
@@ -747,7 +750,6 @@ impl Helper {
             }
         };
         let _ = catalog.set_state(LIBRARY_ID_STATE, Some(&id));
-        let _ = catalog.set_state(LIBRARY_SOURCE_STATE, Some(if self.config.uses_dropbox() { "dropbox" } else { "folder" }));
         report.id = Some(id.clone());
         let outcome = (|| -> Result<(), String> {
             let cloud = self.store.cloud_files(CloudFolder::Library).map_err(|e| format!("the library's listing: {e}"))?;

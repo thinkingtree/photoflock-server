@@ -157,12 +157,19 @@ working, and one without uses Dropbox. Set `folder` for a library kept on this m
 0.17.0: it doesn't see a mount from the same disk as the folder around it (a library's `.photoflock` beside its photos),
 and takes a new library, without a `library.json` yet, for one in Dropbox.
 
-A later helper sees that mount. With no `library.json` there yet:
+A later helper sees that mount, and keeps in `/data` what it settled on for it. With no `library.json` there yet:
 
-- it goes on with what it used before, folder or Dropbox, when a pass has read the library beside these same photos;
-- it uses Dropbox when `PHOTOFLOCK_DROPBOX_LIBRARY` names a folder there, and the folder when Dropbox isn't connected;
-- with a Dropbox connection left from before and nothing else to tell by, it uses neither: it writes nothing, and the
-  status page asks for `PHOTOFLOCK_LIBRARY` to be set.
+- it goes on with what it used for the same mount before (Dropbox only while it's still connected, or named by
+  `PHOTOFLOCK_DROPBOX_LIBRARY`);
+- else it uses Dropbox when `PHOTOFLOCK_DROPBOX_LIBRARY` names a folder there, and the folder when Dropbox isn't connected;
+- coming from 0.17.0 or before, which kept nothing, it goes on with Dropbox when its last pass paired these photos with
+  Dropbox's;
+- with a Dropbox connection and nothing else to tell by, it uses neither: it writes nothing, and the status page asks for
+  `PHOTOFLOCK_LIBRARY` to be set. A working Dropbox setup can meet this once, on the update from 0.17.0, if the library's
+  photos aren't read there or Dropbox couldn't be reached in the last pass: set `dropbox`.
+
+One case from 0.17.0 can't be told: a helper moved from Dropbox to `folder` with the same photos and the connection left.
+Keep `PHOTOFLOCK_LIBRARY` set to `folder` there, or disconnect Dropbox on the status page first.
 
 ## Testing
 

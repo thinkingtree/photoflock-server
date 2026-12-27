@@ -124,6 +124,25 @@ jobs:
       - name: Build
         run: docker build --tag photoflock-server:ci .
 
+      # A new library's photos and its .photoflock, both mounted from one disk: the library is that folder, not Dropbox's.
+      # With a Dropbox connection left from before, it's neither.
+      - name: A library mounted from one disk
+        run: |
+          start() {
+            docker run --rm -e PHOTOFLOCK_BONJOUR=off -v "$PWD/$1/library:/library:ro" \
+              -v "$PWD/$1/library/.photoflock:/library/.photoflock" -v "$PWD/$1/data:/data" photoflock-server:ci --once 2>&1 || true
+          }
+          for name in new left; do
+            mkdir -p "$name/library/.photoflock" "$name/data"
+            cp crates/photoflock-server/tests/fixtures/rotated.mov "$name/library/"
+          done
+          echo '{}' > left/data/dropbox.json
+          chmod -R a+rwX new left
+          start new | grep " library: the folder /library/.photoflock"
+          start left | grep " library: can't tell"
+          start left | grep " library: can't tell"
+          test -z "$(ls -A left/library/.photoflock)"
+
       # The image's own ffmpeg (built small, not the one the Test job installs) reads a rotated video's frame upright.
       - name: ffmpeg in the image
         run: |
