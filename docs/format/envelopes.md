@@ -52,7 +52,7 @@ Every settings file, device file, lease and activity record is an envelope: a JS
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | integer | The envelope format. Currently **2**. |
-| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoBook`, `photoCard`, `printOrder`, `photoEdits`, `photoEditOutcomes`, `lease`, `activity`, `batches`, `helper-connect`. |
+| `kind` | string | What the file is: `library`, `collection`, `templates`, `device`, `category`, `place`, `person`, `faces`, `photoMetadata`, `photoBox`, `savedSearch`, `photoShare`, `photoBook`, `photoCard`, `printOrder`, `photoEdits`, `photoEditOutcomes`, `lease`, `activity`, `batches`, `helper-connect`. |
 | `id` | string | The item's ID: usually the file name without `.json`. Empty for `collection.json`. |
 | `revision` | integer | Counts the file's versions. A writer writes one more than the highest it has seen. |
 | `modifiedAt` | date string | When it was last written. |
@@ -116,7 +116,8 @@ ways:
   file was already deleted, the item goes on the other Mac too, which offers the person its version back.
 
 Records in `metadata/`, `boxes/`, `books/` and `cards/` merge entry by entry instead, by each entry's `changedAt`.
-See [settings](settings.md#photo-records).
+See [settings](settings.md#photo-records). Records in `shares/` have no entries: they merge field by field, by each
+field's `changedAt`, as a book's fields do.
 
 A tool that only reads needs none of this. A tool that writes settings should change only the fields it means to,
 keep the rest, and bump `revision`.
@@ -130,8 +131,8 @@ the Mac app takes the item for deleted only when
 - `trash/` holds its entry (below) at the revision the Mac last saw or a later one, or
 - it can't be opened by name either, and is still missing at least 20 seconds after the Mac first missed it.
 
-Until then the Mac keeps what it has. Files in `boxes/`, `searches/`, `books/` and `cards/` always wait out the 20 seconds. A
-tool should be as careful.
+Until then the Mac keeps what it has. Files in `boxes/`, `searches/`, `shares/`, `books/` and `cards/` always wait out
+the 20 seconds. A tool should be as careful.
 
 ## Conflicted copies
 
@@ -155,7 +156,7 @@ back, and so a person can recover it by hand. Besides envelopes it holds non-env
 and print folders (`*.print`).
 
 - A deleted settings file's envelope moves to `trash/<path without .json, "/" replaced by "-">.json`, for example
-  `trash/categories-<uuid>.json`. A deleted box, saved search, book or card goes to `trash/<kind>-<UUID>.json` instead, so
+  `trash/categories-<uuid>.json`. A deleted box, saved search, link, book or card goes to `trash/<kind>-<UUID>.json` instead, so
   look for it by `originalPath`, not by name. Either way it keeps every key and gains the top-level keys `deletedAt`
   (date), `deletedBy` (device ID) and `originalPath`.
 - Merged conflicted copies of record files are at `trash/<kind>-<UUID>.json` too. They carry `deletedAt`, `deletedBy` and
@@ -165,7 +166,7 @@ and print folders (`*.print`).
 - Non-JSON files are moved in with their path flattened the same way, for example
   `trash/snapshots-ab-<name>.pfsnap`. Their modification time is set to the time they were trashed.
 - Items are removed 180 days after `deletedAt` (for non-JSON files, after their modification time).
-- When a deleted settings file is recreated or restored, its trash entry is removed. The entry of a box, saved search,
+- When a deleted settings file is recreated or restored, its trash entry is removed. The entry of a box, saved search, link,
   book or card stays until its 180 days are up.
 
 Readers should not read `trash/` as part of the library.

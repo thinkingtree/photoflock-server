@@ -22,8 +22,9 @@ claimed on it, and no permission is needed to use it. The test files in `conform
 3. [Library, collection and devices](devices.md): `library.json`, `collection.json`, device files, IDs, how devices
    agree on an Archive ID, activity, batch claims and the helper's connection files.
 4. [Settings and records](settings.md): templates, categories, places, people, faces, photo metadata (ratings,
-   captions, keywords, favorites), photo boxes, saved searches, books, cards, print orders, snapshots and designs.
-   Changes made on phones have [a page of their own](phone-edits.md).
+   captions, keywords, favorites), photo boxes, saved searches, books, cards, links to
+   shared boxes, books and cards, print orders, snapshots and designs. Changes made on phones have
+   [a page of their own](phone-edits.md).
 5. [Manifests, writing and leases](writing.md): manifested folders, hash-named and numbered files, write-then-rename,
    the manifest-last rule, writer leases.
 6. [Facts](facts.md): each device's `facts/` folder: digest lists and scan result packs (faces, subjects, image
