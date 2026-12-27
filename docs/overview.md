@@ -46,7 +46,7 @@ Each pass, hourly by default:
 Between passes, with the library in Dropbox, it watches a Mac's Inbox there and passes over that folder alone soon
 after photos arrive ([dropbox.md](dropbox.md#watching-the-inbox)).
 
-Alongside, it serves those folders to the apps over HTTPS on the LAN ([connecting-apps.md](connecting-apps.md)) and,
+Alongside, it serves those folders, and the Macs' Inboxes ([dropbox.md](dropbox.md#serving-the-inbox)), to the apps over HTTPS on the LAN ([connecting-apps.md](connecting-apps.md)) and,
 when turned on, over iroh from anywhere ([remote-access.md](remote-access.md)). A status page shows what it's doing
 and lets its owner manage it ([status-page-sign-in.md](status-page-sign-in.md)).
 

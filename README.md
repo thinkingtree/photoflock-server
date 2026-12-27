@@ -44,7 +44,7 @@ Each pass (hourly by default) it:
 
 Between passes, with the library in Dropbox, it watches the Inbox (the folder new photos arrive in; the apps also call
 it Unsorted) for changes, through Dropbox's long poll. A Mac records where its Inbox is in its device file; the helper
-watches those in Dropbox that it indexes anyway (`PHOTOFLOCK_OTHER_FOLDERS`, Camera Uploads by default). When photos
+watches and reads those in the library's Dropbox account, whatever they're called. When photos
 arrive there, a pass over that folder alone starts a few seconds after the uploads settle (or when a full pass under
 way ends): it lists the folder, downloads what's unread (step 4's cache, with one budget shared by such passes until
 the next full pass) and publishes its base layer. The Archive, the library's photos and thumbnails wait for the timed
@@ -53,7 +53,9 @@ disk), or `PHOTOFLOCK_WATCH_INBOX=off`, only the timed passes run. The status pa
 ([docs/dropbox.md](docs/dropbox.md#watching-the-inbox)).
 
 Alongside, it serves the Archive to the PhotoFlock apps over HTTPS ("Connecting the apps", below), to read, and the
-library's own photos and `.photoflock` too when the library is a folder on this machine's disks.
+library's own photos and `.photoflock` too when the library is a folder on this machine's disks, and the Macs' Inboxes:
+those in the library's Dropbox account, found by themselves, or a folder here that `PHOTOFLOCK_INBOX` names
+([docs/dropbox.md](docs/dropbox.md#serving-the-inbox)).
 
 The library's `.photoflock` is either a folder mounted at `/library/.photoflock` (a library that lives on the same
 machine), or a folder in Dropbox the helper reads and writes through Dropbox's API, with no local copy at all ("With
@@ -279,7 +281,8 @@ how many. A drive's
 | `--library-photos DIR` / `--no-library-photos` | `PHOTOFLOCK_LIBRARY_PHOTOS` (a folder, or `off`) | unset: the folder holding `--library` (`/library`) when it holds more than hidden names |
 | `--other-folders A,B` / `--no-other-folders` | `PHOTOFLOCK_OTHER_FOLDERS` (comma separated, or `off`) | `/Camera Uploads`: Dropbox folders indexed beside the library, read through Dropbox (none for a library in a folder on disk) |
 | `--dropbox-read-gb GB` | `PHOTOFLOCK_DROPBOX_READ_GB` | `10`: gigabytes a pass may download to read photos no local folder holds (`0`: none) |
-| | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there (one of the other folders) starts a pass over it within seconds of the uploads settling |
+| | `PHOTOFLOCK_INBOX` (a folder, `auto` or `off`) | `auto`: the Macs' Inboxes in the library's Dropbox account are read and served to devices. A folder: that one on this machine too. Unset with `PHOTOFLOCK_OTHER_FOLDERS=off`: `off` |
+| | `PHOTOFLOCK_WATCH_INBOX` | `on`: with the library in Dropbox, a change in a Mac's Inbox there starts a pass over it within seconds of the uploads settling |
 | | `PHOTOFLOCK_DROPBOX_LIBRARY` | the library's folder in Dropbox to start with (`/Photos`), until one is chosen on the status page |
 | | `PHOTOFLOCK_DROPBOX_APP_KEY` | the helper's own Dropbox app ("PhotoFlock NAS Helper") |
 | `--data DIR` | `PHOTOFLOCK_DATA` | `/data` (on Windows `%ProgramData%\PhotoFlock\Server`) |
@@ -538,7 +541,7 @@ task can stay download-only. The helper then keeps the library's index current w
   get keys without a download), and the phone fills in from the base layer wherever the Mac's index has no row.
 - **The first pass** reads and hashes the whole mirror (at the Archive's rate, about 19 MB/s on an older Intel NAS); after
   that, only what changed. Thumbnails aren't made for the library or Camera Uploads yet.
-- **The Inbox doesn't wait for the hour.** When a Mac's Inbox is one of these folders, the helper watches it and passes
+- **The Inbox doesn't wait for the hour.** When a Mac's Inbox is in Dropbox, the helper watches it and passes
   over it soon after photos arrive ("What a pass does", above).
 
 Never write under the mirror on the NAS, by hand or from a container. Even a download-only Cloud Sync task has been

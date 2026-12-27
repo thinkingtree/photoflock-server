@@ -97,7 +97,8 @@ path checked as `.photoflock` paths are, read entirely through Dropbox by the sa
 a base layer only, under the library's `.photoflock`, with the same lease and shrink rules as the others. It has no
 digest list, since no Mac pairs one with that folder. A folder Dropbox doesn't have, or a library with no cloud
 listing, is a note on the status page. A folder that is a Mac's Inbox is also watched between passes, and passed over
-on its own soon after it changes ([dropbox.md](dropbox.md#watching-the-inbox)).
+on its own soon after it changes ([dropbox.md](dropbox.md#watching-the-inbox)). A Mac's Inbox in Dropbox is read the same way
+whether or not it's named here, and served to devices ([dropbox.md](dropbox.md#serving-the-inbox)).
 
 The layer's ID is `folder-` and the first 16 hex digits of the SHA-256 of the folder's path in lower case, with one
 leading `/` and none trailing (`/camera uploads`). It's written at `index/<id>.base/`, its manifest has `role`

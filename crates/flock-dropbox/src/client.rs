@@ -112,6 +112,9 @@ pub const UPLOAD_LIMIT: usize = 150 * 1024 * 1024;
 const READ_LIMIT: u64 = 200 * 1024 * 1024;
 /// How long a download waits for Dropbox to start answering (its body then takes as long as it takes).
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(120);
+/// A small JPEG of a file, with the metadata of the file it was made of.
+pub type Picture = (Metadata, Vec<u8>);
+
 /// The most pictures one `pictures` call may ask for (Dropbox's limit).
 pub const PICTURES_AT_ONCE: usize = 25;
 /// How long someone opening a photo waits for Dropbox to start answering.
@@ -518,7 +521,7 @@ impl Client {
     /// Dropbox's own small JPEGs of the files at `paths` (at most `PICTURES_AT_ONCE`), in order, each with the metadata
     /// of the file it was made of; nil for one Dropbox makes none of (a video, or a file that's gone). About 480 by
     /// 320 pixels, upright.
-    pub fn pictures(&self, paths: &[String]) -> Result<Vec<Option<(Metadata, Vec<u8>)>>> {
+    pub fn pictures(&self, paths: &[String]) -> Result<Vec<Option<Picture>>> {
         let tag = |tag: &str| ObjectBuilder::new().set(".tag", tag).build();
         let entries: Vec<Json> = paths
             .iter()
