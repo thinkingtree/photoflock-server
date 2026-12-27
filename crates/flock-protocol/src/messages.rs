@@ -570,7 +570,12 @@ impl ServedInbox {
     fn from_json(json: &Json) -> Result<ServedInbox> {
         let place =
             json.get("place").and_then(|place| Some(InboxPlace { provider: string(place, "provider").ok()?, path: string(place, "path").ok()? }));
-        Ok(ServedInbox { id: string(json, "id")?, place, unread: json.get("unread").and_then(Json::as_i64).unwrap_or(0) })
+        let id = string(json, "id")?;
+        // Apps name files and requests by it.
+        if id.is_empty() || id.len() > 100 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(ProtocolError("inbox id: up to 100 ASCII letters, digits and -".into()));
+        }
+        Ok(ServedInbox { id, place, unread: json.get("unread").and_then(Json::as_i64).unwrap_or(0) })
     }
 }
 

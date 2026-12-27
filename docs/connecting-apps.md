@@ -282,7 +282,7 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
   `not-found`. Thumbnails and previews are by content, whichever folder holds the photo (`conformance/protocol/`:
   `info.json`, `data-page.json`, `pairing-key.json`, `pairing-code.txt`, `pairing-code-others.txt`).
 - **Inboxes.** The Inbox is where new photos arrive before a Mac sorts them into the library, and Macs can have different ones, so
-  `Info.folders` can have several entries whose `folder` is `inbox`. Each has an `inbox` object: `id`, which stays the same; `place`
+  `Info.folders` can have several entries whose `folder` is `inbox`. Each has an `inbox` object: `id` (at most 100 ASCII letters, digits and `-`), which stays the same; `place`
   (`provider` and `path`, as the Macs' device files record it), absent for a folder no Mac records in a cloud account; and `unread`, how
   many photos there the helper hasn't read yet, absent when none. Its routes are the others' with the ID: `/v1/inbox/listing?inbox=<id>`,
   `/v1/inbox/original?inbox=<id>&path=`, `/v1/inbox/preview?inbox=<id>&path=`. Without `inbox` a request is refused, so one Inbox is
@@ -296,8 +296,8 @@ public address, is refused: a token copied off a phone shouldn't let anyone add 
     Dropbox says it's still the content listed: a photo replaced or moved since is `not-found`, and Dropbox out of reach is `busy`.
     RAW `preview` isn't answered for one; ask for the original.
   - A photo sorted into the library is listed there after a pass over the library, which comes a few minutes after photos leave an Inbox
-    (at most every 15 minutes). For a while it can be in both or neither. An app shows a photo whose `sha256` the library also lists only
-    once.
+    (at most every 15 minutes). For a while it can be in both or neither; the `sha256` tells that two listed
+    photos are the same.
   - Several entries, an entry with a `folder` it doesn't know and one without an `inbox` it can read are skipped by an app that doesn't
     know them.
 - **Still reading.** A folder no pass has got through since the helper started keeping it has `"ready": false` in

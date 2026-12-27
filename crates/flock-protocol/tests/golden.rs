@@ -513,6 +513,7 @@ fn inboxes_are_told_apart_by_their_ids() {
             .iter()
             .map(|f| f.to_json().to_compact())
             .chain([r#"{"folder":"inbox","files":1,"generation":1}"#.to_string()])
+            .chain(["", "a/b", "../x", "a:b", "é"].map(|id| format!(r#"{{"folder":"inbox","files":1,"generation":1,"inbox":{{"id":"{id}"}}}}"#)))
             .collect::<Vec<_>>()
             .join(",")
     );
