@@ -129,6 +129,7 @@ device the home network: it reads there at once, and **waits** to be allowed for
 | Read at home (listings, thumbnails, previews, originals) | yes | yes |
 | Anything over remote access, or from a public address | no | yes |
 | Send the changes made on it, at home or away | no | yes, unless switched off for it |
+| Have the helper sign that it's allowed, for a service of the app's ([remote-access.md](remote-access.md)) | no | yes |
 | Open the status page signed in, make pairing codes, list, allow or remove devices | no | yes, at home |
 
 A waiting device is answered `403` with `{"error":"bad-request","reason":"not-approved","message":…}`. The reason is
