@@ -52,6 +52,8 @@ pub struct Server {
     pub keys: Option<Arc<Keys>>,
     /// The Dropbox connection, when the library is in Dropbox.
     pub link: Option<Arc<Link>>,
+    /// The helper couldn't tell where the library is (`LibrarySource::Undecided`): the page says what to set.
+    pub undecided: bool,
 }
 
 impl Server {
@@ -100,6 +102,7 @@ impl Server {
         if let Json::Object(map) = &mut json {
             let mut library = match &self.link {
                 Some(link) => link.snapshot(),
+                None if self.undecided => ObjectBuilder::new().set("kind", "undecided").set("problem", crate::config::UNDECIDED).build(),
                 None => ObjectBuilder::new().set("kind", "folder").build(),
             };
             if let Json::Object(library) = &mut library {

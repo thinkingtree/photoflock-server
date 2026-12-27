@@ -104,6 +104,67 @@ pub fn picture(file: &std::fs::File, wanted: &Wanted, long_edge: u32, quality: u
     Some(Picture { jpeg, width, height, source, orientation })
 }
 
+/// Whether something is mounted at a folder itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mount {
+    /// Nothing: an ordinary folder, or none.
+    None,
+    /// From another disk than the folder around it.
+    OtherDisk,
+    /// From the same disk as the folder around it, as when a container is given both a library's photos and, on its own,
+    /// the `.photoflock` inside them.
+    SameDisk,
+}
+
+/// What's mounted at `folder` itself. One from another disk shows by its device number; one from the same disk only in
+/// the kernel's list of mounts (Linux). Elsewhere nothing mounts part of a disk over itself for the helper, and on
+/// Windows nothing is mounted for it at all.
+pub fn mount_at(folder: &Path) -> Mount {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(own), Some(Ok(around))) = (std::fs::metadata(folder), folder.parent().map(std::fs::metadata)) else { return Mount::None };
+        if own.dev() != around.dev() {
+            return Mount::OtherDisk;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let listed = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+        if folder.canonicalize().is_ok_and(|full| lists_mount(&listed, full.as_os_str().as_bytes())) {
+            return Mount::SameDisk;
+        }
+    }
+    #[cfg(windows)]
+    let _ = folder;
+    Mount::None
+}
+
+/// Whether Linux's `mountinfo` lists a mount at `folder`: each line's fifth field, with a space, tab, newline or
+/// backslash in it written as a backslash and three octal digits.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn lists_mount(mountinfo: &[u8], folder: &[u8]) -> bool {
+    let unescaped = |field: &[u8]| {
+        let mut path = Vec::with_capacity(field.len());
+        let mut rest = field;
+        while let Some((&first, after)) = rest.split_first() {
+            match after {
+                [a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', after @ ..] if first == b'\\' => {
+                    path.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                    rest = after;
+                }
+                _ => {
+                    path.push(first);
+                    rest = after;
+                }
+            }
+        }
+        path
+    };
+    mountinfo.split(|b| *b == b'\n').filter_map(|line| line.split(|b| *b == b' ').nth(4)).any(|field| unescaped(field) == folder)
+}
+
 /// Whether `folder` is on one of this machine's own disks rather than a network share; an error when it can't be
 /// told. Told apart on a Mac (`MNT_LOCAL`) and on Windows (a UNC path, or a network drive by `GetDriveTypeW`); a NAS's
 /// container sees its own volumes as whatever Docker mounts.
@@ -188,6 +249,30 @@ mod windows_paths {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mount_is_found_in_the_kernels_list_whatever_its_name() {
+        let list = b"145 136 0:52 /share/li\\040b /library ro,relatime - btrfs /dev/x rw\n149 145 0:52 /share/li\\040b/.photoflock /library/.photoflock rw - btrfs /dev/x rw\n150 145 0:52 /a /my\\040photos\\134x/\xc3\xa9 rw - btrfs /dev/x rw\n";
+        assert!(lists_mount(list, b"/library/.photoflock"));
+        assert!(lists_mount(list, b"/library"));
+        assert!(lists_mount(list, "/my photos\\x/\u{e9}".as_bytes()));
+        // Not a source, a part of a path, or anything in an empty list.
+        for other in ["/share/li b", "/library/.photo", "/library/", "/", "/dev/x", ""] {
+            assert!(!lists_mount(list, other.as_bytes()), "{other}");
+        }
+        assert!(!lists_mount(b"", b"/library"));
+    }
+
+    #[test]
+    fn an_ordinary_folder_is_no_mount() {
+        let folder = std::env::temp_dir().join(format!("photoflock-mount-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("library/.photoflock")).unwrap();
+        assert_eq!(mount_at(&folder.join("library/.photoflock")), Mount::None);
+        assert_eq!(mount_at(&folder.join("missing")), Mount::None);
+        let _ = std::fs::remove_dir_all(&folder);
+        #[cfg(target_os = "linux")]
+        assert_eq!(mount_at(Path::new("/proc")), Mount::OtherDisk);
+    }
     use flock_format::media_kind::MediaKind;
 
     fn jpeg(width: u16, height: u16) -> Vec<u8> {

@@ -217,6 +217,10 @@ pub fn catalog_file(folder: Folder) -> &'static str {
 /// list in a pass that couldn't read `library.json`.
 pub(crate) const LIBRARY_ID_STATE: &str = "library-id";
 
+/// The catalog state that keeps where the library was when a pass read it (`folder`, `dropbox`), so the helper goes on with
+/// it where the mounts alone don't tell (`Config::resolve_source`).
+pub(crate) const LIBRARY_SOURCE_STATE: &str = "library-source";
+
 pub struct Helper {
     pub config: Config,
     pub id: String,
@@ -278,7 +282,9 @@ impl Helper {
         crate::ffmpeg::set(config.ffmpeg.clone());
         let id = identity(&config)?;
         let now = config.now.unwrap_or_else(flock_format::time::now);
-        let (library, link) = if config.uses_dropbox() {
+        let (library, link) = if config.library_source == config::LibrarySource::Undecided {
+            (Arc::new(library::Library::empty(&id, config::UNDECIDED)), None)
+        } else if config.uses_dropbox() {
             let library = Arc::new(library::Library::empty(&id, NOT_CONNECTED));
             let link = dropbox::Link::open(
                 &config.dropbox_app_key,
@@ -517,14 +523,14 @@ impl Helper {
                 if writing {
                     self.publish(scan, &mut report)
                 } else {
-                    report.note = Some(NOT_CONNECTED.into());
+                    report.note = Some(self.config.no_library().into());
                     Ok(())
                 }
             }
             None => {
                 report.complete = true;
                 if !writing {
-                    report.note = Some(NOT_CONNECTED.into());
+                    report.note = Some(self.config.no_library().into());
                 }
                 Ok(())
             }
@@ -722,7 +728,7 @@ impl Helper {
                     problems.push(format!("the library catalog: {e}"));
                 }
             }
-            note(&mut report, NOT_CONNECTED.into());
+            note(&mut report, self.config.no_library().into());
             return (report, problems);
         }
         if !scan.complete {
@@ -741,6 +747,7 @@ impl Helper {
             }
         };
         let _ = catalog.set_state(LIBRARY_ID_STATE, Some(&id));
+        let _ = catalog.set_state(LIBRARY_SOURCE_STATE, Some(if self.config.uses_dropbox() { "dropbox" } else { "folder" }));
         report.id = Some(id.clone());
         let outcome = (|| -> Result<(), String> {
             let cloud = self.store.cloud_files(CloudFolder::Library).map_err(|e| format!("the library's listing: {e}"))?;
@@ -848,7 +855,7 @@ impl Helper {
         let mut problems = Vec::new();
         let outcome = (|| -> Result<(), String> {
             if !writing {
-                return Err(NOT_CONNECTED.into());
+                return Err(self.config.no_library().into());
             }
             let listed_at = Instant::now();
             let listing = self.store.cloud_files(CloudFolder::Other(folder)).map_err(|e| format!("its listing: {e}"))?;

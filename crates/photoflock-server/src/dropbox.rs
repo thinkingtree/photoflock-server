@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The helper's own Dropbox app ("PhotoFlock NAS Helper"): its key is public, and PKCE needs no secret.
 pub const DEFAULT_APP_KEY: &str = "avg4ktc1ly4ymm6";
+/// The file in `/data` that keeps the connection, there only while there's one.
+pub const CONNECTION_FILE: &str = "dropbox.json";
 /// How long a sign-in begun on the page waits for its code.
 pub const PENDING_FOR: i64 = 15 * 60;
 
@@ -139,7 +141,7 @@ impl Link {
         initial_folder: Option<&str>,
         clock: Clock,
     ) -> Result<Link, String> {
-        let path = data.join("dropbox.json");
+        let path = data.join(CONNECTION_FILE);
         let saved = match std::fs::read(&path) {
             Ok(bytes) => {
                 let json = Json::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
