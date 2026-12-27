@@ -54,7 +54,8 @@ anyone.
   under `.photoflock` updates that spec in the same change, in the words the spec already uses.
 - `conformance/format/golden/` and `conformance/protocol/` are written by the PhotoFlock apps and are the reference:
   the Rust code must read them and write the same bytes. They change only by copying in a new set from the apps,
-  never by hand to make a test pass. `rust-output/` is regenerated with
+  never by hand to make a test pass. The signed ones (`remote-proof*.json`, `device-proof*.json`) are the helper's own words: `UPDATE_GOLDENS=1 cargo test -p flock-remote --test proof`
+  writes them, only after an intended change. `rust-output/` is regenerated with
   `FORMAT_CONFORMANCE_REGENERATE=1 cargo test --workspace`, only after an intended format change.
 - Describe the PhotoFlock apps by what they do and what they write, generically ("the apps", "their own bindings").
   Don't name the apps' internal files, types or modules.
