@@ -606,6 +606,8 @@ impl Inboxes {
                 crate::db::lock(&self.dropped).extend(digests);
             }
         }
+        // Windows deletes no file that's open: one a request still reads goes the next time.
+        drop(before);
         for served in now.iter().filter(|served| served.why_not().is_some()) {
             // One a pass is writing to is emptied by the next: nothing of it is listed meanwhile (`why_not`).
             let _ = self.empty(&served.inbox.id);
@@ -782,9 +784,13 @@ mod tests {
 
         let again = Inboxes::open(&temp.0, &InboxSetting::Auto, &["/Camera Uploads".into()]);
         assert_eq!(again.all()[0].inbox, inboxes.all()[0].inbox);
+        let (file, listed) = (again.catalog_file(&id), again.all().iter().map(|served| served.inbox.clone()).collect::<Vec<_>>());
+        assert!(file.exists());
+        // As a server that stopped: Windows deletes no file that's open.
+        drop((inboxes, again));
         assert!(Inboxes::open(&temp.0, &InboxSetting::Auto, &[]).all().is_empty(), "no longer named, nor allowed");
-        assert!(!again.catalog_file(&id).exists());
-        again.set(again.all().iter().map(|served| served.inbox.clone()).collect()).unwrap();
+        assert!(!file.exists());
+        Inboxes::open(&temp.0, &InboxSetting::Auto, &["/Camera Uploads".into()]).set(listed).unwrap();
         assert!(Inboxes::open(&temp.0, &InboxSetting::Off, &["/Camera Uploads".into()]).all().is_empty(), "switched off");
         assert!(Inboxes::open(&temp.0, &InboxSetting::Auto, &["/Camera Uploads".into()]).all().is_empty(), "and nothing is left of it");
     }
