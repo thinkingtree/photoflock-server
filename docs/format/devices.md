@@ -62,6 +62,7 @@ removal: a person can remove another Mac from the library on any Mac, which move
 | `name` | string | The device's name, for people. |
 | `seenAt` | date string | When the device last said it uses the library. |
 | `folders` | object, optional | Where this Mac's folders are, by role. Macs only. |
+| `additionalInboxes` | array, optional | Folders this Mac sorts besides its sorting inbox. See [`additionalInboxes`](#additionalinboxes). Macs only. |
 | `archiveIDs` | object, optional | The Archive ID this Mac uses. Macs only. |
 | `phoneEdits` | object, optional | What this Mac carries out of the [changes made on phones](phone-edits.md) beyond those to the library's and the Archive's photos: `{"inbox": true}` for photos in its Inbox. Without it, or without the key, a phone offers none there. Macs only. |
 | `helper` | object, optional | Present only in a helper's file, and marks it as a helper. |
@@ -71,7 +72,7 @@ Readers must ignore value keys they don't know, and a device file whose envelope
 ### Activity
 
 - A Mac rewrites `seenAt` when it is missing, at least 24 hours old, or in the future, and whenever `name`,
-  `folders` or `archiveIDs` change.
+  `folders`, `additionalInboxes` or `archiveIDs` change.
 - A helper rewrites its file when its `name`, `helper.kind`, `helper.version` or `helper.connection` differ from
   what it would write, or when 24 hours have passed since it was last seen (the later of `seenAt` and `modifiedAt`),
   or when the envelope's `modifiedAt` is in the future. A missing `seenAt` alone, or a `seenAt` alone in the future,
@@ -123,6 +124,33 @@ sample.
 (`matching * 2 > total`). A folder with no samples matches any folder. A sample matches when a file at its path has its
 size and, where both sides know it, its SHA-256. A cloud placeholder that hasn't downloaded (size 0) matches by name.
 `flock_format::library::enough_match` is the rule in Rust.
+
+### `additionalInboxes`
+
+The folders a Mac sorts photos from besides its sorting inbox (`folders.unsorted`), so two Macs don't sort the same one.
+Only folders on a network share or in a cloud folder are listed, where another Mac could find them; the key is left out
+when there are none. Each item has the keys of a [`folders`](#folders) value, and:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `id` | string | A lowercase UUID the Mac gave the folder. |
+| `addedAt` | date string | When the Mac started sorting it as an additional folder. |
+
+One Mac at a time sorts such a folder. A Mac leaves one of its own additional folders alone, sorting none of its photos,
+while an active Mac's file records the same folder:
+
+- as its `folders.unsorted`, whenever it was chosen, or
+- in its `additionalInboxes` with an earlier `addedAt`, or the same `addedAt` and a lower device ID.
+
+Two items are the same folder when both are on the same share at the same `path`. For any other pair, including cloud
+folders, which two accounts can name alike, this Mac must find the other's folder at its own and most of its `samples` must
+match. A folder with no samples is the same when it's at the same `path` with the same `provider` and this Mac's is empty
+too. Once a Mac has given way for a folder, the same place is enough, since sorting takes the samples away.
+
+A Mac takes new samples of its sorting inbox and its additional folders when the recorded ones no longer match.
+
+These photos aren't in the library until they are sorted. A reader that shows the library, a phone or a helper, doesn't
+show, serve or count them, and readers that don't know the key need nothing: the folder isn't one of `folders`.
 
 ### `archiveIDs`
 
