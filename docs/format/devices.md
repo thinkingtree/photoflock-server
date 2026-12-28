@@ -144,8 +144,9 @@ while an active Mac's file records the same folder:
 
 Two items are the same folder when both are on the same share at the same `path`. For any other pair, including cloud
 folders, which two accounts can name alike, this Mac must find the other's folder at its own and most of its `samples` must
-match. A folder with no samples is the same when it's at the same `path` with the same `provider` and this Mac's is empty
-too. Once a Mac has given way for a folder, the same place is enough, since sorting takes the samples away.
+match. Once a Mac has given way for a folder, the same place is enough, since sorting takes the samples away. Two empty
+folders at the same `path` with the same `provider` may be one or two people's own: a Mac doesn't add such a folder, but
+doesn't give way for one it already sorts.
 
 A Mac takes new samples of its sorting inbox and its additional folders when the recorded ones no longer match.
 
