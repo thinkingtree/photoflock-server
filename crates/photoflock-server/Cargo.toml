@@ -30,7 +30,7 @@ tokio.workspace = true
 # The static Linux build's allocator: with musl's own, a pass over a 74,000-photo Archive needed about a third more
 # memory under a container's limit than with this one.
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
+mimalloc = { version = "3.7.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 if-addrs = "0.15"
