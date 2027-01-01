@@ -42,7 +42,7 @@ windows-service.workspace = true
 test-support = []
 
 [dev-dependencies]
-base64 = "0.22"
+base64 = "0.23"
 flock-client = { path = "../flock-client" }
 flock-reader = { path = "../flock-reader", features = ["server"] }
 photoflock-server = { path = ".", features = ["test-support"] }

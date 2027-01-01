@@ -759,7 +759,7 @@ dependencies = [
 name = "flock-dropbox"
 version = "0.20.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flock-format",
  "flock-store",
  "rustls",
@@ -2563,7 +2563,7 @@ dependencies = [
 name = "photoflock-server"
 version = "0.20.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flock-client",
  "flock-dropbox",
  "flock-format",
