@@ -30,7 +30,7 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 tiny_http = "0.12"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10.4"
-fancy-regex = "0.21.0"
+fancy-regex = "0.22.0"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib"] }
 # float16 vectors (image prints): IEEE binary16 with round-to-nearest-even narrowing, as the apps write them.
 half = { version = "2", default-features = false }
